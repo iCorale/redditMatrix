@@ -8,9 +8,9 @@
 
 ## 翻页
 
-一次只拉一页。`getPosts` 返回 `false`（HTTP 非 200，或扩展回 502）是失败：不要把信息流标成结束。用户再用滚轮或触摸滑一次才重试。布局产生的滚动不要立刻再请求。
+一次只拉一页。`getPosts` 返回 `false`（例如列表请求返回 403 或 502）是失败：不要把信息流标成结束。用户再用滚轮或触摸滑一次才重试。布局产生的滚动不要立刻再请求。
 
-返回空数组才是列表结束，这时才停止。扩展侧：成功（含空 `children`）回 200；读失败回 502。不要把空列表回成 502。
+返回空数组才是列表结束，这时才停止。扩展侧：成功（含空 `children` 或已读到部分帖子）回 200。未读到帖子时透传明确的上游 4xx/5xx，连接或解析失败回 502。不要把空列表回成 502。
 
 灯箱右侧转圈只在正在请求、信息流未结束、且停在最后一张时出现。请求结束而没有新图，转圈要停。失败时不要清掉「已经请求过」，否则会马上再请求。
 
@@ -32,7 +32,7 @@ Svelte 的 `<script context="module">` 和实例脚本共用 import。同一名�
 
 Surge 仓库只放要推送的模块和脚本，不要在那里加说明文件。
 
-模块从 `https://raw.githubusercontent.com/iCorale/surge/main/Script/RedditMatrix.js` 拉取。不要改回 jsDelivr。`Script/RedditMatrix.js` 与扩展的列表行为保持一致：搜索 partial、游标翻页、取完回 200 空列表、失败回 502。
+模块从 `https://raw.githubusercontent.com/iCorale/surge/main/Script/RedditMatrix.js` 拉取。不要改回 jsDelivr。`Script/RedditMatrix.js` 与扩展的列表行为保持一致：搜索 partial、游标翻页、取完回 200 空列表、上游 HTTP 错误码透传、连接或解析失败回 502。
 
 本机 Surge 用的是配置目录里的另一份：模块 `script-path=RedditMatrix.js`，脚本放在同一目录。不要把这份本地模块指回仓库工作区。推送之前也不要改成 GitHub 地址，否则会拉到旧脚本。
 

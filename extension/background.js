@@ -103,13 +103,16 @@ function feedUrlFor(target, after) {
   return feed.toString()
 }
 
-async function fetchPartial(feedUrl) {
+// Also injected into a Reddit tab. Keep this function self-contained.
+async function fetchPartial(feedUrl, accept) {
   const res = await fetch(feedUrl, {
     credentials: 'include',
-    headers: { Accept: PARTIAL }
+    headers: { Accept: accept }
   })
-  if (!res.ok) return ''
-  return res.text()
+  if (!res.ok) {
+    return { status: res.status, retryAfter: res.headers.get('Retry-After') }
+  }
+  return { html: await res.text() }
 }
 
 async function waitForTab(tabId) {
@@ -133,64 +136,43 @@ async function waitForTab(tabId) {
 
 let challengeTabId = null
 
-async function fetchPartialFromTab(target, feedUrl) {
+async function fetchPartialFromTab(tabUrl, feedUrl) {
   let tabId = challengeTabId
   try {
     if (tabId != null) await chrome.tabs.get(tabId)
     else throw new Error('no tab')
   } catch {
     const tab = await chrome.tabs.create({
-      url: `https://www.reddit.com/r/${target.subreddit}/${target.kind}/`,
+      url: tabUrl,
       active: false
     })
     tabId = tab.id
     challengeTabId = tabId
     await waitForTab(tabId)
   }
-
-  await chrome.scripting.executeScript({ target: { tabId }, files: ['parse.js'] })
   const [injected] = await chrome.scripting.executeScript({
     target: { tabId },
     args: [feedUrl, PARTIAL],
-    func: async (feedUrl, accept) => {
-      const res = await fetch(feedUrl, {
-        credentials: 'include',
-        headers: { Accept: accept }
-      })
-      const html = await res.text()
-      return typeof parsePosts === 'function' ? parsePosts(html) : null
-    }
+    func: fetchPartial
   })
   return injected?.result ?? null
 }
 
-async function htmlFromTab(target, feedUrl) {
-  let tabId = challengeTabId
-  try {
-    if (tabId != null) await chrome.tabs.get(tabId)
-    else throw new Error('no tab')
-  } catch {
-    const tab = await chrome.tabs.create({
-      url: `https://www.reddit.com/r/${target.subreddit}/`,
-      active: false
-    })
-    tabId = tab.id
-    challengeTabId = tabId
-    await waitForTab(tabId)
-  }
-  const [injected] = await chrome.scripting.executeScript({
-    target: { tabId },
-    args: [feedUrl, PARTIAL],
-    func: async (feedUrl, accept) => {
-      const res = await fetch(feedUrl, {
-        credentials: 'include',
-        headers: { Accept: accept }
-      })
-      if (!res.ok) return ''
-      return res.text()
+async function listingBatch(feedUrl, tabUrl, parse, onParsed) {
+  let result = await fetchPartial(feedUrl, PARTIAL)
+  let posts = parse(result.html)
+  if (!posts) {
+    try {
+      result = await fetchPartialFromTab(tabUrl, feedUrl)
+    } catch (err) {
+      if (result.status) return result
+      throw err
     }
-  })
-  return injected?.result || ''
+    posts = parse(result?.html)
+  }
+  if (!posts) return result?.status ? result : null
+  if (onParsed) onParsed(posts, result.html)
+  return posts
 }
 
 async function searchBatch(target, after) {
@@ -201,24 +183,21 @@ async function searchBatch(target, after) {
     if (saved === SEARCH_END) return []
     cursor = saved
   }
-  const pageUrl = searchPageUrl(target, cursor)
-  let html = await fetchPartial(pageUrl)
-  let posts = parseSearchPosts(html)
-  if (!posts) {
-    html = await htmlFromTab(target, pageUrl)
-    posts = parseSearchPosts(html)
-  }
-  if (!posts) return null
-  rememberSearchCursors(target, posts, nextSearchCursor(html, cursor))
-  return posts
+  return listingBatch(
+    searchPageUrl(target, cursor),
+    `https://www.reddit.com/r/${target.subreddit}/`,
+    parseSearchPosts,
+    (posts, html) => rememberSearchCursors(target, posts, nextSearchCursor(html, cursor))
+  )
 }
 
 async function postsFrom(target, after) {
   if (target.kind === 'search') return searchBatch(target, after)
-  const feedUrl = feedUrlFor(target, after)
-  const direct = parsePosts(await fetchPartial(feedUrl))
-  if (direct) return direct
-  return fetchPartialFromTab(target, feedUrl)
+  return listingBatch(
+    feedUrlFor(target, after),
+    `https://www.reddit.com/r/${target.subreddit}/${target.kind}/`,
+    parsePosts
+  )
 }
 
 function posterSlug(appUrl) {
@@ -372,8 +351,11 @@ async function relatedFor(appUrl) {
   const name = relatedSubreddit(appUrl)
   if (!name) return null
   const feedUrl = `https://www.reddit.com/svc/shreddit/feeds/subreddit-right-rail?name=${encodeURIComponent(name)}&refresh=1`
-  let html = await fetchPartial(feedUrl)
-  if (railBlocked(html)) html = await htmlFromTab({ subreddit: name }, feedUrl)
+  let { html } = await fetchPartial(feedUrl, PARTIAL)
+  if (railBlocked(html)) {
+    const result = await fetchPartialFromTab(`https://www.reddit.com/r/${name}/`, feedUrl)
+    html = result?.html
+  }
   if (railBlocked(html)) return null
   return { names: relatedNamesFromHtml(html, name) }
 }
@@ -426,8 +408,14 @@ async function listingFor(appUrl) {
   const seen = new Set()
   let after = target.after
   for (let page = 0; page < MAX_PAGES && children.length < PAGE_TARGET; page++) {
-    const batch = await postsFrom(target, after)
-    if (batch == null) return children.length ? { data: { children } } : null
+    let batch
+    try {
+      batch = await postsFrom(target, after)
+    } catch (err) {
+      if (children.length) break
+      throw err
+    }
+    if (!Array.isArray(batch)) return children.length ? { data: { children } } : batch
     if (!batch.length) break
     const before = children.length
     for (const child of batch) {

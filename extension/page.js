@@ -66,6 +66,11 @@ window.fetch = async function (input, init) {
         headers: { 'content-type': 'application/json' }
       })
     }
+    if (Number.isInteger(body?.status) && body.status >= 400 && body.status <= 599) {
+      const headers = { 'content-type': 'application/json' }
+      if (body.retryAfter) headers['Retry-After'] = body.retryAfter
+      return new Response(JSON.stringify({ error: true }), { status: body.status, headers })
+    }
     if (body?.data && Array.isArray(body.data.children)) {
       return new Response(JSON.stringify(body), {
         status: 200,
