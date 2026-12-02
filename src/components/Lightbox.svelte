@@ -17,11 +17,14 @@
   import CommentOutline from '~icons/mdi/comment-outline'
 
   import { getRedgifsMedia, peekRedgifsMedia, redgifsSlug, sharpCover, type Post } from '@utils/api'
-  import { dropSource, releaseImage } from '@utils/actions'
+  import { releaseImage } from '@utils/actions'
+  import { watchPhoto, retryPhoto } from '@utils/photo/photos'
+  import PhotoDetail from './PhotoDetail.svelte'
   import { showToast } from '@store/toast'
 
   export let posts: Post[] = []
   export let currentIndex: number = 0
+  export let revealingGrid = false
   /** True while the parent is fetching the next batch in the background */
   export let loadingMore: boolean = false
   /** The listing has no more posts. */
@@ -31,6 +34,12 @@
   $: url       = current?.fullUrl ?? current?.url ?? ''
   $: title     = current?.title ?? ''
   $: embedUrl  = current?.embedUrl ?? null
+  $: photoStore = watchPhoto(embedUrl ? '' : url, current?.width, current?.height, 2)
+  $: photo = $photoStore
+  $: large = photo?.kind === 'large' ? photo : undefined
+  let displayFailed = false
+  let detailFailed = false
+  let photoBox: HTMLDivElement
   $: shareUrl  = embedUrl ? embedUrl.replace('/ifr/', '/watch/') : url
   $: postUrl   = current ? `https://www.reddit.com${current.permalink || `/comments/${current.postName.replace(/^t3_/, '')}/`}` : ''
   $: gallery   = galleryAt(posts, currentIndex)
@@ -163,7 +172,9 @@
   let started = false
   let currentTime = 0
   let duration = 0
-  let scrubbing = false
+  let scrubPointer: number | null = null
+  let resumeOnRelease = false
+  $: scrubbing = scrubPointer !== null
 
   function syncPlayback(slug: string) {
     started = false
@@ -254,32 +265,37 @@
     return `${Math.floor(safe / 60)}:${String(safe % 60).padStart(2, '0')}`
   }
 
-  function seekTo(event: PointerEvent, scrub: HTMLElement) {
-    const video = videoEl
-    if (!video || !(video.duration > 0)) return
-    const rect = scrub.getBoundingClientRect()
-    const ratio = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width))
-    video.currentTime = ratio * video.duration
-    currentTime = video.currentTime
-    duration = video.duration
+  function previewTime(event: PointerEvent) {
+    const bar = event.currentTarget as HTMLElement
+    const rect = bar.getBoundingClientRect()
+    const fraction = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width))
+    return fraction * duration
   }
 
   function scrubStart(event: PointerEvent) {
-    const scrub = event.currentTarget as HTMLElement
-    scrubbing = true
-    scrub.setPointerCapture(event.pointerId)
-    seekTo(event, scrub)
+    if (!videoEl || !Number.isFinite(duration) || duration <= 0 ||
+        event.button !== 0 || scrubPointer !== null) return
+    scrubPointer = event.pointerId
+    resumeOnRelease = !videoEl.paused
+    videoEl.pause()
+    const bar = event.currentTarget as HTMLElement
+    bar.setPointerCapture(event.pointerId)
+    currentTime = previewTime(event)
   }
 
   function scrubMove(event: PointerEvent) {
-    if (!scrubbing) return
-    seekTo(event, event.currentTarget as HTMLElement)
+    if (event.pointerId === scrubPointer) currentTime = previewTime(event)
   }
 
   function scrubEnd(event: PointerEvent) {
-    if (!scrubbing) return
-    seekTo(event, event.currentTarget as HTMLElement)
-    scrubbing = false
+    if (event.pointerId !== scrubPointer || !videoEl) return
+    scrubPointer = null
+    // Moving the thumb only previews a time. Commit once, so decoding a new
+    // keyframe is never interrupted by the next pointermove.
+    if (event.type === 'pointerup') videoEl.currentTime = previewTime(event)
+    currentTime = videoEl.currentTime
+    if (resumeOnRelease) start(videoEl)
+    resumeOnRelease = false
   }
 
   function enterFullscreen() {
@@ -328,6 +344,7 @@
   let viewH = 0
 
   $: dragScale = dragAxis === 'y' ? Math.max(0.72, 1 - Math.abs(dragY) / (viewH * 1.6 || 1)) : 1
+  $: revealingGrid = followable && dragAxis === 'y' && dragY !== 0
   $: fade = dragAxis === 'y' ? Math.max(0, 1 - Math.abs(dragY) / (viewH * 0.55 || 1)) : 1
   $: stageStyle =
     followable && !isZoomed && (dragX || dragY)
@@ -421,8 +438,9 @@
     pinchMid = mid
     pinchScale = 1
     pinchRect = imgEl.getBoundingClientRect()
-    imgEl.style.transition = 'none'
-    imgEl.style.transformOrigin = `${mid.x - pinchRect.left}px ${mid.y - pinchRect.top}px`
+    const surface = large ? photoBox : imgEl
+    surface.style.transition = 'none'
+    surface.style.transformOrigin = `${mid.x - pinchRect.left}px ${mid.y - pinchRect.top}px`
   }
 
   // ── One thumb: tap, then hold the second tap and slide down to zoom in ────
@@ -439,7 +457,8 @@
     }
     const least = pinchRect ? Math.min(0.6, (0.6 * fitWidth()) / pinchRect.width) : 0.6
     pinchScale = Math.min(gestureCap(), Math.max(least, Math.exp(dy / 140)))
-    imgEl.style.transform = `scale(${pinchScale})`
+    const surface = large ? photoBox : imgEl
+    surface.style.transform = `scale(${pinchScale})`
   }
 
   function movePinch(event: TouchEvent) {
@@ -447,12 +466,13 @@
     const { distance, mid } = touchPair(event)
     pinchScale = Math.min(gestureCap(), Math.max(0.6, distance / pinchD0))
     pinchMid = mid
-    imgEl.style.transform = `translate(${mid.x - pinchMid0.x}px, ${mid.y - pinchMid0.y}px) scale(${pinchScale})`
+    const surface = large ? photoBox : imgEl
+    surface.style.transform = `translate(${mid.x - pinchMid0.x}px, ${mid.y - pinchMid0.y}px) scale(${pinchScale})`
   }
 
   async function endPinch() {
     pinching = false
-    const img = imgEl
+    const img = large ? photoBox : imgEl
     const rect = pinchRect
     if (!img || !rect) return
     const width = rect.width * pinchScale
@@ -709,12 +729,6 @@
     event.stopPropagation()
   }
 
-  function playClip(event: Event) {
-    const video = event.currentTarget as HTMLVideoElement
-    videoReady = true
-    start(video)
-  }
-
   function mountVideo(node: HTMLVideoElement) {
     applySound(node)
     node.playsInline = true
@@ -724,6 +738,9 @@
     return {
       destroy() {
         node.pause()
+        node.removeAttribute('src')
+        node.removeAttribute('poster')
+        node.load()
       }
     }
   }
@@ -741,68 +758,30 @@
     }
   }
 
-  // After syncPlayback, so the cover from this pass is included.
-  $: backdrop = embedUrl ? posterUrl || sharpCover(url) : url
+  function smallImage(width = 0, height = 0) {
+    return width > 0 && height > 0 && width * height <= 2_000_000
+  }
+
+  // Keep the blurred backdrop for small photos. A large one would need an
+  // extra full-screen filter surface while the user is zooming.
+  let smallPhoto = false
+  $: backdrop = embedUrl ? posterUrl || sharpCover(url) : smallPhoto && photo?.kind === 'native' ? photo.src : ''
   $: played = duration > 0 ? Math.min(1, currentTime / duration) : 0
 
-  async function go(index: number) {
+  function go(index: number) {
     currentIndex = index
-    await tick()
-    if (playback === 'video' && videoEl) start(videoEl)
   }
 
   let imgLoaded = false
-  let videoReady = false
   $: if (currentIndex !== undefined) {
+    scrubPointer = null
+    resumeOnRelease = false
     imgLoaded = false
-    videoReady = false
+    displayFailed = false
+    detailFailed = false
+    smallPhoto = false
     isZoomed = false
     clearZoomBox()
-  }
-
-  // Wait for the current item first so neighbours do not take its bandwidth.
-  $: ready = embedUrl ? playback === 'iframe' || videoReady : imgLoaded
-  $: if (ready && posts) preloadNeighbours()
-
-  // Download only. Neighbours are decoded when they are shown, so this costs
-  // their files in memory, not decoded bitmaps.
-  let preloaders: HTMLImageElement[] = []
-
-  function warm(src: string, keep: HTMLImageElement[]) {
-    if (!src) return
-    const known = preloaders.find((img) => img.src === src)
-    if (known) {
-      keep.push(known)
-      return
-    }
-    const img = new Image()
-    img.referrerPolicy = 'no-referrer'
-    img.src = src
-    keep.push(img)
-  }
-
-  function preloadNeighbours() {
-    const next: HTMLImageElement[] = []
-    for (const index of [currentIndex + 1, currentIndex - 1]) {
-      const post = posts[index]
-      if (!post) continue
-      if (!post.embedUrl) {
-        warm(post.fullUrl ?? post.url, next)
-        continue
-      }
-      // A clip needs its lookup before the player can start. The file itself is
-      // left to the player: Safari does not buffer video for detached elements.
-      const slug = redgifsSlug(post.embedUrl)
-      const known = slug ? peekRedgifsMedia(slug) : undefined
-      if (known) warm(known.poster, next)
-      else if (slug) {
-        getRedgifsMedia(slug).then((media) => {
-          if (media && media.poster) warm(media.poster, preloaders)
-        })
-      }
-    }
-    for (const img of preloaders) if (!next.includes(img)) dropSource(img)
-    preloaders = next
   }
 
   // ── Zoom (Reddit-style: natural resolution + scroll clamp) ────────────────
@@ -814,18 +793,19 @@
 
   /** Width the picture has when it fits the screen. */
   function fitWidth() {
-    const nw = imgEl?.naturalWidth || 0
-    const nh = imgEl?.naturalHeight || 0
+    const nw = large?.width ?? (imgEl?.naturalWidth || 0)
+    const nh = large?.height ?? (imgEl?.naturalHeight || 0)
     if (!(nw > 0 && nh > 0)) return imgEl?.getBoundingClientRect().width || 0
     return nw * Math.min(1, window.innerWidth / nw, window.innerHeight / nh)
   }
 
   /** Widest layout width a zoom may reach: 8× the fit, and within the decode budget. */
   function widestZoom() {
-    const nw = imgEl?.naturalWidth || 0
-    const nh = imgEl?.naturalHeight || 0
+    const nw = large?.width ?? (imgEl?.naturalWidth || 0)
+    const nh = large?.height ?? (imgEl?.naturalHeight || 0)
     if (!(nw > 0 && nh > 0)) return Infinity
     const dpr = window.devicePixelRatio || 1
+    if (large) return Math.max(fitWidth(), nw)
     return Math.min(8 * fitWidth(), (nw * Math.sqrt(ZOOM_DEVICE_PIXELS / (nw * nh))) / dpr)
   }
 
@@ -853,13 +833,10 @@
   async function zoomAt(fracX: number, fracY: number, viewX: number, viewY: number, wantWidth = 0) {
     const img = imgEl
     if (!img) return
-    const nw = img.naturalWidth
-    const nh = img.naturalHeight
+    const nw = large?.width ?? img.naturalWidth
+    const nh = large?.height ?? img.naturalHeight
     if (!(nw > 0 && nh > 0)) return
     const fitW = fitWidth()
-
-    isZoomed = true
-    await tick()  // wait for CSS to switch to natural-size mode
 
     const dpr = window.devicePixelRatio || 1
     let scale = wantWidth ? wantWidth / nw : Math.max(1 / dpr, (2 * fitW) / nw)
@@ -870,6 +847,9 @@
     const dh = Math.max(1, Math.floor(nh * scale))
     img.style.width = `${dw}px`
     img.style.height = `${dh}px`
+    isZoomed = true
+    await tick()
+    if (img !== imgEl || !isZoomed) return
     const cw = scrollContainer.clientWidth
     const ch = scrollContainer.clientHeight
 
@@ -878,8 +858,9 @@
     // (Using justify/align: flex-start so scroll coords start at 0.)
     const ml = Math.max(0, Math.floor((cw - dw) / 2))
     const mt = Math.max(0, Math.floor((ch - dh) / 2))
-    img.style.marginLeft = ml ? `${ml}px` : ''
-    img.style.marginTop  = mt ? `${mt}px` : ''
+    const box = large ? photoBox : img
+    box.style.marginLeft = ml ? `${ml}px` : ''
+    box.style.marginTop  = mt ? `${mt}px` : ''
 
     // Target scroll: bring the chosen point under (viewX, viewY), offset by margin
     const wantX = ml + dw * fracX - viewX
@@ -898,6 +879,7 @@
     imgEl.style.height = ''
     imgEl.style.marginLeft = ''
     imgEl.style.marginTop = ''
+    if (photoBox) { photoBox.style.marginLeft = ''; photoBox.style.marginTop = '' }
   }
 
   function zoomOut() {
@@ -1018,7 +1000,6 @@
     clearTimeout(idleTimer)
     clearTimeout(hintTimer)
     videoEl?.pause()
-    preloaders.forEach(dropSource)
     inerted.forEach((el) => el.removeAttribute('inert'))
     returnFocus?.focus({ preventScroll: true })
     const body = document.body
@@ -1087,6 +1068,7 @@
   <!-- Blurred background. A sibling of the video, so its fade never wraps the player. -->
   {#if backdrop}
     <img
+      use:releaseImage
       class="blur-bg"
       src={backdrop}
       alt=""
@@ -1163,6 +1145,10 @@
     <Close />
   </button>
 
+  {#if detailFailed}
+    <div class="detail-error" role="status">这张图暂时无法继续放大 · <a href={url} target="_blank" rel="noopener noreferrer">打开原文件</a></div>
+  {/if}
+
   {#if hint}
     <div class="hint" role="status">{hint}</div>
   {/if}
@@ -1184,22 +1170,23 @@
   >
     {#if embedUrl && playback === 'video'}
       <div class="player">
-        <!-- svelte-ignore a11y-click-events-have-key-events -->
-        <video
-          class="rg-player"
-          bind:this={videoEl}
-          src={videoUrl}
-          poster={posterUrl || undefined}
-          loop
-          preload="auto"
-          use:mountVideo
-          on:loadedmetadata={fitVideoBox}
-          on:loadeddata={playClip}
-          on:play={onPlay}
-          on:pause={onPause}
-          on:timeupdate={onTime}
-          on:click={togglePlay}
-        ></video>
+        {#key current.id}
+          <!-- svelte-ignore a11y-click-events-have-key-events -->
+          <video
+            class="rg-player"
+            bind:this={videoEl}
+            src={videoUrl}
+            poster={posterUrl || undefined}
+            loop
+            preload="auto"
+            use:mountVideo
+            on:loadedmetadata={fitVideoBox}
+            on:play={onPlay}
+            on:pause={onPause}
+            on:timeupdate={onTime}
+            on:click={togglePlay}
+          ></video>
+        {/key}
         {#if started && paused && !scrubbing}
           <div class="paused-mark" aria-hidden="true">
             <svg viewBox="0 0 24 24"><path d="M8 5.14v14l11-7-11-7z" /></svg>
@@ -1212,6 +1199,7 @@
           on:pointermove={scrubMove}
           on:pointerup={scrubEnd}
           on:pointercancel={scrubEnd}
+          on:lostpointercapture={scrubEnd}
           on:click|stopPropagation
         >
           <div class="scrub-line">
@@ -1238,22 +1226,49 @@
     {:else if embedUrl}
       <div class="spinner" />
     {:else}
-      {#if !imgLoaded}
-        <div class="spinner" />
+      {#if photo?.kind === 'error' || displayFailed}
+        <div class="photo-error" role="status">
+          <span>{photo?.kind === 'error' ? photo.message : '原图暂时无法显示'}</span>
+          <div>
+            {#if photo?.kind === 'error'}
+              <button on:click={() => retryPhoto(url)}>重试</button>
+            {/if}
+            {#if /^https?:\/\//i.test(url)}
+              <a href={url} target="_blank" rel="noopener noreferrer">打开原文件</a>
+            {/if}
+          </div>
+        </div>
+      {:else}
+        {#if !imgLoaded}<div class="spinner" />{/if}
+        {#if photo}
+          {#key current?.id}
+            <div class="photo-box" class:regional={!!large} bind:this={photoBox}
+              style:--fit-width={large ? Math.min(viewW, viewH * large.width / large.height) + 'px' : undefined}>
+              <!-- svelte-ignore a11y-click-events-have-key-events -->
+              <img
+                use:releaseImage
+                src={photo.src}
+                alt={title}
+                referrerpolicy="no-referrer"
+                data-photo
+                data-region-photo={large ? true : undefined}
+                class:visible={imgLoaded}
+                class:fit={!isZoomed}
+                bind:this={imgEl}
+                on:error={() => { displayFailed = true }}
+                on:load={() => {
+                  imgLoaded = true
+                  smallPhoto = !large && smallImage(imgEl.naturalWidth, imgEl.naturalHeight)
+                }}
+                on:click|stopPropagation={(e) => isZoomed ? zoomOut() : zoomIn(e)}
+              />
+              {#if large && imgLoaded}
+                <PhotoDetail photo={large} image={imgEl} viewport={scrollContainer} onFailure={() => detailFailed = true} />
+              {/if}
+            </div>
+          {/key}
+        {/if}
       {/if}
-      <!-- svelte-ignore a11y-click-events-have-key-events -->
-      <img
-        use:releaseImage
-        src={url}
-        alt={title}
-        referrerpolicy="no-referrer"
-        data-photo
-        class:visible={imgLoaded}
-        class:fit={!isZoomed}
-        bind:this={imgEl}
-        on:load={() => (imgLoaded = true)}
-        on:click|stopPropagation={(e) => isZoomed ? zoomOut() : zoomIn(e)}
-      />
     {/if}
   </div>
 
@@ -1309,6 +1324,22 @@
     animation: enter 0.18s ease;
   }
 
+  .photo-box { display: contents; }
+  .img-wrap .photo-box.regional {
+    display: grid;
+    position: relative;
+    flex: none;
+    img.fit { width: var(--fit-width); }
+  }
+  .photo-error, .detail-error {
+    color: #fff;
+    text-align: center;
+    z-index: 5;
+    a { color: inherit; padding: 0.5rem; }
+  }
+  .photo-error button { color: inherit; padding: 0.5rem; background: none; border: 0; cursor: pointer; }
+  .detail-error { position: absolute; bottom: 12%; background: #222; padding: 0.5rem; border-radius: 0.5rem; }
+
   /* ── Scroll / content container ── */
   .img-wrap {
     position: absolute;
@@ -1319,7 +1350,6 @@
     overflow: hidden;
     cursor: default;
     overscroll-behavior: none;
-    will-change: transform;
 
     &.settling {
       transition: transform 0.28s var(--ease-out);
@@ -1339,6 +1369,7 @@
     /* ── Main image ── */
     img {
       display: block;
+      flex: none;
       opacity: 0;
       transition: opacity 0.2s;
       animation: scaleIn 0.15s ease;

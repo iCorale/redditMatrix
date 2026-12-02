@@ -309,3 +309,9 @@ Lightbox 内浏览时，`Grid.svelte` 通过响应式语句监测 `lightboxIndex
 5. 距离 ≥ 2 倍视口高度 → `scrollIntoView({ behavior: 'instant' })` 瞬间跳转后触发轮廓闪烁
 
 轮廓闪烁通过在 `document.body` 上创建 `position: fixed` 的覆盖层（`box-shadow` 动画）实现，不受任何祖先 `overflow: hidden` 裁剪影响。
+
+### 超大原图
+
+超过 3200 万像素的顺序编码 JPEG 由浏览器 Worker 生成概览，再按灯箱视口解码局部细节。单次输出上限为 4194304 像素。首次打开需要读取原文件，单文件上限为 48 MiB。跨域受限或格式不支持时，页面提供原文件链接。
+
+解码器随静态站点发布。修改 C 源码后可用 `native/jpeg/build.sh` 重建 WebAssembly 文件。This software is based in part on the work of the Independent JPEG Group.

@@ -1,8 +1,4 @@
 <script lang="ts">
-  import AOS from 'aos'
-  import 'aos/dist/aos.css'
-  AOS.init({ once: true, offset: 50 })
-
   // components
   import '@appnest/masonry-layout'
   import Card from '@components/Card.svelte'
@@ -24,9 +20,10 @@
 
   const LEAP_SCREENS = 6
   const AHEAD_SCREENS = 8
+  const SMALL_ORIGINAL_PIXELS = 4_000_000
 
   let shown = 0
-  let active: boolean[] = []
+  let active: number[] = []
   let preparingClick = false
   let ended = false
   let pending = false
@@ -49,6 +46,7 @@
   let retriedAt = -Infinity
 
   let lightboxIndex: number | null = null
+  let openedIndex = -1
 
   const PRELOAD_THRESHOLD = 3
   let _needMoreSent = false
@@ -253,52 +251,41 @@
     return bottom > a && top < b
   }
 
-  function sameBools(a: boolean[], b: boolean[]) {
+  function sameActivity(a: number[], b: number[]) {
     if (a.length !== b.length) return false
     for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false
     return true
   }
 
-  // A phone tab holds far less. Behind the lightbox only what can show through
-  // a drag-to-close stays decoded, plus the card it morphs back onto.
-  const SLIM_BEHIND_LIGHTBOX = typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0
-  let slimIndex: number | null = null
-  $: if (SLIM_BEHIND_LIGHTBOX && lightboxIndex !== slimIndex) {
-    slimIndex = lightboxIndex
-    refreshActive()
-  }
+  let revealingGrid = false
+  $: refreshActive(lightboxIndex, revealingGrid)
 
-  /** Originals stay on the first screen, the viewport ± one screen, and both leap landings. */
-  function refreshActive() {
+  function refreshActive(index = lightboxIndex, revealing = revealingGrid) {
+    if (index !== null && !revealing) {
+      if (active.length) active = []
+      return
+    }
     const vh = window.innerHeight || 1
-    const y = window.scrollY
-    const downLine = y + vh * LEAP_SCREENS
-    const upLine = Math.max(0, y - vh * LEAP_SCREENS)
-    const focus = leapFocus
-    const slim = SLIM_BEHIND_LIGHTBOX && lightboxIndex !== null
-    const next: boolean[] = []
+    const focus = leapFocus == null ? null : leapFocus - window.scrollY
+    const next: number[] = []
     for (let i = 0; i < shown; i++) {
       const el = document.getElementById(`card-${i}`)
       if (!el || el.slot === '') {
-        next.push(false)
+        next.push(0)
         continue
       }
-      const rect = el.getBoundingClientRect()
-      const top = rect.top + y
-      const bottom = rect.bottom + y
-      if (slim) {
-        next.push(i === lightboxIndex || rangeHits(top, bottom, y, y + vh))
-        continue
-      }
-      next.push(
-        rangeHits(top, bottom, 0, vh) ||
-          rangeHits(top, bottom, y - vh, y + vh * 2) ||
-          rangeHits(top, bottom, downLine, downLine + vh) ||
-          rangeHits(top, bottom, upLine, upLine + vh) ||
-          (focus != null && rangeHits(top, bottom, focus, focus + vh))
-      )
+      const { top, bottom } = el.getBoundingClientRect()
+      const post = posts[i]
+      const pixels = (post?.width ?? 0) * (post?.height ?? 0)
+      // Leave a short runway for slow originals. Only warm a distant landing
+      // when the user has actually pressed a jump button.
+      const small = pixels > 0 && pixels <= SMALL_ORIGINAL_PIXELS
+      const margin = index !== null ? 0 : vh * (small ? 0.65 : 0.15)
+      const near = rangeHits(top, bottom, -margin, vh + margin) ||
+        (focus !== null && rangeHits(top, bottom, focus, focus + vh))
+      next.push(rangeHits(top, bottom, 0, vh) ? 2 : near ? 1 : 0)
     }
-    if (!sameBools(active, next)) active = next
+    if (!sameActivity(active, next)) active = next
   }
 
   function visualOffset(el: HTMLElement) {
@@ -429,21 +416,13 @@
 
   function handleCardLoad(e: CustomEvent<Event>) {
     e.stopPropagation()
+    const card = (e.detail.target as HTMLElement)?.closest('[id^="card-"]')
+    const post = card ? posts[Number(card.id.slice(5))] : null
+    if (post?.width && post.height) return
     if (leaping) {
-      const card = (e.detail?.target as HTMLElement | undefined)?.closest('[id^="card-"]')
-      const index = card ? Number(card.id.slice(5)) : -1
-      const post = posts[index]
-      if (post && !((post.width ?? 0) > 0 && (post.height ?? 0) > 0)) layoutAfterLeap = true
+      layoutAfterLeap = true
       return
     }
-    const img = e.detail?.target as HTMLElement | undefined
-    const card = img?.closest('[id^="card-"]') as HTMLElement | null
-    const rect = card?.getBoundingClientRect()
-    const vh = window.innerHeight || 1
-    const inView = !!rect && rect.bottom > 0 && rect.top < vh
-    const morphing = document.documentElement.classList.contains('rm-morph')
-    if (img && inView && leapFocus == null && !morphing) img.dataset.aos = 'fade-up'
-    if (inView) AOS.refreshHard()
     masonry?.scheduleLayout(500)
     scheduleMaintain()
   }
@@ -453,13 +432,12 @@
   }
 
   const PHOTO = 'rm-photo'
-  const DECODE_PIXELS = 24_000_000
 
-  function canMorph(index: number) {
+  function canMorph(index: number, image: HTMLImageElement) {
     const doc = document as ViewTransitionDoc
     if (typeof doc.startViewTransition !== 'function') return false
     if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return false
-    return !!posts[index] && !posts[index].embedUrl
+    return !image.hasAttribute('data-region-photo') && image.naturalWidth * image.naturalHeight <= SMALL_ORIGINAL_PIXELS && !posts[index]?.embedUrl
   }
 
   function cardImage(index: number) {
@@ -471,9 +449,6 @@
   function drawable(img: HTMLImageElement | null, ms = 380) {
     if (!img) return Promise.resolve()
     if (img.complete && img.naturalWidth > 0) {
-      // decode() builds a bitmap at the natural size; a 150 MP original is
-      // ~600 MB and the tab is killed and reloaded.
-      if (img.naturalWidth * img.naturalHeight > DECODE_PIXELS) return Promise.resolve()
       return img.decode().catch(() => {})
     }
     return Promise.race([
@@ -486,8 +461,9 @@
   }
 
   async function openLightbox(index: number) {
-    const from = canMorph(index) ? cardImage(index) : null
-    if (!from) {
+    openedIndex = index
+    const from = cardImage(index)
+    if (!from || !canMorph(index, from)) {
       lightboxIndex = index
       return
     }
@@ -514,11 +490,11 @@
    * `false` when that cannot be done: the card is not laid out yet, or the picture is not drawn.
    */
   async function morphBack(idx: number) {
-    if (!canMorph(idx) || idx >= shown) return false
+    if (idx >= shown) return false
     const card = document.getElementById(`card-${idx}`)
     if (!card || card.slot === '') return false
     const from = document.querySelector('img[data-photo]') as HTMLImageElement | null
-    if (!from || !from.complete || !from.naturalWidth) return false
+    if (!from || !from.complete || !from.classList.contains('fit') || !canMorph(idx, from)) return false
     const root = document.documentElement
     from.style.setProperty('view-transition-name', PHOTO)
     root.classList.add('rm-morph')
@@ -529,7 +505,7 @@
       await tick()
       const rect = card.getBoundingClientRect()
       const vh = window.innerHeight || 1
-      if (rect.top < 0 || rect.bottom > vh) {
+      if (idx !== openedIndex && (rect.top < 0 || rect.bottom > vh)) {
         window.scrollTo({ top: window.scrollY + rect.top + rect.height / 2 - vh / 2, behavior: 'instant' })
       }
       refreshActive()
@@ -626,6 +602,12 @@
       return
     }
     lightboxIndex = null
+    if (idx === openedIndex) {
+      // Unlocking the body restores the exact offset, even on a card taller than the screen.
+      await tick()
+      scheduleMaintain()
+      return
+    }
     if (idx != null && idx >= shown && idx < posts.length) {
       shown = idx + 1
     }
@@ -684,7 +666,8 @@
         embedUrl={post.embedUrl ?? ''}
         title={post.title}
         isEmbed={!!post.embedUrl}
-        active={active[i] ?? false}
+        active={!!active[i]}
+        visible={active[i] === 2}
         width={post.width ?? 0}
         height={post.height ?? 0}
       />
@@ -697,6 +680,7 @@
     {posts}
     bind:currentIndex={lightboxIndex}
     {loadingMore}
+    bind:revealingGrid
     {done}
     on:close={closeLightbox}
     on:edge={retryFromLightbox}

@@ -44,6 +44,7 @@
 
   import { longpress, releaseImage } from '@utils/actions'
   import { getRedgifsMedia, peekRedgifsMedia, redgifsSlug, sharpCover } from '@utils/api'
+  import { watchPhoto } from '@utils/photo/photos'
   import { spinup } from '@utils/transition'
 
   // State
@@ -53,6 +54,7 @@
   export let isEmbed: boolean = false
   /** Attach the original only while this card is on screen or pinned. */
   export let active = false
+  export let visible = false
   export let width = 0
   export let height = 0
   let fetched = ''
@@ -61,6 +63,9 @@
   let failedFor = ''
   $: sharp = sharpCover(url)
   $: cover = fetched || sharp
+  $: photoStore = watchPhoto(active && !isEmbed ? cover : '', width, height, visible ? 1 : 0)
+  $: photo = $photoStore
+  $: displayUrl = isEmbed ? cover : photo && photo.kind !== 'error' ? photo.src : ''
   $: if (failedImage && (fetched || sharp) !== failedFor) failedImage = false
   $: if (!active && posterState === 'failed') posterState = 'idle'
   $: if (active && isEmbed && posterState === 'idle') {
@@ -143,6 +148,11 @@
   $: record.url = cover
   onMount(() => {
     $cards.push(record)
+    return () => {
+      const index = $cards.indexOf(record)
+      if (index >= 0) $cards.splice(index, 1)
+      if (get(checked)) $cards = $cards
+    }
   })
 </script>
 
@@ -164,7 +174,7 @@
   <div
     class="img"
     class:dim={$checked}
-    class:pending={!cover || !loaded || failedImage}
+    class:pending={active && !loaded && !failedImage && photo?.kind !== 'error'}
     style="aspect-ratio: {ratioCss}"
     use:longpress={{ callback: handleSelection }}
     on:click={() => {
@@ -176,9 +186,12 @@
     }}
   >
     <div class="backdrop" />
-    {#if active && cover && !failedImage}
+    {#if active && (photo?.kind === 'error' || failedImage)}
+      <span class="image-error">图片暂时无法显示 · 点开查看</span>
+    {:else if active && displayUrl}
       <img
         use:releaseImage
+        decoding="async"
         referrerpolicy="no-referrer"
         class:shown={loaded}
         on:error|once={() => {
@@ -187,7 +200,8 @@
         }}
         on:load={learn}
         alt={title}
-        src={cover}
+        src={displayUrl}
+        data-region-photo={photo?.kind === 'large' || undefined}
       />
     {/if}
     {#if title}
@@ -294,6 +308,13 @@
     &.shown {
       opacity: 1;
     }
+  }
+  .image-error {
+    align-self: center;
+    justify-self: center;
+    padding: 0.75rem;
+    color: var(--muted-color);
+    font-size: 0.85rem;
   }
   .caption {
     grid-area: 1 / -1;
