@@ -18,7 +18,8 @@
 
   import { getRedgifsMedia, peekRedgifsMedia, redgifsSlug, sharpCover, type Post } from '@utils/api'
   import { releaseImage } from '@utils/actions'
-  import { watchPhoto, retryPhoto } from '@utils/photo/photos'
+  import { drawOverview, intrinsicWidth, intrinsicHeight, type PhotoSurface } from '@utils/photo/browser'
+  import { watchPhoto, retryPhoto, photoDisplayError } from '@utils/photo/photos'
   import PhotoDetail from './PhotoDetail.svelte'
   import { showToast } from '@store/toast'
 
@@ -34,11 +35,12 @@
   $: url       = current?.fullUrl ?? current?.url ?? ''
   $: title     = current?.title ?? ''
   $: embedUrl  = current?.embedUrl ?? null
-  $: photoStore = watchPhoto(embedUrl ? '' : url, current?.width, current?.height, 2)
+  $: photoStore = watchPhoto(embedUrl ? '' : url, 2)
   $: photo = $photoStore
-  $: large = photo?.kind === 'large' ? photo : undefined
-  let displayFailed = false
+  $: large = photo?.kind === 'large' || photo?.kind === 'browser' ? photo : undefined
+  let detailView: PhotoDetail
   let detailFailed = false
+  let pageVisible = !document.hidden
   let photoBox: HTMLDivElement
   $: shareUrl  = embedUrl ? embedUrl.replace('/ifr/', '/watch/') : url
   $: postUrl   = current ? `https://www.reddit.com${current.permalink || `/comments/${current.postName.replace(/^t3_/, '')}/`}` : ''
@@ -158,7 +160,7 @@
   let swipeY = 0
   let swipeAt = 0
   let swipeBlocked = false
-  let ignoreClick = false
+  let ignoreClickUntil = 0
   let wheelDx = 0
   let wheelDy = 0
   let wheelReady = true
@@ -455,7 +457,7 @@
       beginScale({ x: swipeX, y: swipeY })
       return
     }
-    const least = pinchRect ? Math.min(0.6, (0.6 * fitWidth()) / pinchRect.width) : 0.6
+    const least = pinchRect ? Math.min(0.6, (0.6 * fittedWidth) / pinchRect.width) : 0.6
     pinchScale = Math.min(gestureCap(), Math.max(least, Math.exp(dy / 140)))
     const surface = large ? photoBox : imgEl
     surface.style.transform = `scale(${pinchScale})`
@@ -479,7 +481,7 @@
     const fracX = (pinchMid0.x - rect.left) / rect.width
     const fracY = (pinchMid0.y - rect.top) / rect.height
     markGesture()
-    if (width <= fitWidth() * 1.08) {
+    if (width <= fittedWidth * 1.08) {
       img.style.transition = 'transform 0.26s var(--ease-out)'
       img.style.transform = ''
       if (isZoomed) zoomOut()
@@ -492,7 +494,7 @@
     img.style.transform = ''
     img.style.transformOrigin = ''
     img.style.transition = ''
-    await zoomAt(fracX, fracY, pinchMid.x, pinchMid.y, width)
+    await zoomAt(fracX, fracY, pinchMid.x, pinchMid.y, Math.min(width, widestZoom()))
   }
 
   // ── Taps: one toggles the controls, two zoom ──────────────────────────────
@@ -505,7 +507,8 @@
       else if (imgEl && imgLoaded) {
         const r = imgEl.getBoundingClientRect()
         const clamp = (v: number) => Math.min(1, Math.max(0, v))
-        zoomAt(clamp((x - r.left) / r.width), clamp((y - r.top) / r.height), x, y, fitWidth() * 2.5)
+        const width = Math.min(fittedWidth * DETAIL_ZOOM_FACTOR, widestZoom())
+        zoomAt(clamp((x - r.left) / r.width), clamp((y - r.top) / r.height), x, y, width)
       }
       return
     }
@@ -666,10 +669,7 @@
   }
 
   function markGesture() {
-    ignoreClick = true
-    setTimeout(() => {
-      ignoreClick = false
-    }, 400)
+    ignoreClickUntil = performance.now() + 400
   }
 
   function swipeEnd(event: TouchEvent) {
@@ -723,8 +723,8 @@
   }
 
   function swallowClick(event: MouseEvent) {
-    if (!ignoreClick) return
-    ignoreClick = false
+    if (performance.now() >= ignoreClickUntil || event.detail === 0) return
+    ignoreClickUntil = 0
     event.preventDefault()
     event.stopPropagation()
   }
@@ -769,6 +769,8 @@
   $: played = duration > 0 ? Math.min(1, currentTime / duration) : 0
 
   function go(index: number) {
+    clearTimeout(tapTimer)
+    lastTap.at = 0
     currentIndex = index
   }
 
@@ -777,36 +779,41 @@
     scrubPointer = null
     resumeOnRelease = false
     imgLoaded = false
-    displayFailed = false
     detailFailed = false
     smallPhoto = false
-    isZoomed = false
+    zoomWidth = 0
     clearZoomBox()
   }
 
   // ── Zoom (Reddit-style: natural resolution + scroll clamp) ────────────────
   // iPhone and iPad tabs are killed far sooner than desktop ones.
   const ZOOM_DEVICE_PIXELS = navigator.maxTouchPoints > 0 ? 32_000_000 : 64_000_000
-  let isZoomed = false
+  const DETAIL_ZOOM_FACTOR = 2.5
+  let zoomWidth = 0
+  let pixelRatio = 1
   let scrollContainer: HTMLDivElement
-  let imgEl: HTMLImageElement
+  let imgEl: PhotoSurface
+  $: sourceWidth = imgLoaded ? large?.width ?? intrinsicWidth(imgEl) : 0
+  $: sourceHeight = imgLoaded ? large?.height ?? intrinsicHeight(imgEl) : 0
+  $: fittedWidth = sourceHeight ? Math.min(sourceWidth, viewW, viewH * sourceWidth / sourceHeight) : 0
+  $: nativeWidth = sourceWidth / pixelRatio
+  $: isZoomed = zoomWidth > 0
+  // CSS layout rounds fractional widths. Treat less than half a physical pixel as equal.
+  $: originalSize = imgLoaded && Math.abs((zoomWidth || fittedWidth) - nativeWidth) * pixelRatio < 0.5
+  $: zoomReturnsToFit = isZoomed && (originalSize || zoomWidth > nativeWidth)
+  $: canStepZoom = imgLoaded && (isZoomed || (nativeWidth - fittedWidth) * pixelRatio >= 0.5)
+  $: nextZoomWidth = Math.min(nativeWidth, isZoomed ? zoomWidth * 2 : fittedWidth * DETAIL_ZOOM_FACTOR)
+  $: zoomTitle = zoomReturnsToFit ? '返回适屏大小 (Z)'
+    : !imgLoaded ? '放大 (Z)'
+    : !canStepZoom ? '适屏已达到原始清晰度'
+    : nextZoomWidth === nativeWidth ? '放大至 1:1 (Z)'
+    : `放大至适屏的 ${Math.round(nextZoomWidth / fittedWidth * 10) / 10} 倍 (Z)`
 
-  /** Width the picture has when it fits the screen. */
-  function fitWidth() {
-    const nw = large?.width ?? (imgEl?.naturalWidth || 0)
-    const nh = large?.height ?? (imgEl?.naturalHeight || 0)
-    if (!(nw > 0 && nh > 0)) return imgEl?.getBoundingClientRect().width || 0
-    return nw * Math.min(1, window.innerWidth / nw, window.innerHeight / nh)
-  }
-
-  /** Widest layout width a zoom may reach: 8× the fit, and within the decode budget. */
+  /** Keep free zoom within the decode budget when the browser draws the full image. */
   function widestZoom() {
-    const nw = large?.width ?? (imgEl?.naturalWidth || 0)
-    const nh = large?.height ?? (imgEl?.naturalHeight || 0)
-    if (!(nw > 0 && nh > 0)) return Infinity
-    const dpr = window.devicePixelRatio || 1
-    if (large) return Math.max(fitWidth(), nw)
-    return Math.min(8 * fitWidth(), (nw * Math.sqrt(ZOOM_DEVICE_PIXELS / (nw * nh))) / dpr)
+    if (!(sourceWidth > 0 && sourceHeight > 0)) return 0
+    if (large) return Math.max(fittedWidth, sourceWidth)
+    return Math.min(8 * fittedWidth, nativeWidth * Math.sqrt(ZOOM_DEVICE_PIXELS / (sourceWidth * sourceHeight)))
   }
 
   /** Gesture scale limit. While a finger is down the picture grows by transform, and Safari decodes for that size too. */
@@ -815,39 +822,37 @@
   }
 
   function zoomIn(e: MouseEvent) {
-    const rect = (e.currentTarget as HTMLImageElement).getBoundingClientRect()
+    const rect = (e.currentTarget as PhotoSurface).getBoundingClientRect()
     const fracX = (e.clientX - rect.left) / rect.width
     const fracY = (e.clientY - rect.top) / rect.height
-    zoomAt(fracX, fracY, window.innerWidth / 2, window.innerHeight / 2)
+    const width = Math.min(widestZoom(), Math.max(nativeWidth, fittedWidth * 2))
+    zoomAt(fracX, fracY, window.innerWidth / 2, window.innerHeight / 2, width)
   }
 
-  function zoomCenter() {
-    if (imgEl && imgLoaded) zoomAt(0.5, 0.5, window.innerWidth / 2, window.innerHeight / 2)
+  function toggleZoom(oneToOne = false) {
+    if (!imgEl || !imgLoaded) return
+    if (oneToOne ? originalSize : zoomReturnsToFit) return zoomOut()
+    if (!oneToOne && !canStepZoom) return
+    const view = scrollContainer.getBoundingClientRect()
+    const rect = imgEl.getBoundingClientRect()
+    if (!rect.width || !rect.height) return
+    const x = view.left + view.width / 2, y = view.top + view.height / 2
+    const width = oneToOne ? nativeWidth : nextZoomWidth
+    void zoomAt((x - rect.left) / rect.width, (y - rect.top) / rect.height, x, y, width)
   }
 
   /**
    * Show the picture at a larger layout size and scroll so the point at
    * (fracX, fracY) of the picture lands at (viewX, viewY) on screen.
-   * Without `wantWidth` it doubles the fitted size.
    */
-  async function zoomAt(fracX: number, fracY: number, viewX: number, viewY: number, wantWidth = 0) {
+  async function zoomAt(fracX: number, fracY: number, viewX: number, viewY: number, width: number) {
     const img = imgEl
-    if (!img) return
-    const nw = large?.width ?? img.naturalWidth
-    const nh = large?.height ?? img.naturalHeight
-    if (!(nw > 0 && nh > 0)) return
-    const fitW = fitWidth()
-
-    const dpr = window.devicePixelRatio || 1
-    let scale = wantWidth ? wantWidth / nw : Math.max(1 / dpr, (2 * fitW) / nw)
-    // Safari decodes at the drawn size in device pixels. Past the budget the
-    // tab runs out of memory and WebKit reloads the page.
-    scale = Math.min(scale, widestZoom() / nw)
-    const dw = Math.max(1, Math.floor(nw * scale))
-    const dh = Math.max(1, Math.floor(nh * scale))
+    if (!img || !(sourceWidth > 0 && sourceHeight > 0 && width > 0)) return
+    const dw = width
+    const dh = dw * sourceHeight / sourceWidth
     img.style.width = `${dw}px`
     img.style.height = `${dh}px`
-    isZoomed = true
+    zoomWidth = width
     await tick()
     if (img !== imgEl || !isZoomed) return
     const cw = scrollContainer.clientWidth
@@ -883,13 +888,9 @@
   }
 
   function zoomOut() {
-    isZoomed = false
+    zoomWidth = 0
+    detailFailed = false
     clearZoomBox()
-  }
-
-  function toggleZoom() {
-    if (isZoomed) zoomOut()
-    else zoomCenter()
   }
 
   // ── Mouse: drag the zoomed picture ────────────────────────────────────────
@@ -1035,9 +1036,11 @@
   }
 </script>
 
+<svelte:document on:visibilitychange={() => pageVisible = !document.hidden} />
 <svelte:window
   bind:innerWidth={viewW}
   bind:innerHeight={viewH}
+  bind:devicePixelRatio={pixelRatio}
   on:keydown={handleKeydown}
   on:resize={fitVideoBox}
   on:fullscreenchange={onFullscreenChange}
@@ -1057,6 +1060,7 @@
   bind:this={overlayEl}
   style={fade < 1 ? `background: rgb(0 0 0 / ${fade})` : ''}
   on:click|capture={swallowClick}
+  on:pointerdown|capture={() => { ignoreClickUntil = 0 }}
   on:touchstart={swipeStart}
   on:touchmove|nonpassive={swipeMove}
   on:touchend={swipeEnd}
@@ -1116,15 +1120,18 @@
         <Fullscreen />
       </button>
     {:else if !embedUrl}
+      <button class="icon-btn original-size" class:active={originalSize}
+        disabled={!imgLoaded || (!isZoomed && originalSize)} aria-label="1:1 原始大小" aria-pressed={originalSize}
+        title={originalSize ? '返回适屏大小' : '1:1 原始大小'} on:click={() => toggleZoom(true)}>1:1</button>
       <button
         class="icon-btn zoom-btn"
-        class:active={isZoomed}
-        disabled={!imgLoaded}
-        on:click={toggleZoom}
-        title={isZoomed ? '缩小 (Z)' : '放大 (Z)'}
-        aria-label={isZoomed ? '缩小' : '放大'}
+        class:active={isZoomed && !originalSize}
+        disabled={!canStepZoom}
+        on:click={() => toggleZoom()}
+        title={zoomTitle}
+        aria-label={zoomReturnsToFit ? '返回适屏大小' : '放大'}
       >
-        {#if isZoomed}<MagnifyMinus />{:else}<MagnifyPlus />{/if}
+        {#if zoomReturnsToFit}<MagnifyMinus />{:else}<MagnifyPlus />{/if}
       </button>
     {/if}
     {#if canShare}
@@ -1146,7 +1153,9 @@
   </button>
 
   {#if detailFailed}
-    <div class="detail-error" role="status">这张图暂时无法继续放大 · <a href={url} target="_blank" rel="noopener noreferrer">打开原文件</a></div>
+    <div class="detail-error" role="status">细节加载失败
+      <button type="button" on:click={() => { detailFailed = false; detailView?.retry() }}>重新加载细节</button>
+    </div>
   {/if}
 
   {#if hint}
@@ -1226,17 +1235,10 @@
     {:else if embedUrl}
       <div class="spinner" />
     {:else}
-      {#if photo?.kind === 'error' || displayFailed}
+      {#if photo?.kind === 'error'}
         <div class="photo-error" role="status">
-          <span>{photo?.kind === 'error' ? photo.message : '原图暂时无法显示'}</span>
-          <div>
-            {#if photo?.kind === 'error'}
-              <button on:click={() => retryPhoto(url)}>重试</button>
-            {/if}
-            {#if /^https?:\/\//i.test(url)}
-              <a href={url} target="_blank" rel="noopener noreferrer">打开原文件</a>
-            {/if}
-          </div>
+          <span>{photo.message}</span>
+          <button type="button" on:click={() => retryPhoto(url)}>重新加载图片</button>
         </div>
       {:else}
         {#if !imgLoaded}<div class="spinner" />{/if}
@@ -1244,26 +1246,35 @@
           {#key current?.id}
             <div class="photo-box" class:regional={!!large} bind:this={photoBox}
               style:--fit-width={large ? Math.min(viewW, viewH * large.width / large.height) + 'px' : undefined}>
-              <!-- svelte-ignore a11y-click-events-have-key-events -->
-              <img
-                use:releaseImage
-                src={photo.src}
-                alt={title}
-                referrerpolicy="no-referrer"
-                data-photo
-                data-region-photo={large ? true : undefined}
-                class:visible={imgLoaded}
-                class:fit={!isZoomed}
-                bind:this={imgEl}
-                on:error={() => { displayFailed = true }}
-                on:load={() => {
-                  imgLoaded = true
-                  smallPhoto = !large && smallImage(imgEl.naturalWidth, imgEl.naturalHeight)
-                }}
-                on:click|stopPropagation={(e) => isZoomed ? zoomOut() : zoomIn(e)}
-              />
-              {#if large && imgLoaded}
-                <PhotoDetail photo={large} image={imgEl} viewport={scrollContainer} onFailure={() => detailFailed = true} />
+              {#if photo.kind === 'browser'}
+                <!-- svelte-ignore a11y-click-events-have-key-events -->
+                <canvas class="overview" data-photo data-region-photo aria-label={title}
+                  use:drawOverview={photo.overview} bind:this={imgEl}
+                  class:visible={imgLoaded} class:fit={!isZoomed} on:load={() => imgLoaded = true}
+                  on:error={() => { if (photo?.kind === 'browser') photoDisplayError(url, photo.src) }}
+                  on:click|stopPropagation={(e) => isZoomed ? zoomOut() : zoomIn(e)}>{title}</canvas>
+              {:else}
+                <!-- svelte-ignore a11y-click-events-have-key-events -->
+                <img
+                  use:releaseImage
+                  src={photo.src}
+                  alt={title}
+                  referrerpolicy="no-referrer"
+                  data-photo
+                  data-region-photo={large ? true : undefined}
+                  class:visible={imgLoaded}
+                  class:fit={!isZoomed}
+                  bind:this={imgEl}
+                  on:error={(e) => { if (e.currentTarget instanceof HTMLImageElement) photoDisplayError(url, e.currentTarget.src) }}
+                  on:load={() => {
+                    imgLoaded = true
+                    smallPhoto = !large && smallImage(intrinsicWidth(imgEl), intrinsicHeight(imgEl))
+                  }}
+                  on:click|stopPropagation={(e) => isZoomed ? zoomOut() : zoomIn(e)}
+                />
+              {/if}
+              {#if large && imgLoaded && pageVisible && (isZoomed || large.width * large.height <= 32_000_000)}
+                <PhotoDetail bind:this={detailView} photo={large} image={imgEl} viewport={scrollContainer} onFailure={() => detailFailed = true} />
               {/if}
             </div>
           {/key}
@@ -1329,15 +1340,14 @@
     display: grid;
     position: relative;
     flex: none;
-    img.fit { width: var(--fit-width); }
+    img.fit, canvas.overview.fit { width: var(--fit-width); }
   }
   .photo-error, .detail-error {
     color: #fff;
     text-align: center;
     z-index: 5;
-    a { color: inherit; padding: 0.5rem; }
   }
-  .photo-error button { color: inherit; padding: 0.5rem; background: none; border: 0; cursor: pointer; }
+  .photo-error button, .detail-error button { min-height: 44px; color: inherit; padding: 0.5rem 0.8rem; background: none; border: 0; cursor: pointer; }
   .detail-error { position: absolute; bottom: 12%; background: #222; padding: 0.5rem; border-radius: 0.5rem; }
 
   /* ── Scroll / content container ── */
@@ -1367,7 +1377,7 @@
     }
 
     /* ── Main image ── */
-    img {
+    img, canvas.overview {
       display: block;
       flex: none;
       opacity: 0;
@@ -1669,6 +1679,7 @@
       &:hover { background: rgb(255 255 255 / 0.14); }
       &.active { background: var(--accent-gradient); }
     }
+    .original-size { font: 600 0.85rem/1 var(--font-sans); font-variant-numeric: tabular-nums; }
   }
 
   .icon-btn.close-btn {

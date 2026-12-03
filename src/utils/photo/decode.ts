@@ -1,3 +1,4 @@
+import { checkAbort } from './browser'
 import wasmUrl from './jpeg.wasm?url'
 
 export type Jpeg = { file: Blob; rawWidth: number; rawHeight: number; orientation: number }
@@ -22,7 +23,7 @@ export function decodeJpeg(jpeg: Jpeg, signal: AbortSignal): Promise<Blob>
 export function decodeJpeg(jpeg: Jpeg, signal: AbortSignal, region: Region): Promise<ImageBitmap>
 export async function decodeJpeg(jpeg: Jpeg, signal: AbortSignal, region?: Region): Promise<Blob | ImageBitmap> {
   const module = await decoderModule()
-  signal.throwIfAborted()
+  checkAbort(signal)
   return new Promise((resolve, reject) => {
     const worker = new Worker(new URL('./jpeg.worker.ts', import.meta.url), { type: 'module' })
     const stop = () => {
@@ -41,6 +42,7 @@ export async function decodeJpeg(jpeg: Jpeg, signal: AbortSignal, region?: Regio
       stop()
       resolve(data)
     }
-    worker.postMessage({ ...jpeg, region, module } satisfies DecodeRequest)
+    try { worker.postMessage({ ...jpeg, region, module } satisfies DecodeRequest) }
+    catch { fail() }
   })
 }

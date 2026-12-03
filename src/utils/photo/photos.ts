@@ -1,44 +1,71 @@
 import { imageSize } from 'image-size'
 import { readable } from 'svelte/store'
-import { decodeJpeg, type Jpeg, type Region } from './decode'
+import { checkAbort, loadBrowserImage, makeOverview, type BrowserPhoto } from './browser'
+import { decodeJpeg, type Jpeg } from './decode'
+import { viewportStrips, type ViewportRegion } from './viewport'
 
 const NATIVE_PIXELS = 32_000_000
 const MAX_FILE = 48 * 1024 * 1024
-const CACHE_BYTES = 64 * 1024 * 1024
+const touchDevice = (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0) ||
+  (typeof matchMedia !== 'undefined' && matchMedia('(pointer: coarse)').matches)
+const JPEG_GRID_PIXELS = touchDevice ? 8_000_000 : NATIVE_PIXELS
+const CACHE_BYTES = (touchDevice ? 24 : 64) * 1024 * 1024
 const HEADER_LIMIT = 512 * 1024
 
 type Header = Omit<Jpeg, 'file'>
 export type LargePhoto = Header & { kind: 'large'; src: string; original: string; width: number; height: number }
-export type Photo = LargePhoto | { kind: 'native'; src: string } | { kind: 'error'; message: string }
+export type Photo = BrowserPhoto | LargePhoto | { kind: 'native'; src: string } | { kind: 'error'; message: string }
 
 type Entry = {
   url: string
-  smallHint: boolean
+  browserOnly?: boolean
+  reload?: boolean
   listeners: Map<(value: Photo | null) => void, number>
   result?: Photo
   task?: AbortController
+  original?: Blob
   bytes: number
 }
 const entries = new Map<string, Entry>()
-const originals = new Map<string, Blob>()
 let running = 0
 
-function keepOriginal(url: string, blob: Blob) {
-  originals.delete(url)
-  originals.set(url, blob)
-  let bytes = 0
-  for (const [key, file] of [...originals].reverse()) {
-    bytes += file.size
-    if (bytes > CACHE_BYTES) originals.delete(key)
+// imageSize has already found the JPEG dimensions in this prefix. Walk the
+// marker lengths so marker-like bytes in EXIF data cannot misclassify a photo.
+function requiresNativeJpeg(header: Uint8Array) {
+  let pos = 2
+  while (pos + 4 <= header.length && header[pos++] === 0xff) {
+    while (header[pos] === 0xff) pos++
+    const marker = header[pos++]
+    if (marker === 0xc2 || marker === 0xca) return true
+    if (marker === 0xda || marker === 0xd9) break
+    const length = (header[pos] << 8) | header[pos + 1]
+    if (length < 2) break
+    pos += length
+  }
+  return false
+}
+
+// The byte and header budgets apply only to the optional region decoder.
+async function readFile(url: string, signal: AbortSignal, cache: RequestCache = 'default') {
+  checkAbort(signal)
+  const request = new AbortController()
+  const abort = () => request.abort()
+  signal.addEventListener('abort', abort, { once: true })
+  const timeout = setTimeout(abort, 45_000)
+  try {
+    const response = await fetch(url, { signal: request.signal, cache, referrerPolicy: 'no-referrer' })
+    return await readImageBody(response)
+  } finally {
+    clearTimeout(timeout)
+    signal.removeEventListener('abort', abort)
   }
 }
 
-// Read the original once. Never attach an uninspected remote URL, even if the
-// listing supplied dimensions (those may describe a smaller rendition).
-async function readFile(url: string, signal: AbortSignal) {
-  const response = await fetch(url, { signal, referrerPolicy: 'no-referrer' })
-  if (!response.ok || !response.body) throw Error('原图暂时无法读取')
-  if (Number(response.headers.get('content-length')) > MAX_FILE) throw Error('原文件太大，暂时无法在页面内显示')
+async function readImageBody(response: Response) {
+  if (!response.ok || !response.body || Number(response.headers.get('content-length')) > MAX_FILE) {
+    void response.body?.cancel().catch(() => {})
+    throw Error('无法读取分块解码所需的原文件')
+  }
   const reader = response.body.getReader()
   const parts: BlobPart[] = []
   let length = 0
@@ -50,7 +77,7 @@ async function readFile(url: string, signal: AbortSignal) {
       const { value, done } = await reader.read()
       if (done) break
       length += value.byteLength
-      if (length > MAX_FILE) throw Error('原文件太大，暂时无法在页面内显示')
+      if (length > MAX_FILE) throw Error('原文件超过分块解码的读取上限')
       parts.push(value as Uint8Array<ArrayBuffer>)
       if (info) continue
       const amount = Math.min(value.length, HEADER_LIMIT - used)
@@ -64,9 +91,6 @@ async function readFile(url: string, signal: AbortSignal) {
       if (used < nextProbe) continue
       try { info = imageSize(header.subarray(0, used)) } catch { /* Incomplete header. */ }
       if (!info && used >= HEADER_LIMIT) throw Error('无法确认这张图片的尺寸')
-      if (info && info.width * info.height > NATIVE_PIXELS && info.type !== 'jpg') {
-        throw Error('这种大图暂时无法分块显示')
-      }
       nextProbe = Math.min(HEADER_LIMIT, used * 2)
     }
     if (!info) {
@@ -74,130 +98,203 @@ async function readFile(url: string, signal: AbortSignal) {
       catch { throw Error('无法确认这张图片的尺寸') }
     }
     if (!(info.width > 0 && info.height > 0)) throw Error('无法确认这张图片的尺寸')
-    return { file: new Blob(parts, { type: response.headers.get('content-type') || '' }), info }
+    const nativeJpeg = info.type === 'jpg' && requiresNativeJpeg(header.subarray(0, used))
+    return { file: new Blob(parts, { type: response.headers.get('content-type') || '' }), info, nativeJpeg }
   } finally {
     void reader.cancel().catch(() => {})
     reader.releaseLock()
   }
 }
 
-// Some hosts allow ordinary <img> display but deny fetch. Only try a detached
-// metadata probe for a card reported as small. Never draw or call decode() on
-// the probe, and verify its intrinsic dimensions before mounting the real img.
-function nativeSizeProbe(url: string, signal: AbortSignal): Promise<Photo> {
-  return new Promise((resolve, reject) => {
-    const img = new Image()
-    const finish = () => {
-      clearInterval(timer)
-      signal.removeEventListener('abort', abort)
-      img.onload = img.onerror = null
-      img.removeAttribute('src')
+// Release the native image before generating the next overview. The cache
+// holds a small canvas and, when available, the compressed original.
+let browserQueue = Promise.resolve()
+function browserPhoto(entry: Entry, signal: AbortSignal, file?: Blob): Promise<Photo> {
+  const result = browserQueue.then(async (): Promise<Photo> => {
+    checkAbort(signal)
+    let src = file ? URL.createObjectURL(file) : entry.url
+    let image: HTMLImageElement | undefined
+    let overviewOnly = false
+    try {
+      try {
+        image = await loadBrowserImage(src, signal)
+      } catch (error) {
+        checkAbort(signal)
+        if (!file) throw error
+        URL.revokeObjectURL(src)
+        src = entry.url
+        image = await loadBrowserImage(src, signal)
+      }
+      checkAbort(signal)
+      const width = image.naturalWidth, height = image.naturalHeight
+      entry.bytes = src === entry.url ? 0 : (file?.size ?? 0)
+      const jpeg = file?.type === 'image/jpeg' || /\.jpe?g(?:[?#]|$)/i.test(entry.url)
+      if (width * height <= (jpeg ? JPEG_GRID_PIXELS : NATIVE_PIXELS)) {
+        entry.bytes += width * height * 4
+        return { kind: 'native', src }
+      }
+
+      const overview = makeOverview(image)
+      if (!overview) {
+        entry.bytes += width * height * 4
+        return { kind: 'native', src }
+      }
+      overviewOnly = true
+      if (src !== entry.url) entry.original = file
+      entry.bytes = overview.width * overview.height * 4
+      return { kind: 'browser', src: entry.url, original: entry.url, width, height, overview }
+    } catch (error) {
+      if (src.startsWith('blob:')) URL.revokeObjectURL(src)
+      throw error
+    } finally {
+      image?.removeAttribute('src')
+      // Keep compressed bytes for retries, without pinning the URL of a
+      // possibly full-size browser decode after its overview has been drawn.
+      if (overviewOnly && src !== entry.url) URL.revokeObjectURL(src)
     }
-    const abort = () => { finish(); reject(signal.reason) }
-    const check = () => {
-      if (!img.naturalWidth || !img.naturalHeight) return
-      const pixels = img.naturalWidth * img.naturalHeight
-      finish()
-      if (pixels <= NATIVE_PIXELS) resolve({ kind: 'native', src: url })
-      else reject(Error('原图来源不允许读取放大所需的细节'))
-    }
-    const timer = setInterval(check, 40)
-    img.decoding = 'async'
-    img.referrerPolicy = 'no-referrer'
-    img.onload = check
-    img.onerror = () => { finish(); reject(Error('原图暂时无法读取')) }
-    signal.addEventListener('abort', abort, { once: true })
-    img.src = url
   })
+  browserQueue = result.then(() => {}, () => {})
+  return result
+}
+
+export async function loadDetailImage(photo: LargePhoto | BrowserPhoto, signal: AbortSignal) {
+  try {
+    return await loadBrowserImage(photo.original, signal)
+  } catch (error) {
+    checkAbort(signal)
+    const file = photo.kind === 'browser' && entries.get(photo.original)?.original
+    if (!file) throw error
+    const src = URL.createObjectURL(file)
+    const release = () => URL.revokeObjectURL(src)
+    signal.addEventListener('abort', release, { once: true })
+    try {
+      return await loadBrowserImage(src, signal)
+    } catch (retryError) {
+      signal.removeEventListener('abort', release)
+      release()
+      throw retryError
+    }
+  }
 }
 
 async function prepare(entry: Entry, signal: AbortSignal): Promise<Photo> {
   if (!/^https?:\/\//i.test(entry.url)) throw Error('图片链接无效')
+  if (entry.browserOnly) return browserPhoto(entry, signal)
   let source: Awaited<ReturnType<typeof readFile>>
   try {
-    source = await readFile(entry.url, signal)
-  } catch (error) {
-    signal.throwIfAborted()
-    if (entry.smallHint && error instanceof TypeError) return nativeSizeProbe(entry.url, signal)
-    throw error
+    source = await readFile(entry.url, signal, entry.reload ? 'reload' : 'default')
+  } catch {
+    checkAbort(signal)
+    return browserPhoto(entry, signal)
   }
   const { file, info } = source
-  signal.throwIfAborted()
-  if (info.width * info.height <= NATIVE_PIXELS) {
-    entry.bytes = file.size
+  checkAbort(signal)
+  if (info.width * info.height <= (info.type === 'jpg' ? JPEG_GRID_PIXELS : NATIVE_PIXELS)) {
+    entry.bytes = file.size + info.width * info.height * 4
     return { kind: 'native', src: URL.createObjectURL(file) }
   }
-  if (info.type !== 'jpg') throw Error('这种大图暂时无法分块显示')
+  if (info.type !== 'jpg' || source.nativeJpeg) return browserPhoto(entry, signal, file)
   const orientation = info.orientation && info.orientation <= 8 ? info.orientation : 1
   const header = { rawWidth: info.width, rawHeight: info.height, orientation }
-  const overview = await decodeJpeg({ ...header, file }, signal)
-  signal.throwIfAborted()
-  keepOriginal(entry.url, file)
-  entry.bytes = overview.size
+  let overview: Blob
+  try {
+    overview = await decodeJpeg({ ...header, file }, signal)
+  } catch {
+    checkAbort(signal)
+    return browserPhoto(entry, signal, file)
+  }
+  checkAbort(signal)
+  entry.original = file
+  // Also budget for the decoded overview behind its object URL.
+  const denominator = info.width * info.height <= NATIVE_PIXELS ? 4 : 8
+  entry.bytes = overview.size + 4 * Math.min(1_600_000, Math.ceil(info.width / denominator) * Math.ceil(info.height / denominator))
   return { kind: 'large', ...header, original: entry.url, src: URL.createObjectURL(overview),
     width: orientation >= 5 ? info.height : info.width,
     height: orientation >= 5 ? info.width : info.height }
 }
 
-// Keep one viewport patch briefly for reopening the same detail. Its decoded
-// size is bounded by the region decoder (16 MiB), independent of file size.
-let recentPatch: { key: string; bitmap: ImageBitmap } | undefined
-let patchExpiry: ReturnType<typeof setTimeout>
-
-export async function paintRegion(photo: LargePhoto, region: Region, canvas: HTMLCanvasElement, signal: AbortSignal) {
-  const key = JSON.stringify([photo.src, region.x, region.y, region.width, region.height, region.denominator])
-  if (recentPatch?.key !== key) {
-    const file = originals.get(photo.original) ?? (await readFile(photo.original,
-      AbortSignal.any([signal, AbortSignal.timeout(45_000)]))).file
-    signal.throwIfAborted()
-    keepOriginal(photo.original, file)
-    const bitmap = await decodeJpeg({ ...photo, file }, signal, region)
-    if (signal.aborted) {
-      bitmap.close()
-      signal.throwIfAborted()
+async function decodeViewport(jpeg: Jpeg, region: ViewportRegion, signal: AbortSignal) {
+  const patch = document.createElement('canvas')
+  patch.width = region.outputWidth
+  patch.height = region.outputHeight
+  try {
+    const ctx = patch.getContext('2d')!
+    for (const strip of viewportStrips(region)) {
+      checkAbort(signal)
+      const bitmap = await decodeJpeg(jpeg, signal, strip.crop)
+      try {
+        checkAbort(signal)
+        ctx.drawImage(bitmap, region.x - strip.crop.x, strip.offset, region.width, strip.sourceHeight,
+          0, strip.top, patch.width, strip.height)
+      } finally { bitmap.close() }
     }
-    recentPatch?.bitmap.close()
-    recentPatch = { key, bitmap }
+    return patch
+  } catch (error) {
+    patch.width = patch.height = 0
+    throw error
   }
-  clearTimeout(patchExpiry)
-  patchExpiry = setTimeout(() => {
-    recentPatch?.bitmap.close()
-    recentPatch = undefined
-  }, 30_000)
-  canvas.width = recentPatch.bitmap.width
-  canvas.height = recentPatch.bitmap.height
-  canvas.getContext('2d')!.drawImage(recentPatch.bitmap, 0, 0)
 }
 
-function trim() {
+export async function paintRegion(photo: LargePhoto, region: ViewportRegion, canvas: HTMLCanvasElement, signal: AbortSignal) {
+  const entry = entries.get(photo.original)
+  const file = entry?.original ?? (await readFile(photo.original, signal)).file
+  checkAbort(signal)
+  if (entry?.result === photo) entry.original = file
+  const image = await decodeViewport({ ...photo, file }, region, signal)
+  try {
+    checkAbort(signal)
+    canvas.width = image.width
+    canvas.height = image.height
+    canvas.getContext('2d')!.drawImage(image, 0, 0)
+  } finally {
+    image.width = image.height = 0
+  }
+}
+
+function releaseResult(entry: Entry) {
+  const photo = entry.result
+  if (photo?.kind === 'browser') photo.overview.width = photo.overview.height = 0
+  if (photo && photo.kind !== 'error' && photo.src.startsWith('blob:')) URL.revokeObjectURL(photo.src)
+  entry.result = undefined
+  entry.original = undefined
+  entry.bytes = 0
+}
+
+// Active views own their resources. Only idle entries share this budget.
+function trim(budget = CACHE_BYTES) {
   let bytes = 0, count = 0
   for (const [key, entry] of [...entries].reverse()) {
-    bytes += entry.bytes
-    count++
-    if (entry.listeners.size || entry.task || (bytes <= CACHE_BYTES && count <= 48)) continue
-    if (entry.result && entry.result.kind !== 'error' && entry.result.src.startsWith('blob:')) {
-      URL.revokeObjectURL(entry.result.src)
+    if (entry.listeners.size || entry.task) continue
+    if (bytes + entry.bytes + (entry.original?.size ?? 0) > budget) entry.original = undefined
+    const cost = entry.bytes + (entry.original?.size ?? 0)
+    if (budget > 0 && count < 48 && bytes + cost <= budget) {
+      bytes += cost
+      count++
+      continue
     }
+    releaseResult(entry)
     entries.delete(key)
   }
+}
+
+export function clearIdlePhotos() {
+  trim(0)
 }
 
 function run(entry: Entry) {
   running++
   const task = new AbortController()
   entry.task = task
-  const timeout = setTimeout(() => task.abort('timeout'), 45_000)
   const publish = (result: Photo) => {
     entry.result = result
+    if (entries.get(entry.url) !== entry) { releaseResult(entry); return }
     entry.listeners.forEach((_, notify) => notify(result))
   }
   prepare(entry, task.signal).then(publish).catch(error => {
-    if (!task.signal.aborted || task.signal.reason === 'timeout') {
-      const message = error instanceof TypeError ? '无法读取原文件' : error.message
-      publish({ kind: 'error', message: task.signal.aborted ? '原图加载超时' : message })
+    if (!task.signal.aborted) {
+      publish({ kind: 'error', message: error instanceof Error ? error.message : '原图加载失败' })
     }
   }).finally(() => {
-    clearTimeout(timeout)
     task.abort()
     entry.task = undefined
     running--
@@ -210,7 +307,7 @@ function pump() {
   const waiting = [...entries.values()].filter(e => e.listeners.size && !e.task && !e.result)
   waiting.sort((a, b) => Math.max(...b.listeners.values()) - Math.max(...a.listeners.values()))
   for (const entry of waiting) {
-    if (running >= 2) break
+    if (running >= (touchDevice ? 1 : 2)) break
     run(entry)
   }
 }
@@ -218,16 +315,42 @@ function pump() {
 export function retryPhoto(url: string) {
   const entry = entries.get(url)
   if (entry?.result?.kind !== 'error') return
-  entry.result = undefined
+  entry.reload = true
+  entry.browserOnly = false
+  releaseResult(entry)
   entry.listeners.forEach((_, notify) => notify(null))
   pump()
 }
 
-export function watchPhoto(url: string, width = 0, height = 0, priority = 0) {
+// A fetched Blob can still fail in the <img> decoder. Retry the original
+// through the browser once, and share the outcome between card and lightbox.
+export function photoDisplayError(url: string, src: string) {
+  const entry = entries.get(url)
+  const photo = entry?.result
+  if (!entry || !photo || photo.kind === 'error' || photo.src !== src) return
+  // If a canvas allocation fails under memory pressure, the browser can
+  // still draw the original directly in the visible card or the lightbox.
+  if (photo.kind === 'browser') {
+    const nativeSrc = entry.original ? URL.createObjectURL(entry.original) : src
+    entry.bytes = (entry.original?.size ?? 0) + photo.width * photo.height * 4
+    entry.original = undefined
+    photo.overview.width = photo.overview.height = 0
+    entry.result = { kind: 'native', src: nativeSrc }
+    entry.listeners.forEach((_, notify) => notify(entry.result!))
+    return
+  }
+  const directFailed = src === url || entry.browserOnly
+  releaseResult(entry)
+  if (directFailed) entry.result = { kind: 'error', message: '原图加载失败' }
+  else entry.browserOnly = true
+  entry.listeners.forEach((_, notify) => notify(entry.result ?? null))
+  pump()
+}
+
+export function watchPhoto(url: string, priority = 0) {
   return readable<Photo | null>(null, set => {
     if (!url) return
-    const smallHint = width > 0 && height > 0 && width * height <= NATIVE_PIXELS
-    const entry: Entry = entries.get(url) ?? { url, smallHint, listeners: new Map(), bytes: 0 }
+    const entry: Entry = entries.get(url) ?? { url, listeners: new Map(), bytes: 0 }
     entries.delete(url)
     entries.set(url, entry)
     entry.listeners.set(set, priority)

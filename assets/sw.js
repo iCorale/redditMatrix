@@ -5,8 +5,7 @@ self.addEventListener('activate', (event) => {
   event.waitUntil((async () => {
     const keys = await caches.keys()
     await Promise.all(keys.map((key) => caches.delete(key)))
-    const clients = await self.clients.matchAll({ type: 'window' })
-    await Promise.all(clients.map((client) => client.navigate(client.url)))
+    // Existing tabs can finish their session. This cleanup worker has no fetch handler.
     await self.registration.unregister()
   })())
 })

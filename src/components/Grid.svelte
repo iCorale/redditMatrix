@@ -6,6 +6,7 @@
 
   // props/stores
   import type { Post } from '@utils/api'
+  import { clearIdlePhotos } from '@utils/photo/photos'
   export let posts: Post[]
   /** Parent has confirmed the Reddit listing will not return more posts. */
   export let done = false
@@ -261,7 +262,7 @@
   $: refreshActive(lightboxIndex, revealingGrid)
 
   function refreshActive(index = lightboxIndex, revealing = revealingGrid) {
-    if (index !== null && !revealing) {
+    if (document.hidden || (index !== null && !revealing)) {
       if (active.length) active = []
       return
     }
@@ -286,6 +287,13 @@
       next.push(rangeHits(top, bottom, 0, vh) ? 2 : near ? 1 : 0)
     }
     if (!sameActivity(active, next)) active = next
+  }
+
+  async function onVisibilityChange() {
+    refreshActive()
+    if (!document.hidden) return
+    await tick()
+    if (document.hidden) clearIdlePhotos()
   }
 
   function visualOffset(el: HTMLElement) {
@@ -649,6 +657,7 @@
   })
 </script>
 
+<svelte:document on:visibilitychange={onVisibilityChange} />
 <svelte:window
   on:scroll={scheduleMaintain}
   on:resize={scheduleMaintain}

@@ -1,52 +1,95 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { paintRegion, type LargePhoto } from '@utils/photo/photos'
-  import type { Region } from '@utils/photo/decode'
+  import { loadDetailImage, paintRegion, type LargePhoto } from '@utils/photo/photos'
+  import { checkAbort, intrinsicWidth, type BrowserPhoto, type PhotoSurface } from '@utils/photo/browser'
+  import { viewportRegion, type ViewportRegion } from '@utils/photo/viewport'
 
-  export let photo: LargePhoto
-  export let image: HTMLImageElement
+  export let photo: LargePhoto | BrowserPhoto
+  export let image: PhotoSurface
   export let viewport: HTMLElement
   export let onFailure: () => void
 
   let surface: HTMLCanvasElement
-  let current: Region | undefined
+  let nativeHost: HTMLDivElement
+  let nativeVisible = false
+  let current: ViewportRegion | undefined
   let position = 'display:none'
   let task: AbortController | undefined
-  let pending: Region | undefined
-  let timer: ReturnType<typeof setTimeout> | undefined
+  let pending: ViewportRegion | undefined
+  let frame: number | undefined
   let stopped = false
 
-  function regionFor(rect: DOMRect, view: DOMRect, d: number, pad: number): Region {
-    const w = Math.ceil(photo.width / d), h = Math.ceil(photo.height / d)
-    const x = Math.max(0, Math.floor((view.left - pad - rect.left) * w / rect.width))
-    const y = Math.max(0, Math.floor((view.top - pad - rect.top) * h / rect.height))
-    const right = Math.min(w, Math.ceil((view.right + pad - rect.left) * w / rect.width))
-    const bottom = Math.min(h, Math.ceil((view.bottom + pad - rect.top) * h / rect.height))
-    return { x, y, width: right - x, height: bottom - y, denominator: d }
+  let browserDetail = false
+  let source: { task: AbortController; image: Promise<HTMLImageElement> } | undefined
+
+  function releaseSource() {
+    if (!source) return
+    source.task.abort()
+    nativeHost.replaceChildren()
+    nativeVisible = false
+    void source.image.then(img => img.removeAttribute('src'), () => {})
+    source = undefined
+  }
+
+  async function drawRegion(region: ViewportRegion, signal: AbortSignal) {
+    if (photo.kind === 'large' && !browserDetail) {
+      try {
+        await paintRegion(photo, region, surface, signal)
+        return
+      } catch {
+        checkAbort(signal)
+        browserDetail = true
+      }
+    }
+    if (!source) {
+      const task = new AbortController()
+      source = { task, image: loadDetailImage(photo, task.signal) }
+    }
+    const img = await source.image
+    checkAbort(signal)
+    // WebKit can silently paint a transparent canvas when drawImage crops a
+    // large progressive JPEG from a Blob URL, even after img.decode() succeeds.
+    // Let its image renderer paint the original inside the viewport-sized patch.
+    const w = Math.ceil(photo.width / region.denominator), h = Math.ceil(photo.height / region.denominator)
+    img.style.width = `${100 * w / region.width}%`
+    img.style.height = `${100 * h / region.height}%`
+    img.style.left = `${-100 * region.x / region.width}%`
+    img.style.top = `${-100 * region.y / region.height}%`
+    if (img.parentNode !== nativeHost) {
+      img.decoding = 'auto'
+      nativeHost.replaceChildren(img)
+    }
+    nativeVisible = true
+  }
+
+  export function retry() {
+    releaseSource()
+    stopped = false
+    schedule()
   }
 
   async function refine() {
     if (stopped) return
     const rect = image.getBoundingClientRect(), view = viewport.getBoundingClientRect()
-    if (!rect.width || !rect.height || rect.width * devicePixelRatio <= image.naturalWidth * 1.05) {
+    if (!rect.width || !rect.height || rect.width * devicePixelRatio <= intrinsicWidth(image)) {
       task?.abort()
+      releaseSource()
       position = 'display:none'
       current = undefined
       return
     }
-    const sourcePerPixel = photo.width / (rect.width * devicePixelRatio)
-    let d = [8, 4, 2, 1].find(n => n <= sourcePerPixel) ?? 1
-    let region = regionFor(rect, view, d, 64)
-    if (region.width * region.height > 4_194_304) region = regionFor(rect, view, d, 0)
-    while (region.width * region.height > 4_194_304 && d < 8) {
-      d *= 2
-      region = regionFor(rect, view, d, 0)
-    }
+    const region = viewportRegion(photo.width, photo.height, rect, view, devicePixelRatio, 64)
+    const d = region.denominator
     if (region.width <= 0 || region.height <= 0) return
-    const visible = regionFor(rect, view, d, 0)
-    if (current?.denominator === d && current.x <= visible.x && current.y <= visible.y &&
-        current.x + current.width >= visible.x + visible.width &&
-        current.y + current.height >= visible.y + visible.height) {
+    const visible = viewportRegion(photo.width, photo.height, rect, view, devicePixelRatio, 0)
+    // A second pinch can require more screen pixels at the same JPEG sampling level.
+    const epsilon = 1e-7
+    if (current?.denominator === d && (nativeVisible ||
+        (surface.width / current.width >= (region.outputWidth - 1) / region.width &&
+         surface.height / current.height >= (region.outputHeight - 1) / region.height)) &&
+        current.x <= visible.x + epsilon && current.y <= visible.y + epsilon &&
+        current.x + current.width + epsilon >= visible.x + visible.width &&
+        current.y + current.height + epsilon >= visible.y + visible.height) {
       task?.abort()
       return
     }
@@ -61,8 +104,8 @@
     const controller = new AbortController()
     task = controller
     try {
-      await paintRegion(photo, region, surface, controller.signal)
-      controller.signal.throwIfAborted()
+      await drawRegion(region, controller.signal)
+      checkAbort(controller.signal)
       const w = Math.ceil(photo.width / d), h = Math.ceil(photo.height / d)
       position = `left:${100 * region.x / w}%;top:${100 * region.y / h}%;width:${100 * region.width / w}%;height:${100 * region.height / h}%`
       current = region
@@ -78,11 +121,11 @@
   }
 
   function schedule() {
-    if (stopped || timer !== undefined) return
-    timer = setTimeout(() => {
-      timer = undefined
+    if (stopped || frame !== undefined) return
+    frame = requestAnimationFrame(() => {
+      frame = undefined
       void refine()
-    }, 60)
+    })
   }
 
   onMount(() => {
@@ -93,8 +136,9 @@
     schedule()
     return () => {
       stopped = true
-      clearTimeout(timer)
+      if (frame !== undefined) cancelAnimationFrame(frame)
       task?.abort()
+      releaseSource()
       observer.disconnect()
       viewport.removeEventListener('scroll', schedule)
       surface.width = surface.height = 0
@@ -102,8 +146,11 @@
   })
 </script>
 
-<canvas aria-hidden="true" bind:this={surface} style={position}></canvas>
+<canvas class="detail" aria-hidden="true" bind:this={surface} style={nativeVisible ? 'display:none' : position}></canvas>
+<div class="detail native" aria-hidden="true" bind:this={nativeHost} style={nativeVisible ? position : 'display:none'}></div>
 
 <style>
-  canvas { position: absolute; pointer-events: none; }
+  .detail { position: absolute; pointer-events: none; }
+  .native { contain: strict; overflow: hidden; }
+  .native :global(img) { position: absolute; max-width: none; max-height: none; }
 </style>

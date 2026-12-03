@@ -44,7 +44,8 @@
 
   import { longpress, releaseImage } from '@utils/actions'
   import { getRedgifsMedia, peekRedgifsMedia, redgifsSlug, sharpCover } from '@utils/api'
-  import { watchPhoto } from '@utils/photo/photos'
+  import { drawOverview, intrinsicHeight, intrinsicWidth, type PhotoSurface } from '@utils/photo/browser'
+  import { photoDisplayError, retryPhoto, watchPhoto } from '@utils/photo/photos'
   import { spinup } from '@utils/transition'
 
   // State
@@ -63,7 +64,7 @@
   let failedFor = ''
   $: sharp = sharpCover(url)
   $: cover = fetched || sharp
-  $: photoStore = watchPhoto(active && !isEmbed ? cover : '', width, height, visible ? 1 : 0)
+  $: photoStore = watchPhoto(active && !isEmbed ? cover : '', visible ? 1 : 0)
   $: photo = $photoStore
   $: displayUrl = isEmbed ? cover : photo && photo.kind !== 'error' ? photo.src : ''
   $: if (failedImage && (fetched || sharp) !== failedFor) failedImage = false
@@ -116,15 +117,16 @@
   import Check from '~icons/mdi/check-circle'
 
   function learn(e: Event) {
-    const img = e.currentTarget as HTMLImageElement
+    const img = e.currentTarget as PhotoSurface
+    const w = intrinsicWidth(img), h = intrinsicHeight(img)
     loaded = true
-    if (!(width > 0 && height > 0) && img.naturalWidth > 0) {
+    if (!(width > 0 && height > 0) && w > 0) {
       if (get(feedLeaping)) {
-        heldW = img.naturalWidth
-        heldH = img.naturalHeight
+        heldW = w
+        heldH = h
       } else {
-        learnedW = img.naturalWidth
-        learnedH = img.naturalHeight
+        learnedW = w
+        learnedH = h
       }
     }
     dispatch('load', e)
@@ -186,15 +188,23 @@
     }}
   >
     <div class="backdrop" />
-    {#if active && (photo?.kind === 'error' || failedImage)}
-      <span class="image-error">图片暂时无法显示 · 点开查看</span>
+    {#if active && photo?.kind === 'error'}
+      <button type="button" class="image-error" on:click|stopPropagation={() => retryPhoto(cover)}>重新加载图片</button>
+    {:else if active && failedImage}
+      <span class="image-error">封面暂时无法显示</span>
+    {:else if active && photo?.kind === 'browser'}
+      <canvas use:drawOverview={photo.overview} class:shown={loaded} on:load={learn} on:error={() => { if (photo?.kind === 'browser') photoDisplayError(cover, photo.src) }} aria-label={title}>{title}</canvas>
     {:else if active && displayUrl}
       <img
         use:releaseImage
         decoding="async"
         referrerpolicy="no-referrer"
         class:shown={loaded}
-        on:error|once={() => {
+        on:error={(e) => {
+          if (!isEmbed) {
+            if (e.currentTarget instanceof HTMLImageElement) photoDisplayError(cover, e.currentTarget.src)
+            return
+          }
           failedFor = cover
           failedImage = true
         }}
@@ -295,7 +305,7 @@
     transition: clip-path 0.2s ease-in-out;
     backdrop-filter: brightness(50%);
   }
-  img {
+  img, canvas {
     grid-area: 1 / -1;
     display: block;
     width: 100%;
@@ -315,6 +325,14 @@
     padding: 0.75rem;
     color: var(--muted-color);
     font-size: 0.85rem;
+  }
+  button.image-error {
+    min-height: 44px;
+    padding-inline: 1rem;
+    background: var(--surface-2);
+    border: 0;
+    border-radius: var(--radius-s);
+    cursor: pointer;
   }
   .caption {
     grid-area: 1 / -1;
@@ -349,7 +367,7 @@
         opacity: 1;
         transform: none;
       }
-      img.shown {
+      img.shown, canvas.shown {
         transform: scale(1.025);
       }
     }

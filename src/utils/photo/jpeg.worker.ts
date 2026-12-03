@@ -42,7 +42,7 @@ async function render({ file, rawWidth, rawHeight, orientation, region, module }
     new Uint8Array(codec.memory.buffer, src + pos, chunk.byteLength).set(new Uint8Array(chunk))
   }
 
-  const denominator = region?.denominator ?? 8
+  const denominator = region?.denominator ?? (rawWidth * rawHeight <= 32_000_000 ? 4 : 8)
   const w = Math.ceil(rawWidth / denominator), h = Math.ceil(rawHeight / denominator)
   let x = 0, y = 0, width = w, height = h, step = 1
   if (region) {
