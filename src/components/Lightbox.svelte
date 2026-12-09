@@ -18,6 +18,7 @@
 
   import { getRedgifsMedia, peekRedgifsMedia, redgifsSlug, sharpCover, type Post } from '@utils/api'
   import { releaseImage } from '@utils/actions'
+  import { watchSeekFrame } from '@utils/seekFrame'
   import { drawOverview, intrinsicWidth, intrinsicHeight, type PhotoSurface } from '@utils/photo/browser'
   import { watchPhoto, retryPhoto, photoDisplayError } from '@utils/photo/photos'
   import PhotoDetail from './PhotoDetail.svelte'
@@ -175,8 +176,14 @@
   let currentTime = 0
   let duration = 0
   let scrubPointer: number | null = null
+  let scrubTime = 0
   let resumeOnRelease = false
+  let seekTarget: number | null = null
+  let seekDelayed = false
+  let cancelSeekWatch: (() => void) | undefined
   $: scrubbing = scrubPointer !== null
+  $: timelineActive = scrubbing || seekTarget !== null
+  $: displayTime = scrubbing ? scrubTime : seekTarget ?? currentTime
 
   function syncPlayback(slug: string) {
     started = false
@@ -257,7 +264,7 @@
 
   function onTime() {
     const video = videoEl
-    if (!video || scrubbing) return
+    if (!video) return
     currentTime = video.currentTime
     if (isFinite(video.duration)) duration = video.duration
   }
@@ -282,11 +289,18 @@
     videoEl.pause()
     const bar = event.currentTarget as HTMLElement
     bar.setPointerCapture(event.pointerId)
-    currentTime = previewTime(event)
+    scrubTime = previewTime(event)
   }
 
   function scrubMove(event: PointerEvent) {
-    if (event.pointerId === scrubPointer) currentTime = previewTime(event)
+    if (event.pointerId === scrubPointer) scrubTime = previewTime(event)
+  }
+
+  function clearSeekFeedback() {
+    cancelSeekWatch?.()
+    cancelSeekWatch = undefined
+    seekTarget = null
+    seekDelayed = false
   }
 
   function scrubEnd(event: PointerEvent) {
@@ -294,7 +308,21 @@
     scrubPointer = null
     // Moving the thumb only previews a time. Commit once, so decoding a new
     // keyframe is never interrupted by the next pointermove.
-    if (event.type === 'pointerup') videoEl.currentTime = previewTime(event)
+    if (event.type === 'pointerup') {
+      const video = videoEl
+      const target = previewTime(event)
+      clearSeekFeedback()
+      if (target !== video.currentTime || video.seeking) {
+        video.currentTime = target
+        seekTarget = target
+        cancelSeekWatch = watchSeekFrame(video, target, () => { seekDelayed = true }, () => {
+          currentTime = video.currentTime
+          seekTarget = null
+          seekDelayed = false
+          cancelSeekWatch = undefined
+        })
+      }
+    }
     currentTime = videoEl.currentTime
     if (resumeOnRelease) start(videoEl)
     resumeOnRelease = false
@@ -766,7 +794,7 @@
   // extra full-screen filter surface while the user is zooming.
   let smallPhoto = false
   $: backdrop = embedUrl ? posterUrl || sharpCover(url) : smallPhoto && photo?.kind === 'native' ? photo.src : ''
-  $: played = duration > 0 ? Math.min(1, currentTime / duration) : 0
+  $: played = duration > 0 ? Math.min(1, displayTime / duration) : 0
 
   function go(index: number) {
     clearTimeout(tapTimer)
@@ -778,6 +806,7 @@
   $: if (currentIndex !== undefined) {
     scrubPointer = null
     resumeOnRelease = false
+    clearSeekFeedback()
     imgLoaded = false
     detailFailed = false
     smallPhoto = false
@@ -996,6 +1025,7 @@
   })
 
   onDestroy(() => {
+    clearSeekFeedback()
     clearTimeout(wheelTimer)
     clearTimeout(tapTimer)
     clearTimeout(idleTimer)
@@ -1196,14 +1226,17 @@
             on:click={togglePlay}
           ></video>
         {/key}
-        {#if started && paused && !scrubbing}
+        {#if started && paused && !timelineActive}
           <div class="paused-mark" aria-hidden="true">
             <svg viewBox="0 0 24 24"><path d="M8 5.14v14l11-7-11-7z" /></svg>
           </div>
         {/if}
         <div
           class="scrub"
-          class:active={scrubbing}
+          class:active={timelineActive}
+          class:waiting={seekDelayed && !scrubbing}
+          style:--progress={`${played * 100}%`}
+          style:--clock-width={`${clock(duration).length}ch`}
           on:pointerdown|stopPropagation={scrubStart}
           on:pointermove={scrubMove}
           on:pointerup={scrubEnd}
@@ -1212,14 +1245,16 @@
           on:click|stopPropagation
         >
           <div class="scrub-line">
-            <div class="scrub-fill" style="width: {played * 100}%"></div>
+            <div class="scrub-fill"></div>
           </div>
+          {#if timelineActive}<span class="scrub-thumb" aria-hidden="true"></span>{/if}
+          {#if duration > 0}
+            <div class="scrub-time" class:off={chromeOff && !timelineActive}>
+              {#if seekDelayed && !scrubbing}<span role="status">正在定位</span>{/if}
+              {timelineActive ? clock(displayTime) : `${clock(displayTime)} / ${clock(duration)}`}
+            </div>
+          {/if}
         </div>
-        {#if duration > 0}
-          <div class="scrub-time" class:active={scrubbing} class:off={chromeOff && !scrubbing}>
-            {clock(currentTime)} / {clock(duration)}
-          </div>
-        {/if}
       </div>
     {:else if embedUrl && playback === 'iframe'}
       <iframe
@@ -1462,11 +1497,17 @@
       left: 0;
       right: 0;
       bottom: 0;
-      height: 2.25rem;
+      height: 44px;
+      max-height: 100%;
       display: flex;
       align-items: flex-end;
       touch-action: none;
       cursor: pointer;
+      user-select: none;
+      -webkit-user-select: none;
+      --status-width: 0em;
+
+      &.waiting { --status-width: 4.5em; }
     }
 
     .scrub-line {
@@ -1482,8 +1523,24 @@
     }
 
     .scrub-fill {
+      width: var(--progress);
       height: 100%;
       background: var(--accent-gradient);
+    }
+
+    .scrub-thumb {
+      position: absolute;
+      left: clamp(6px, var(--progress), calc(100% - 6px));
+      bottom: 0;
+      width: 12px;
+      height: 12px;
+      box-sizing: border-box;
+      transform: translateX(-50%);
+      border-radius: 50%;
+      border: 2px solid var(--on-accent);
+      background: var(--accent-color);
+      box-shadow: 0 1px 4px rgb(0 0 0 / 65%);
+      pointer-events: none;
     }
 
     .scrub-time {
@@ -1500,16 +1557,29 @@
       text-shadow: 0 1px 4px rgba(0, 0, 0, 0.75);
       transition: opacity 0.25s;
 
-      &.active {
-        right: 50%;
-        bottom: 1.4rem;
-        transform: translateX(50%);
-        font-size: 0.9rem;
-      }
-
       &.off {
         opacity: 0;
       }
+    }
+
+    .scrub.active .scrub-time {
+      --bubble-width: min(100%, max(3.5rem, calc(var(--clock-width) + var(--status-width) + 1.25rem)));
+      width: var(--bubble-width);
+      left: clamp(calc(var(--bubble-width) / 2), var(--progress), calc(100% - var(--bubble-width) / 2));
+      right: auto;
+      bottom: calc(100% + 2px);
+      transform: translateX(-50%);
+      padding: 0.4rem 0;
+      border-radius: var(--radius-s);
+      background: var(--accent-color);
+      color: var(--on-accent);
+      box-shadow: 0 2px 6px rgb(0 0 0 / 45%);
+      text-shadow: none;
+      font-size: 0.85rem;
+      text-align: center;
+      white-space: nowrap;
+
+      span { margin-right: 0.25em; }
     }
 
     .embed-frame {
