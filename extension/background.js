@@ -320,6 +320,15 @@ function subredditLinkName(href) {
   return match ? match[1] : ''
 }
 
+function lastSubredditHref(html) {
+  const re =
+    /href="((?:https?:\/\/(?:(?:www|old|np)\.)?reddit\.com)?\/r\/[A-Za-z0-9_]+\/?)"/gi
+  let match
+  let last = ''
+  while ((match = re.exec(html))) last = match[1]
+  return subredditLinkName(last)
+}
+
 function relatedNamesFromHtml(html, current) {
   const names = []
   const seen = new Set()
@@ -331,14 +340,18 @@ function relatedNamesFromHtml(html, current) {
     seen.add(key)
     names.push(name)
   }
-  const widget = /source="subreddit_list_widget"[\s\S]{0,800}?name="([A-Za-z0-9_]+)"/gi
+  const widget = /source="subreddit_list_widget"/gi
   let match
-  while ((match = widget.exec(html))) add(match[1])
-  const menu =
-    /<faceplate-tracker\b[^>]*\bsource="community_menu"[^>]*>[\s\S]*?<\/faceplate-tracker>/gi
-  while ((match = menu.exec(html))) {
-    const href = /href="([^"]+)"/i.exec(match[0])
-    if (href) add(subredditLinkName(href[1]))
+  while ((match = widget.exec(html))) {
+    const before = html.slice(Math.max(0, match.index - 1600), match.index)
+    let name = lastSubredditHref(before)
+    if (!name) {
+      const join = /<shreddit-join-button\b[^>]*\bname="([A-Za-z0-9_]+)"/i.exec(
+        html.slice(match.index, match.index + 600)
+      )
+      if (join) name = join[1]
+    }
+    add(name)
   }
   return names
 }
@@ -347,16 +360,25 @@ function railBlocked(html) {
   return !html || /Prove your humanity|g-recaptcha|blocked by network security/i.test(html)
 }
 
+async function relatedHtml(url, tabUrl, accept) {
+  let result = await fetchPartial(url, accept)
+  if (railBlocked(result?.html)) {
+    try {
+      result = await fetchPartialFromTab(tabUrl, url)
+    } catch {
+      return ''
+    }
+  }
+  return result && !railBlocked(result.html) ? result.html : ''
+}
+
 async function relatedFor(appUrl) {
   const name = relatedSubreddit(appUrl)
   if (!name) return null
+  const tabUrl = `https://www.reddit.com/r/${name}/`
   const feedUrl = `https://www.reddit.com/svc/shreddit/feeds/subreddit-right-rail?name=${encodeURIComponent(name)}&refresh=1`
-  let { html } = await fetchPartial(feedUrl, PARTIAL)
-  if (railBlocked(html)) {
-    const result = await fetchPartialFromTab(`https://www.reddit.com/r/${name}/`, feedUrl)
-    html = result?.html
-  }
-  if (railBlocked(html)) return null
+  const html = await relatedHtml(feedUrl, tabUrl, PARTIAL)
+  if (!html) return null
   return { names: relatedNamesFromHtml(html, name) }
 }
 
