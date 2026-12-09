@@ -205,8 +205,12 @@ function searchMeta(slice) {
 
 function parsePosts(html) {
   if (!html || /Prove your humanity|g-recaptcha|blocked by network security/i.test(html)) return null
-  // Past the last post Reddit still answers 200 with a bare partial (loaders, no posts): the list has ended.
-  if (!html.includes('<shreddit-post')) return /<faceplate-|<ac-track|<ac-publish/i.test(html) ? [] : null
+  // A first-page shell with only SubredditFeedPage is the age gate, not the end of the list.
+  // Past the last post Reddit still answers 200 with a bare partial (loaders, no posts).
+  if (!html.includes('<shreddit-post')) {
+    if (/SubredditFeedPage_/.test(html)) return null
+    return /<faceplate-|<ac-track|<ac-publish/i.test(html) ? [] : null
+  }
 
   const children = []
   const seen = new Set()
