@@ -2,7 +2,6 @@ importScripts('parse.js')
 
 const PARTIAL = 'text/vnd.reddit.partial+html, text/html'
 const PAGE_TARGET = 50
-const MAX_PAGES = 4
 
 function feedUrlFromAppUrl(appUrl) {
   let url
@@ -161,7 +160,8 @@ async function fetchPartialFromTab(tabUrl, feedUrl) {
 async function listingBatch(feedUrl, tabUrl, parse, onParsed) {
   let result = await fetchPartial(feedUrl, PARTIAL)
   let posts = parse(result.html)
-  if (!posts) {
+  // null is a blocked or unreadable partial. An empty list is a real page.
+  if (posts == null) {
     try {
       result = await fetchPartialFromTab(tabUrl, feedUrl)
     } catch (err) {
@@ -170,7 +170,7 @@ async function listingBatch(feedUrl, tabUrl, parse, onParsed) {
     }
     posts = parse(result?.html)
   }
-  if (!posts) return result?.status ? result : null
+  if (posts == null) return result?.status ? result : null
   if (onParsed) onParsed(posts, result.html)
   return posts
 }
@@ -425,35 +425,10 @@ async function nsfwDirectory() {
 async function listingFor(appUrl) {
   const target = feedUrlFromAppUrl(appUrl)
   if (!target) return null
-
-  const children = []
-  const seen = new Set()
-  let after = target.after
-  for (let page = 0; page < MAX_PAGES && children.length < PAGE_TARGET; page++) {
-    let batch
-    try {
-      batch = await postsFrom(target, after)
-    } catch (err) {
-      if (children.length) break
-      throw err
-    }
-    if (!Array.isArray(batch)) return children.length ? { data: { children } } : batch
-    if (!batch.length) break
-    const before = children.length
-    for (const child of batch) {
-      const name = child?.data?.name
-      if (!name || seen.has(name)) continue
-      seen.add(name)
-      children.push(child)
-    }
-    if (children.length === before) break
-    after =
-      target.kind === 'search'
-        ? batch[batch.length - 1]?.data?.name || after
-        : children[children.length - 1].data.name
-  }
-  if (!children.length) return { data: { children: [] } }
-  return { data: { children } }
+  // One partial is one page. The grid asks for the next page itself.
+  const batch = await postsFrom(target, target.after)
+  if (!Array.isArray(batch)) return batch
+  return { data: { children: batch } }
 }
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
