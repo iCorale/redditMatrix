@@ -81,6 +81,34 @@ test('one explicit retry requests the same original again after a failure', asyn
   assert.deepEqual(host.decoded, [url, url])
 })
 
+test('three in-budget originals download together', async t => {
+  let started = 0
+  let openGate = () => {}
+  const gate = new Promise(resolve => { openGate = resolve })
+  t.after(() => openGate())
+  const jpeg = Uint8Array.from([
+    0xff, 0xd8, 0xff, 0xc0, 0x00, 0x0b, 0x08, 0x00, 0x10, 0x00, 0x10, 0x01, 0x01, 0x11, 0x00, 0xff, 0xd9
+  ])
+  t.mock.method(globalThis, 'fetch', async () => {
+    started++
+    await gate
+    return new Response(jpeg, { headers: { 'Content-Type': 'image/jpeg' } })
+  })
+  const pending = Promise.all([
+    nextPhoto('https://images.example/parallel-a.jpg'),
+    nextPhoto('https://images.example/parallel-b.jpg'),
+    nextPhoto('https://images.example/parallel-c.jpg')
+  ])
+  assert.equal(started, 3)
+  openGate()
+  const loaded = await pending
+  for (const photo of loaded) {
+    assert.equal(photo.kind, 'native')
+    assert.equal(String(photo.src).startsWith('blob:'), true)
+  }
+  photos.clearIdlePhotos()
+})
+
 test('a refused canvas allocation leaves the original available as an inline image', async t => {
   const host = imageHost(t)
   host.canvasAvailable = false

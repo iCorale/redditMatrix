@@ -27,7 +27,21 @@ type Entry = {
   bytes: number
 }
 const entries = new Map<string, Entry>()
-let running = 0
+let downloads = 0
+// Downloading a file and decoding a full-size bitmap do not share one slot.
+// The next original can start while an overview is built. Full-size browser
+// decodes stay one at a time in browserPhoto.
+const DOWNLOAD_LIMIT = touchDevice ? 2 : 3
+
+let overviewQueue: Promise<void> = Promise.resolve()
+function scheduleOverview<T>(work: () => Promise<T>): Promise<T> {
+  const result = overviewQueue.then(work, work)
+  overviewQueue = result.then(
+    () => undefined,
+    () => undefined
+  )
+  return result
+}
 
 // imageSize has already found the JPEG dimensions in this prefix. Walk the
 // marker lengths so marker-like bytes in EXIF data cannot misclassify a photo.
@@ -177,18 +191,25 @@ export async function loadDetailImage(photo: LargePhoto | BrowserPhoto, signal: 
   }
 }
 
-async function prepare(entry: Entry, signal: AbortSignal): Promise<Photo> {
+async function prepare(entry: Entry, signal: AbortSignal, releaseDownload: () => void): Promise<Photo> {
   if (!/^https?:\/\//i.test(entry.url)) throw Error('图片链接无效')
-  if (entry.browserOnly) return browserPhoto(entry, signal)
+  if (entry.browserOnly) {
+    releaseDownload()
+    return browserPhoto(entry, signal)
+  }
   let source: Awaited<ReturnType<typeof readFile>>
   try {
     source = await readFile(entry.url, signal, entry.reload ? 'reload' : 'default')
   } catch {
     checkAbort(signal)
+    releaseDownload()
     return browserPhoto(entry, signal)
   }
-  const { file, info } = source
+  // The file is already one copy. Keep it as a blob so the card and the lightbox
+  // share it; the pixel count came from this file before anything is drawn.
+  releaseDownload()
   checkAbort(signal)
+  const { file, info } = source
   if (info.width * info.height <= (info.type === 'jpg' ? JPEG_GRID_PIXELS : NATIVE_PIXELS)) {
     entry.bytes = file.size + info.width * info.height * 4
     return { kind: 'native', src: URL.createObjectURL(file) }
@@ -198,7 +219,7 @@ async function prepare(entry: Entry, signal: AbortSignal): Promise<Photo> {
   const header = { rawWidth: info.width, rawHeight: info.height, orientation }
   let overview: Blob
   try {
-    overview = await decodeJpeg({ ...header, file }, signal)
+    overview = await scheduleOverview(() => decodeJpeg({ ...header, file }, signal))
   } catch {
     checkAbort(signal)
     return browserPhoto(entry, signal, file)
@@ -282,7 +303,14 @@ export function clearIdlePhotos() {
 }
 
 function run(entry: Entry) {
-  running++
+  downloads++
+  let released = false
+  const releaseDownload = () => {
+    if (released) return
+    released = true
+    downloads--
+    queueMicrotask(pump)
+  }
   const task = new AbortController()
   entry.task = task
   const publish = (result: Photo) => {
@@ -290,14 +318,14 @@ function run(entry: Entry) {
     if (entries.get(entry.url) !== entry) { releaseResult(entry); return }
     entry.listeners.forEach((_, notify) => notify(result))
   }
-  prepare(entry, task.signal).then(publish).catch(error => {
+  prepare(entry, task.signal, releaseDownload).then(publish).catch(error => {
     if (!task.signal.aborted) {
       publish({ kind: 'error', message: error instanceof Error ? error.message : '原图加载失败' })
     }
   }).finally(() => {
+    releaseDownload()
     task.abort()
     entry.task = undefined
-    running--
     trim()
     pump()
   })
@@ -307,7 +335,7 @@ function pump() {
   const waiting = [...entries.values()].filter(e => e.listeners.size && !e.task && !e.result)
   waiting.sort((a, b) => Math.max(...b.listeners.values()) - Math.max(...a.listeners.values()))
   for (const entry of waiting) {
-    if (running >= (touchDevice ? 1 : 2)) break
+    if (downloads >= DOWNLOAD_LIMIT) break
     run(entry)
   }
 }
