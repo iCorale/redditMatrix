@@ -52,6 +52,54 @@
 
   let lightboxIndex: number | null = null
   let openedIndex = -1
+  let viewVersion = 0
+  let feedUrl = location.href
+  let restoreId: string | undefined = history.state?.rmLightbox
+
+  // Routify wraps pushState/replaceState for route changes. A lightbox entry
+  // belongs to the current URL and must not reload the listing.
+  function saveLightbox(id: string) {
+    const state = history.state
+    if (state?.rmLightbox === id) return
+    const write = state?.rmLightbox ? History.prototype.replaceState : History.prototype.pushState
+    try {
+      write.call(history, { ...state, rmLightbox: id }, '')
+      // Only the lightbox entry uses manual restoration. The grid owns its scroll.
+      history.scrollRestoration = 'manual'
+    } catch {
+      // A browser may throttle history writes. Keep the viewer usable anyway.
+    }
+  }
+
+  $: if (openedIndex !== -1 && lightboxIndex !== null && posts[lightboxIndex] && history.state?.rmLightbox) {
+    saveLightbox(posts[lightboxIndex].id)
+  }
+
+  // A rebuilt feed may no longer contain this post. Never fall back to its old index.
+  $: if (restoreId && posts.length) {
+    const index = posts.findIndex(post => post.id === restoreId)
+    restoreId = undefined
+    if (index !== -1) void openLightbox(index)
+  }
+
+  function resetLightbox() {
+    viewVersion++
+    openedIndex = -1
+    lightboxIndex = null
+    revealingGrid = false
+    feedUrl = location.href
+    restoreId = undefined
+  }
+
+  function onHistoryChange(event: PopStateEvent) {
+    // Let Routify handle actual page changes, including jumps over the grid.
+    if (location.href !== feedUrl) {
+      resetLightbox()
+      return
+    }
+    restoreId = event.state?.rmLightbox
+    if (!restoreId && openedIndex !== -1) void closeLightbox()
+  }
 
   const PRELOAD_THRESHOLD = 3
   let _needMoreSent = false
@@ -93,6 +141,8 @@
   $: if (posts !== seenPosts) {
     seenPosts = posts
     if (posts.length === 0) {
+      resetLightbox()
+      restoreId = history.state?.rmLightbox
       shown = 0
       ended = false
       preparingClick = false
@@ -503,6 +553,8 @@
   }
 
   async function openLightbox(index: number) {
+    const version = ++viewVersion
+    saveLightbox(posts[index].id)
     openedIndex = index
     const from = cardImage(index)
     if (!from || !canMorph(index, from)) {
@@ -515,6 +567,7 @@
     let to: HTMLImageElement | null = null
     const vt = (document as ViewTransitionDoc).startViewTransition!(async () => {
       from.style.removeProperty('view-transition-name')
+      if (version !== viewVersion) return
       lightboxIndex = index
       await tick()
       to = document.querySelector('img[data-photo]')
@@ -531,7 +584,7 @@
    * Morph the open picture back onto its card, bringing the card on screen first.
    * `false` when that cannot be done: the card is not laid out yet, or the picture is not drawn.
    */
-  async function morphBack(idx: number) {
+  async function morphBack(idx: number, initial: number, version: number) {
     if (idx >= shown) return false
     const card = document.getElementById(`card-${idx}`)
     if (!card || card.slot === '') return false
@@ -543,11 +596,12 @@
     let to: HTMLImageElement | null = null
     // No animation frames run inside the update, so nothing here may wait for one.
     const vt = (document as ViewTransitionDoc).startViewTransition!(async () => {
+      if (version !== viewVersion) return
       lightboxIndex = null
       await tick()
       const rect = card.getBoundingClientRect()
       const vh = window.innerHeight || 1
-      if (idx !== openedIndex && (rect.top < 0 || rect.bottom > vh)) {
+      if (idx !== initial && (rect.top < 0 || rect.bottom > vh)) {
         window.scrollTo({ top: window.scrollY + rect.top + rect.height / 2 - vh / 2, behavior: 'instant' })
       }
       refreshActive()
@@ -567,7 +621,7 @@
     return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2
   }
 
-  const TAKEOVER_EVENTS = ['wheel', 'touchstart', 'pointerdown', 'keydown']
+  const TAKEOVER_EVENTS = ['wheel', 'touchstart', 'pointerdown', 'keydown', 'popstate']
 
   /** Stops as soon as the user scrolls, touches, or presses a key. */
   function smoothScrollTo(targetY: number, duration = 450, onComplete?: () => void) {
@@ -636,29 +690,39 @@
     setTimeout(() => ring.remove(), 1200)
   }
 
-  async function closeLightbox(e: CustomEvent<{ gesture?: 'wheel' | 'drag' }>) {
-    if (e.detail?.gesture === 'wheel') holdWheelUntilQuiet()
+  async function closeLightbox(e?: CustomEvent<{ gesture?: 'wheel' | 'drag' }>) {
+    if (openedIndex === -1) return
+    const initial = openedIndex
+    openedIndex = -1
+    const version = ++viewVersion
+    // Buttons, Esc and gestures consume the same entry as browser Back.
+    if (e && history.state?.rmLightbox) history.back()
+    if (e?.detail?.gesture === 'wheel') holdWheelUntilQuiet()
     const idx = lightboxIndex
-    if (idx != null && e.detail?.gesture !== 'drag' && (await morphBack(idx))) {
-      scheduleMaintain()
+    if (idx === null) return
+    if (e?.detail?.gesture !== 'drag' && (await morphBack(idx, initial, version))) {
+      if (version === viewVersion) scheduleMaintain()
       return
     }
+    if (version !== viewVersion) return
     lightboxIndex = null
-    if (idx === openedIndex) {
+    if (idx === initial) {
       // Unlocking the body restores the exact offset, even on a card taller than the screen.
       await tick()
       scheduleMaintain()
       return
     }
-    if (idx != null && idx >= shown && idx < posts.length) {
+    if (idx >= shown && idx < posts.length) {
       shown = idx + 1
     }
     await tick()
     await new Promise<void>((r) => setTimeout(r, 80))
+    if (version !== viewVersion) return
     await layoutPass()
 
     const tryScroll = (retries: number) => {
       requestAnimationFrame(() => {
+        if (version !== viewVersion) return
         const el = document.getElementById(`card-${idx}`)
         if (el && el.getBoundingClientRect().height > 0) {
           const rect = el.getBoundingClientRect()
@@ -687,6 +751,7 @@
   })
 
   onDestroy(() => {
+    viewVersion++
     bindFeedJump(null)
     syncPrimes([])
   })
@@ -694,6 +759,7 @@
 
 <svelte:document on:visibilitychange={onVisibilityChange} />
 <svelte:window
+  on:popstate={onHistoryChange}
   on:scroll={scheduleMaintain}
   on:resize={scheduleMaintain}
   on:wheel={onWheelGesture}

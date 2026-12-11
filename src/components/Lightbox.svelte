@@ -369,6 +369,7 @@
   let touchMoved = false
   let tapBlocked = false
   let tapTimer: ReturnType<typeof setTimeout> | undefined
+  let dismissTimer: ReturnType<typeof setTimeout> | undefined
   let lastTap = { at: 0, x: 0, y: 0 }
   let viewW = 0
   let viewH = 0
@@ -408,6 +409,8 @@
     dragAxis = 'x'
     dragX = dir * (viewW + 48)
     await wait(190)
+    // Back can destroy the overlay mid-swipe. Writing the bound index would reopen it.
+    if (!overlayEl?.isConnected) return
     settling = false
     go(index)
     dragX = -dir * viewW * 0.22
@@ -428,7 +431,7 @@
     settling = true
     dragAxis = 'y'
     dragY = (dir || -1) * viewH * 0.6
-    setTimeout(() => close('drag'), 170)
+    dismissTimer = setTimeout(() => close('drag'), 170)
   }
 
   // ── Pinch ─────────────────────────────────────────────────────────────────
@@ -1028,9 +1031,12 @@
     clearSeekFeedback()
     clearTimeout(wheelTimer)
     clearTimeout(tapTimer)
+    clearTimeout(dismissTimer)
     clearTimeout(idleTimer)
     clearTimeout(hintTimer)
     videoEl?.pause()
+    // Routify can detach the entire page. The overlay lives outside that subtree.
+    overlayEl?.remove()
     inerted.forEach((el) => el.removeAttribute('inert'))
     returnFocus?.focus({ preventScroll: true })
     const body = document.body
@@ -1043,9 +1049,11 @@
   })
 
   function handleKeydown(e: KeyboardEvent) {
+    // Leave browser navigation shortcuts (Alt+Arrow, Cmd+Arrow) to the browser.
+    if (e.metaKey || e.ctrlKey || e.altKey) return
     wake()
     if (e.key === 'Escape')     { isZoomed ? zoomOut() : close() }
-    if (!e.metaKey && !e.ctrlKey && !e.altKey && !e.repeat) {
+    if (!e.repeat) {
       const key = e.key.toLowerCase()
       if (key === 'z' && !embedUrl) toggleZoom()
       if (key === 'c') copyLink()
@@ -1152,7 +1160,7 @@
     {:else if !embedUrl}
       <button class="icon-btn original-size" class:active={originalSize}
         disabled={!imgLoaded || (!isZoomed && originalSize)} aria-label="1:1 原始大小" aria-pressed={originalSize}
-        title={originalSize ? '返回适屏大小' : '1:1 原始大小'} on:click={() => toggleZoom(true)}>1:1</button>
+        title={originalSize ? isZoomed ? '返回适屏大小' : '适屏已是 1:1' : '1:1 原始大小'} on:click={() => toggleZoom(true)}>1:1</button>
       <button
         class="icon-btn zoom-btn"
         class:active={isZoomed && !originalSize}
@@ -1746,7 +1754,9 @@
       box-shadow: none;
       backdrop-filter: none;
       -webkit-backdrop-filter: none;
-      &:hover { background: rgb(255 255 255 / 0.14); }
+      @media (hover: hover) and (pointer: fine) {
+        &:hover:not(:disabled, .active) { background: rgb(255 255 255 / 0.14); }
+      }
       &.active { background: var(--accent-gradient); }
     }
     .original-size { font: 600 0.85rem/1 var(--font-sans); font-variant-numeric: tabular-nums; }
@@ -1816,7 +1826,7 @@
     transition: opacity 0.15s, background 0.15s;
     text-decoration: none;
 
-    &:hover { background: var(--lb-glass-hover); }
+    &.close-btn:hover { background: var(--lb-glass-hover); }
     &:disabled { opacity: 0.35; cursor: default; }
     &.active { background: var(--accent-gradient); color: var(--on-accent); }
   }
