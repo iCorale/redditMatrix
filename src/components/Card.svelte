@@ -312,9 +312,7 @@
     height: 100%;
     object-fit: cover;
     opacity: 0;
-    transition:
-      opacity 0.45s var(--ease-out),
-      transform 0.6s var(--ease-out);
+    transition: transform 0.6s var(--ease-out);
     &.shown {
       opacity: 1;
     }

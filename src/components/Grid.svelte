@@ -6,7 +6,7 @@
 
   // props/stores
   import type { Post } from '@utils/api'
-  import { clearIdlePhotos } from '@utils/photo/photos'
+  import { clearIdlePhotos, primePhoto, releasePrime } from '@utils/photo/photos'
   export let posts: Post[]
   /** Parent has confirmed the Reddit listing will not return more posts. */
   export let done = false
@@ -22,6 +22,10 @@
   const LEAP_SCREENS = 6
   const AHEAD_SCREENS = 8
   const SMALL_ORIGINAL_PIXELS = 4_000_000
+  // Screen-sized pictures stay decoded across a few screens, so a flick lands on them.
+  const SHOW_ABOVE = 1
+  const SHOW_BELOW = 3
+  const PRIME_BELOW = 5
 
   let shown = 0
   let active: number[] = []
@@ -96,6 +100,7 @@
       pending = false
       retryOnScroll = false
       active = []
+      syncPrimes([])
       syncPhase()
     }
   }
@@ -259,35 +264,64 @@
   }
 
   let revealingGrid = false
-  $: refreshActive(lightboxIndex, revealingGrid)
+  let primed: string[] = []
+
+  function syncPrimes(urls: string[]) {
+    if (urls.length === primed.length && urls.every((url, i) => url === primed[i])) return
+    const keep = new Set(urls)
+    for (const url of primed) if (!keep.has(url)) releasePrime(url)
+    // Insert the nearest last so the idle cache drops the far files first.
+    for (let i = urls.length - 1; i >= 0; i--) primePhoto(urls[i], i)
+    primed = urls
+  }
 
   function refreshActive(index = lightboxIndex, revealing = revealingGrid) {
     if (document.hidden || (index !== null && !revealing)) {
       if (active.length) active = []
+      syncPrimes([])
       return
     }
     const vh = window.innerHeight || 1
     const focus = leapFocus == null ? null : leapFocus - window.scrollY
-    const next: number[] = []
+    const above = index !== null ? 0 : vh * SHOW_ABOVE
+    const below = index !== null ? 0 : vh * SHOW_BELOW
+    const primeBelow = index !== null ? 0 : vh * PRIME_BELOW
+    const next = new Array<number>(shown).fill(0)
+    const primes: { url: string; distance: number }[] = []
     for (let i = 0; i < shown; i++) {
       const el = document.getElementById(`card-${i}`)
-      if (!el || el.slot === '') {
-        next.push(0)
-        continue
-      }
+      if (!el || el.slot === '') continue
       const { top, bottom } = el.getBoundingClientRect()
       const post = posts[i]
-      const pixels = (post?.width ?? 0) * (post?.height ?? 0)
-      // Leave a short runway for slow originals. Only warm a distant landing
-      // when the user has actually pressed a jump button.
-      const small = pixels > 0 && pixels <= SMALL_ORIGINAL_PIXELS
-      const margin = index !== null ? 0 : vh * (small ? 0.65 : 0.15)
-      const near = rangeHits(top, bottom, -margin, vh + margin) ||
-        (focus !== null && rangeHits(top, bottom, focus, focus + vh))
-      next.push(rangeHits(top, bottom, 0, vh) ? 2 : near ? 1 : 0)
+      const landing = focus !== null && rangeHits(top, bottom, focus, focus + vh)
+      const onScreen = rangeHits(top, bottom, 0, vh)
+      // The jump target is one screen the user asked to see. Draw that screen even when it is far.
+      const show = landing || rangeHits(top, bottom, -above, vh + below)
+      if (onScreen) {
+        next[i] = 2
+        continue
+      }
+      if (show) {
+        next[i] = 1
+        continue
+      }
+      if (index !== null || !rangeHits(top, bottom, -above, vh + primeBelow) || post?.embedUrl) continue
+      const url = post?.fullUrl || post?.url
+      if (!url) continue
+      primes.push({ url, distance: top >= vh ? top - vh : -top })
     }
+    const urls: string[] = []
+    const seen = new Set<string>()
+    for (const item of primes.sort((a, b) => a.distance - b.distance)) {
+      if (seen.has(item.url)) continue
+      seen.add(item.url)
+      urls.push(item.url)
+    }
+    syncPrimes(urls)
     if (!sameActivity(active, next)) active = next
   }
+
+  $: refreshActive(lightboxIndex, revealingGrid)
 
   async function onVisibilityChange() {
     refreshActive()
@@ -654,6 +688,7 @@
 
   onDestroy(() => {
     bindFeedJump(null)
+    syncPrimes([])
   })
 </script>
 

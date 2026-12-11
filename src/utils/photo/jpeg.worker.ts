@@ -1,4 +1,5 @@
 import type { DecodeRequest } from './decode'
+import { GRID_LONG_EDGE, GRID_PIXELS, overviewDenominator } from './grid'
 
 type Codec = {
   memory: WebAssembly.Memory
@@ -42,7 +43,7 @@ async function render({ file, rawWidth, rawHeight, orientation, region, module }
     new Uint8Array(codec.memory.buffer, src + pos, chunk.byteLength).set(new Uint8Array(chunk))
   }
 
-  const denominator = region?.denominator ?? (rawWidth * rawHeight <= 32_000_000 ? 4 : 8)
+  const denominator = region?.denominator ?? overviewDenominator(rawWidth, rawHeight)
   const w = Math.ceil(rawWidth / denominator), h = Math.ceil(rawHeight / denominator)
   let x = 0, y = 0, width = w, height = h, step = 1
   if (region) {
@@ -54,8 +55,8 @@ async function render({ file, rawWidth, rawHeight, orientation, region, module }
     width = orientation >= 5 ? region.height : region.width
     height = orientation >= 5 ? region.width : region.height
   } else {
-    while (Math.ceil(w / step) * Math.ceil(h / step) > 1_600_000 ||
-           Math.max(w, h) / step > 4096) step *= 2
+    while (Math.ceil(w / step) * Math.ceil(h / step) > GRID_PIXELS ||
+           Math.max(w, h) / step > GRID_LONG_EDGE) step *= 2
   }
 
   const ptr = codec.decode_region(src, file.size, rawWidth, rawHeight, denominator, x, y, width, height, step)

@@ -1,3 +1,5 @@
+import { GRID_LONG_EDGE, GRID_PIXELS } from './grid'
+
 // Browsers can display a cross-origin image even when its server does not
 // permit reading its bytes. This path only draws pixels, never reads them back.
 export type BrowserPhoto = {
@@ -54,7 +56,7 @@ export function loadBrowserImage(src: string, signal: AbortSignal): Promise<HTML
 
 export function makeOverview(image: HTMLImageElement): HTMLCanvasElement | null {
   const width = image.naturalWidth, height = image.naturalHeight
-  const scale = Math.min(1, 1600 / Math.max(width, height), Math.sqrt(1_000_000 / (width * height)))
+  const scale = Math.min(1, GRID_LONG_EDGE / Math.max(width, height), Math.sqrt(GRID_PIXELS / (width * height)))
   const canvas = document.createElement('canvas')
   canvas.width = Math.max(1, Math.floor(width * scale))
   canvas.height = Math.max(1, Math.floor(height * scale))

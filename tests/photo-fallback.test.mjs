@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { after, before, test } from 'node:test'
 import { createServer } from 'vite'
 
-let server, photos, viewport
+let server, photos, viewport, grid
 before(async () => {
   server = await createServer({
     configFile: false,
@@ -11,6 +11,7 @@ before(async () => {
   })
   photos = await server.ssrLoadModule('/src/utils/photo/photos.ts')
   viewport = await server.ssrLoadModule('/src/utils/photo/viewport.ts')
+  grid = await server.ssrLoadModule('/src/utils/photo/grid.ts')
 })
 after(() => server?.close())
 
@@ -65,7 +66,8 @@ test('a large displayable original with no readable bytes serves the card and li
   assert.equal(card.kind, 'browser')
   assert.equal(card.src, url)
   assert.deepEqual([card.width, card.height], [12000, 9000])
-  assert.ok(card.overview.width * card.overview.height <= 1_000_000)
+  assert.ok(card.overview.width * card.overview.height <= grid.GRID_PIXELS)
+  assert.ok(Math.max(card.overview.width, card.overview.height) <= grid.GRID_LONG_EDGE)
   assert.deepEqual(host.decoded, [url])
 })
 
@@ -164,6 +166,14 @@ test('a progressive JPEG releases the overview URL and can open offline from its
   assert.deepEqual(revoke.mock.calls.at(-1).arguments, [fallback])
 })
 
+test('a card keeps a screen-sized sample of a large original', () => {
+  assert.equal(grid.fitsOnCard(16, 16), true)
+  assert.equal(grid.fitsOnCard(4000, 3000), false)
+  assert.equal(grid.overviewDenominator(4000, 3000), 2)
+  assert.equal(grid.overviewDenominator(6000, 4000), 4)
+  assert.equal(grid.overviewDenominator(12000, 9000), 8)
+})
+
 test('a large portrait fills a 3x display without lowering the JPEG sampling level', () => {
   const view = { left: 0, top: 0, right: 390, bottom: 844, width: 390, height: 844 }
   const image = { left: -293, top: -228, right: 682, bottom: 1072, width: 975, height: 1300 }
@@ -180,6 +190,112 @@ test('a large portrait fills a 3x display without lowering the JPEG sampling lev
     rows += strip.height
   }
   assert.equal(rows, region.outputHeight)
+})
+
+const TINY_JPEG = Uint8Array.from([
+  0xff, 0xd8, 0xff, 0xc0, 0x00, 0x0b, 0x08, 0x00, 0x10, 0x00, 0x10, 0x01, 0x01, 0x11, 0x00, 0xff, 0xd9
+])
+
+test('a primed original is not downloaded again when its card asks for it', async t => {
+  let started = 0
+  let release = () => {}
+  const gate = new Promise(resolve => { release = resolve })
+  t.after(() => release())
+  t.mock.method(globalThis, 'fetch', async (_url, options) => {
+    started++
+    await gate
+    if (options?.signal?.aborted) throw new DOMException('Aborted', 'AbortError')
+    return new Response(TINY_JPEG, { headers: { 'Content-Type': 'image/jpeg' } })
+  })
+  const url = 'https://images.example/primed-once.jpg'
+  photos.primePhoto(url)
+  assert.equal(started, 1)
+  const pending = nextPhoto(url)
+  assert.equal(started, 1)
+  release()
+  const photo = await pending
+  assert.equal(started, 1)
+  assert.equal(photo.kind, 'native')
+  photos.clearIdlePhotos()
+})
+
+test('one upcoming file keeps a download slot while visible pictures use the rest', async t => {
+  const inFlight = new Set()
+  const resolvers = new Map()
+  const stops = []
+  const near = 'https://images.example/ahead-near.jpg'
+  const mid = 'https://images.example/ahead-mid.jpg'
+  const far = 'https://images.example/ahead-far.jpg'
+  const visible = [
+    'https://images.example/visible-a.jpg',
+    'https://images.example/visible-b.jpg',
+    'https://images.example/visible-c.jpg',
+  ]
+  t.mock.method(globalThis, 'fetch', (url, options) => {
+    const key = String(url)
+    inFlight.add(key)
+    return new Promise((resolve, reject) => {
+      const abort = () => {
+        inFlight.delete(key)
+        reject(new DOMException('Aborted', 'AbortError'))
+      }
+      if (options?.signal?.aborted) abort()
+      else options?.signal?.addEventListener('abort', abort, { once: true })
+      resolvers.set(key, () => {
+        inFlight.delete(key)
+        resolve(new Response(TINY_JPEG, { headers: { 'Content-Type': 'image/jpeg' } }))
+      })
+    })
+  })
+  t.after(async () => {
+    for (const stop of stops) stop()
+    for (const url of [near, mid, far]) photos.releasePrime(url)
+    await new Promise(resolve => setTimeout(resolve, 0))
+    photos.clearIdlePhotos()
+  })
+  photos.primePhoto(far, 2)
+  photos.primePhoto(mid, 1)
+  photos.primePhoto(near, 0)
+  for (const url of visible) stops.push(photos.watchPhoto(url, 1).subscribe(() => {}))
+  const settled = () => inFlight.size === 3 && inFlight.has(near) && !inFlight.has(visible[2])
+  for (let i = 0; i < 20 && !settled(); i++) await new Promise(resolve => setTimeout(resolve, 0))
+  assert.deepEqual([...inFlight].sort(), [near, visible[0], visible[1]].sort())
+  resolvers.get(near)()
+  const resumed = () => inFlight.has(mid) && !inFlight.has(near) && !inFlight.has(far)
+  for (let i = 0; i < 20 && !resumed(); i++) await new Promise(resolve => setTimeout(resolve, 0))
+  assert.deepEqual([...inFlight].sort(), [mid, visible[0], visible[1]].sort())
+})
+
+test('a card takes a download slot from an off-screen prime', async t => {
+  let started = 0
+  const finish = []
+  t.mock.method(globalThis, 'fetch', (_url, options) => {
+    started++
+    return new Promise((resolve, reject) => {
+      const abort = () => reject(new DOMException('Aborted', 'AbortError'))
+      if (options?.signal?.aborted) {
+        abort()
+        return
+      }
+      options?.signal?.addEventListener('abort', abort, { once: true })
+      finish.push(() => resolve(new Response(TINY_JPEG, { headers: { 'Content-Type': 'image/jpeg' } })))
+    })
+  })
+  t.after(() => { for (const done of finish) done() })
+  photos.primePhoto('https://images.example/slot-a.jpg', 0)
+  photos.primePhoto('https://images.example/slot-b.jpg', 1)
+  photos.primePhoto('https://images.example/slot-c.jpg', 2)
+  assert.equal(started, 3)
+  const pending = nextPhoto('https://images.example/slot-visible.jpg')
+  for (let i = 0; i < 20 && started < 4; i++) await new Promise(resolve => setTimeout(resolve, 0))
+  assert.equal(started, 4)
+  for (const done of finish) done()
+  const photo = await pending
+  assert.equal(photo.kind, 'native')
+  photos.releasePrime('https://images.example/slot-a.jpg')
+  photos.releasePrime('https://images.example/slot-b.jpg')
+  photos.releasePrime('https://images.example/slot-c.jpg')
+  photos.clearIdlePhotos()
 })
 
 test('a viewport larger than the pixel budget scales down only as far as needed', () => {
