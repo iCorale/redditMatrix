@@ -44,7 +44,8 @@
 
   import { longpress, releaseImage } from '@utils/actions'
   import { getRedgifsMedia, peekRedgifsMedia, redgifsSlug, sharpCover } from '@utils/api'
-  import { drawOverview, intrinsicHeight, intrinsicWidth, type PhotoSurface } from '@utils/photo/browser'
+  import { mountOverview, intrinsicHeight, intrinsicWidth, rememberSurface, showRecent, type PhotoSurface } from '@utils/photo/browser'
+  import { PHOTO_PRIORITY } from '@utils/photo/grid'
   import { photoDisplayError, retryPhoto, watchPhoto } from '@utils/photo/photos'
   import { spinup } from '@utils/transition'
 
@@ -54,8 +55,10 @@
   export let embedUrl = ''
   export let isEmbed: boolean = false
   /** Attach the original only while this card is on screen or pinned. */
-  export let active = false
-  export let visible = false
+  export let priority = 0
+  export let rank = 0
+  export let targetWidth = 0
+  $: active = priority > 0
   export let width = 0
   export let height = 0
   let fetched = ''
@@ -64,7 +67,7 @@
   let failedFor = ''
   $: sharp = sharpCover(url)
   $: cover = fetched || sharp
-  $: photoStore = watchPhoto(active && !isEmbed ? cover : '', visible ? 1 : 0)
+  $: photoStore = watchPhoto(active && !isEmbed ? cover : '', priority + 0.05 / (1 + rank), targetWidth)
   $: photo = $photoStore
   $: displayUrl = isEmbed ? cover : photo && photo.kind !== 'error' ? photo.src : ''
   $: if (failedImage && (fetched || sharp) !== failedFor) failedImage = false
@@ -98,7 +101,12 @@
   let heldW = 0
   let heldH = 0
 
-  $: if (!active && loaded) loaded = false
+  let surface: PhotoSurface | undefined
+  $: if (!active && loaded) {
+    if (surface && !document.hidden) rememberSurface(cover, surface)
+    surface = undefined
+    loaded = false
+  }
   // Learning a ratio mid-leap resizes the column and makes the glide hitch.
   $: if (!$feedLeaping && heldW > 0) {
     learnedW = heldW
@@ -117,10 +125,15 @@
   import Check from '~icons/mdi/check-circle'
 
   function learn(e: Event) {
-    const img = e.currentTarget as PhotoSurface
+    const host = e.currentTarget as HTMLElement
+    const img = host instanceof HTMLDivElement ? host.querySelector('canvas') : host as PhotoSurface
+    if (!img) return
+    surface = img
     const w = intrinsicWidth(img), h = intrinsicHeight(img)
     loaded = true
-    if (!(width > 0 && height > 0) && w > 0) {
+    const resized = !(width > 0 && height > 0) && w > 0 && h > 0 &&
+      (!learnedW || w * learnedH !== h * learnedW)
+    if (resized) {
       if (get(feedLeaping)) {
         heldW = w
         heldH = h
@@ -129,7 +142,7 @@
         learnedH = h
       }
     }
-    dispatch('load', e)
+    dispatch('load', { resized })
   }
 
   async function handleSelection(click = false) {
@@ -176,6 +189,7 @@
   <div
     class="img"
     class:dim={$checked}
+    class:onscreen={priority >= PHOTO_PRIORITY.visible}
     class:pending={active && !loaded && !failedImage && photo?.kind !== 'error'}
     style="aspect-ratio: {ratioCss}"
     use:longpress={{ callback: handleSelection }}
@@ -188,12 +202,19 @@
     }}
   >
     <div class="backdrop" />
+    {#if active && !loaded && !failedImage && photo?.kind !== 'error'}
+      <div class="recent" use:showRecent={cover} aria-hidden="true"></div>
+    {/if}
     {#if active && photo?.kind === 'error'}
       <button type="button" class="image-error" on:click|stopPropagation={() => retryPhoto(cover)}>重新加载图片</button>
     {:else if active && failedImage}
       <span class="image-error">封面暂时无法显示</span>
     {:else if active && photo?.kind === 'browser'}
-      <canvas use:drawOverview={photo.overview} class:shown={loaded} on:load={learn} on:error={() => { if (photo?.kind === 'browser') photoDisplayError(cover, photo.src) }} aria-label={title}>{title}</canvas>
+      {#key photo.overview}
+        <div class="overview" use:mountOverview={photo.overview} class:shown={loaded}
+          on:load={learn} on:error={() => { if (photo?.kind === 'browser') photoDisplayError(cover, photo.src) }}
+          role="img" aria-label={title}></div>
+      {/key}
     {:else if active && displayUrl}
       <img
         use:releaseImage
@@ -279,7 +300,7 @@
     width: 100%;
     overflow: hidden;
     background: var(--placeholder-color);
-    &.pending::after {
+    &.onscreen.pending::after {
       content: '';
       grid-area: 1 / -1;
       z-index: 1;
@@ -305,7 +326,22 @@
     transition: clip-path 0.2s ease-in-out;
     backdrop-filter: brightness(50%);
   }
-  img, canvas {
+  .recent, .overview {
+    position: absolute;
+    inset: 0;
+    :global(canvas) {
+      width: 100%;
+      height: 100%;
+      display: block;
+      object-fit: cover;
+    }
+  }
+  .recent {
+    pointer-events: none;
+    opacity: 0.85;
+    :global(canvas) { object-fit: fill; }
+  }
+  img, .overview {
     grid-area: 1 / -1;
     display: block;
     width: 100%;
@@ -365,7 +401,7 @@
         opacity: 1;
         transform: none;
       }
-      img.shown, canvas.shown {
+      img.shown, .overview.shown {
         transform: scale(1.025);
       }
     }

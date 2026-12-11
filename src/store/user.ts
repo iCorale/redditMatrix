@@ -87,6 +87,18 @@ function isBright(hex: string) {
   return 0.299 * r + 0.587 * g + 0.114 * b > 165
 }
 
+// Compare black and white against a solid accent using relative luminance.
+function solidText(hex: string) {
+  const channels = hex.replace('#', '').match(/../g)
+  if (channels?.length !== 3) return '#ffffff'
+  const [r, g, b] = channels.map(pair => {
+    const c = parseInt(pair, 16) / 255
+    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
+  })
+  const l = 0.2126 * r + 0.7152 * g + 0.0722 * b
+  return (l + 0.05) / 0.05 >= 1.05 / (l + 0.05) ? '#000000' : '#ffffff'
+}
+
 function applyTheme(value: Theme) {
   if (value.scheme === 'system') delete root.dataset.scheme
   else root.dataset.scheme = value.scheme
@@ -94,6 +106,7 @@ function applyTheme(value: Theme) {
   else delete root.dataset.accent
   if (value.customAccent) {
     root.style.setProperty('--accent-color', value.customAccent)
+    root.style.setProperty('--on-solid-accent', solidText(value.customAccent))
     root.style.setProperty(
       '--accent-2',
       `color-mix(in oklab, ${value.customAccent} 72%, #ffb36b)`
@@ -103,6 +116,7 @@ function applyTheme(value: Theme) {
     root.style.removeProperty('--accent-color')
     root.style.removeProperty('--accent-2')
     root.style.removeProperty('--on-accent')
+    root.style.removeProperty('--on-solid-accent')
   }
   const meta = document.querySelector('meta[name="theme-color"]')
   const background = getComputedStyle(root).getPropertyValue('--background-color').trim()

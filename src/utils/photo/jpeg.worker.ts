@@ -1,5 +1,5 @@
 import type { DecodeRequest } from './decode'
-import { GRID_LONG_EDGE, GRID_PIXELS, overviewDenominator } from './grid'
+import { GRID_LONG_EDGE, GRID_PIXELS, overviewDenominator, overviewSize } from './grid'
 
 type Codec = {
   memory: WebAssembly.Memory
@@ -19,7 +19,7 @@ function transform(orientation: number, width: number, height: number) {
   return transforms[orientation - 1] ?? transforms[0]
 }
 
-async function render({ file, rawWidth, rawHeight, orientation, region, module }: DecodeRequest) {
+async function render({ file, rawWidth, rawHeight, orientation, region, module, targetWidth }: DecodeRequest) {
   let codec: Codec
   const instance = await WebAssembly.instantiate(module, {
     env: { emscripten_notify_memory_growth() {} },
@@ -65,10 +65,13 @@ async function render({ file, rawWidth, rawHeight, orientation, region, module }
   const pixels = new Uint8ClampedArray(codec.memory.buffer as ArrayBuffer, ptr, outW * outH * 4)
   raw.getContext('2d')!.putImageData(new ImageData(pixels, outW, outH), 0, 0)
   let output = raw
-  if (orientation !== 1) {
-    output = new OffscreenCanvas(orientation >= 5 ? outH : outW, orientation >= 5 ? outW : outH)
+  const orientedW = orientation >= 5 ? outH : outW, orientedH = orientation >= 5 ? outW : outH
+  const size = region ? { width: orientedW, height: orientedH } : overviewSize(orientedW, orientedH, targetWidth)
+  if (orientation !== 1 || size.width !== outW || size.height !== outH) {
+    output = new OffscreenCanvas(size.width, size.height)
     const ctx = output.getContext('2d')!
-    ctx.setTransform(...transform(orientation, outW, outH))
+    ctx.scale(size.width / orientedW, size.height / orientedH)
+    ctx.transform(...transform(orientation, outW, outH))
     ctx.drawImage(raw, 0, 0)
   }
   return region ? output.transferToImageBitmap() : output.convertToBlob({ type: 'image/jpeg', quality: 0.92 })

@@ -15,10 +15,10 @@ before(async () => {
 })
 after(() => server?.close())
 
-function nextPhoto(url) {
+function nextPhoto(url, priority = 2) {
   let unsubscribe
   const result = new Promise(resolve => {
-    unsubscribe = photos.watchPhoto(url).subscribe(photo => {
+    unsubscribe = photos.watchPhoto(url, priority).subscribe(photo => {
       if (photo) resolve(photo)
     })
   })
@@ -101,6 +101,7 @@ test('three in-budget originals download together', async t => {
     nextPhoto('https://images.example/parallel-b.jpg'),
     nextPhoto('https://images.example/parallel-c.jpg')
   ])
+  await Promise.resolve()
   assert.equal(started, 3)
   openGate()
   const loaded = await pending
@@ -209,8 +210,11 @@ test('a primed original is not downloaded again when its card asks for it', asyn
   })
   const url = 'https://images.example/primed-once.jpg'
   photos.primePhoto(url)
+  await Promise.resolve()
   assert.equal(started, 1)
+  photos.releasePrime(url)
   const pending = nextPhoto(url)
+  await Promise.resolve()
   assert.equal(started, 1)
   release()
   const photo = await pending
@@ -219,7 +223,7 @@ test('a primed original is not downloaded again when its card asks for it', asyn
   photos.clearIdlePhotos()
 })
 
-test('one upcoming file keeps a download slot while visible pictures use the rest', async t => {
+test('batching puts visible photos first and resumes the nearest prefetch as soon as a slot opens', async t => {
   const inFlight = new Set()
   const resolvers = new Map()
   const stops = []
@@ -256,14 +260,19 @@ test('one upcoming file keeps a download slot while visible pictures use the res
   photos.primePhoto(far, 2)
   photos.primePhoto(mid, 1)
   photos.primePhoto(near, 0)
-  for (const url of visible) stops.push(photos.watchPhoto(url, 1).subscribe(() => {}))
-  const settled = () => inFlight.size === 3 && inFlight.has(near) && !inFlight.has(visible[2])
-  for (let i = 0; i < 20 && !settled(); i++) await new Promise(resolve => setTimeout(resolve, 0))
-  assert.deepEqual([...inFlight].sort(), [near, visible[0], visible[1]].sort())
+  for (const url of visible) stops.push(photos.watchPhoto(url, 2).subscribe(() => {}))
+  await Promise.resolve()
+  assert.deepEqual([...inFlight].sort(), visible)
+  resolvers.get(visible[0])()
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.deepEqual([...inFlight].sort(), [near, visible[1], visible[2]].sort())
   resolvers.get(near)()
-  const resumed = () => inFlight.has(mid) && !inFlight.has(near) && !inFlight.has(far)
-  for (let i = 0; i < 20 && !resumed(); i++) await new Promise(resolve => setTimeout(resolve, 0))
-  assert.deepEqual([...inFlight].sort(), [mid, visible[0], visible[1]].sort())
+  await new Promise(resolve => setTimeout(resolve, 0))
+  assert.deepEqual([...inFlight].sort(), [mid, visible[1], visible[2]].sort())
+  // A cached file must be decodable while all three network slots are busy.
+  const photo = await nextPhoto(near)
+  assert.equal(photo.kind, 'native')
+  assert.deepEqual([...inFlight].sort(), [mid, visible[1], visible[2]].sort())
 })
 
 test('a card takes a download slot from an off-screen prime', async t => {
@@ -285,6 +294,7 @@ test('a card takes a download slot from an off-screen prime', async t => {
   photos.primePhoto('https://images.example/slot-a.jpg', 0)
   photos.primePhoto('https://images.example/slot-b.jpg', 1)
   photos.primePhoto('https://images.example/slot-c.jpg', 2)
+  await Promise.resolve()
   assert.equal(started, 3)
   const pending = nextPhoto('https://images.example/slot-visible.jpg')
   for (let i = 0; i < 20 && started < 4; i++) await new Promise(resolve => setTimeout(resolve, 0))
@@ -303,4 +313,93 @@ test('a viewport larger than the pixel budget scales down only as far as needed'
   const region = viewport.viewportRegion(12000, 9000, view, view, 3, 64)
   const pixels = region.outputWidth * region.outputHeight
   assert.ok(pixels <= viewport.MAX_PATCH_PIXELS && pixels > viewport.MAX_PATCH_PIXELS * 0.99)
+})
+
+test('a grid overview matches its column in device pixels and respects the long edge', async t => {
+  const host = imageHost(t)
+  const url = 'https://images.example/portrait-budget.jpg'
+  const unsubscribe = photos.watchPhoto(url, 2, 1170).subscribe(() => {})
+  t.after(unsubscribe)
+  const photo = await nextPhoto(url)
+  assert.equal(photo.kind, 'browser')
+  assert.deepEqual([photo.overview.width, photo.overview.height], [1170, 877])
+  assert.equal(photos.photoPixels(url), 1170 * 877)
+  assert.deepEqual(grid.overviewSize(1200, 12000, 1170), { width: 204, height: 2048 })
+  assert.equal(host.decoded.length, 1)
+})
+
+test('dropping the last owner aborts a pending download but a same-flush transfer keeps it', async t => {
+  const signals = []
+  t.mock.method(globalThis, 'fetch', (_url, { signal }) => new Promise((_resolve, reject) => {
+    signals.push(signal)
+    signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+  }))
+  const url = 'https://images.example/transfer.jpg'
+  const card = photos.watchPhoto(url, 2).subscribe(() => {})
+  await Promise.resolve()
+  card()
+  const lightbox = photos.watchPhoto(url, 4).subscribe(() => {})
+  await Promise.resolve()
+  assert.equal(signals.length, 1)
+  assert.equal(signals[0].aborted, false)
+  lightbox()
+  await Promise.resolve()
+  assert.equal(signals[0].aborted, true)
+})
+
+test('the progressive decode closes its temporary bitmap and keeps just the scaled canvas', async t => {
+  const host = imageHost(t)
+  const header = Uint8Array.from([255, 216, 255, 194, 0, 11, 8, 35, 40, 46, 224, 1, 1, 17, 0, 255, 217])
+  globalThis.fetch.mock.mockImplementation(async () => new Response(header))
+  const previous = globalThis.createImageBitmap
+  let closed = 0
+  globalThis.createImageBitmap = async (_file, options) => ({
+    width: options.resizeWidth, height: options.resizeHeight, close() { closed++ }
+  })
+  t.after(() => {
+    if (previous === undefined) delete globalThis.createImageBitmap
+    else globalThis.createImageBitmap = previous
+    photos.clearIdlePhotos()
+  })
+  const url = 'https://images.example/resized.jpg'
+  const stop = photos.watchPhoto(url, 2, 1200).subscribe(() => {})
+  const photo = await nextPhoto(url)
+  stop()
+  assert.equal(photo.kind, 'browser')
+  assert.deepEqual([photo.overview.width, photo.overview.height], [1200, 900])
+  assert.deepEqual([photo.width, photo.height], [12000, 9000])
+  assert.equal(closed, 1)
+  assert.deepEqual(host.decoded, [])
+})
+
+test('viewport lookup handles uneven columns and ignores cards touching the outer edges', async () => {
+  const { measureLayout, cardsBetween } = await server.ssrLoadModule('/src/utils/photo/window.ts')
+  let reads = 0
+  const card = (slot, top, bottom) => ({
+    slot, getBoundingClientRect() {
+      reads++
+      return { top, bottom, height: bottom - top, width: 300 }
+    }
+  })
+  const root = {
+    getBoundingClientRect: () => ({ top: -100 }),
+    children: [card('0', -100, 0), card('1', -100, 150), card('0', 3, 80), card('0', 83, 220)]
+  }
+  const layout = measureLayout(root, 4)
+  assert.equal(layout.height, 320)
+  assert.deepEqual([...cardsBetween(layout, 100, 183)].map(c => c.index), [2, 1])
+  assert.deepEqual([...cardsBetween(layout, 250, 330)].map(c => c.index), [3])
+  assert.equal(reads, 4)
+  assert.equal(measureLayout(root, 5), null)
+})
+
+test('the live pixel budget keeps visible and landing cards, then the nearest files', async () => {
+  const { planWindow } = await server.ssrLoadModule('/src/utils/photo/window.ts')
+  const item = (index, priority, distance) => ({ index, url: 'img' + index, pixels: 100, priority, distance })
+  const cards = [item(4, 0.9, 100), item(1, 2, 0), item(3, 0.9, 50), item(6, 3, 600), item(5, 0, 300)]
+  const small = planWindow(cards, 80)
+  assert.deepEqual([...small.active.keys()], [6, 1])
+  const normal = planWindow(cards, 300)
+  assert.deepEqual([...normal.active.keys()], [6, 1, 3])
+  assert.deepEqual(normal.primes, ['img4', 'img5'])
 })

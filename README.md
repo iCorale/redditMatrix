@@ -99,7 +99,7 @@ redditMatrix/
     │
     ▼
 [subreddit].svelte
-    │  调用 fetchNextPage() → getPosts(subreddit, query, after, sort)
+    │  调用 handleNeedMore() → getPosts(subreddit, query, cursor, sort)
     ▼
 src/utils/api.ts  ── redditGet()
     │
@@ -254,12 +254,7 @@ wasm-pack build ./fuzzy_complete --target web
 
 ### 4. 图片 URL 的两层结构
 
-`Post` 类型包含两个 URL 字段：
-
-- `url`：CDN 压缩后的预览图（用于瀑布流网格快速加载）
-- `fullUrl?`：`i.redd.it` 直链原图（用于 Lightbox 全屏显示）
-
-对于非 Gallery 的单图帖，`fullUrl` 不存在，Lightbox 会 fallback 到 `url`。对于 Gallery 帖，两者均会填充。
+瀑布流与灯箱都读取 `post.fullUrl ?? post.url`。Gallery 的 `fullUrl` 指向原图，普通单图帖直接使用 `url`。概览由客户端从原文件生成。重新浏览时，最近 48 张图片可临时显示从已加载画面生成的 16 × 16 占位，直到图片就绪。
 
 ### 5. ESM 模块类型
 
@@ -291,31 +286,23 @@ Capacitor 依赖锁定在 v3（`^3.2.5`）。升级至 v4/v5 需要同步修改 
 
 ### 10. Lightbox 预加载与无限浏览
 
-Lightbox 内浏览时，`Grid.svelte` 通过响应式语句监测 `lightboxIndex` 与 `posts.length` 的距离：
+瀑布流和灯箱共用一个列表请求入口。灯箱接近最后 3 张时预取一页。只有停在最后一张、请求仍在进行且列表未结束时，右箭头才显示加载状态。
 
-- 当 `lightboxIndex >= posts.length - 3` 时，向父组件 dispatch `needMore` 事件
-- `[subreddit].svelte` 收到事件后调用 `fetchNextPage()` 静默后台加载
-- `fetchNextPage()` 内置 `_fetchInFlight` 并发锁，防止滚动触发与 Lightbox 触发同时发起重复请求
-- 新 posts 追加到 store 后，Lightbox 的"下一张"按钮自动恢复可用
+只有空数组表示结束。请求失败或整页都是重复图片时，等待下一次滚轮、触摸滑动或灯箱向后翻页。游标取最近一次成功返回的最后一条帖子的 `postName`。
 
-### 11. 关闭 Lightbox 后的定位逻辑
+### 11. 滚动与定位
 
-关闭时执行以下步骤（`Grid.closeLightbox`）：
-
-1. `await tick()` — 等待 Svelte 将新加载的卡片写入 DOM
-2. `await setTimeout(80ms)` — 等待 Lightbox 完成卸载动画
-3. 最多重试 10 个动画帧，确认目标卡片 `getBoundingClientRect().height > 0`（masonry 已完成定位）
-4. 距离 < 2 倍视口高度 → `smoothScrollTo()`（ease-in-out-cubic，450ms）完成后触发轮廓闪烁
-5. 距离 ≥ 2 倍视口高度 → `scrollIntoView({ behavior: 'instant' })` 瞬间跳转后触发轮廓闪烁
-
-轮廓闪烁通过在 `document.body` 上创建 `position: fixed` 的覆盖层（`box-shadow` 动画）实现，不受任何祖先 `overflow: hidden` 裁剪影响。
+- 首批卡片完成定位就开始加载可见图片。布局变化后按列缓存位置，滚动时用二分查找定位附近的卡片。
+- 常规滚动保留上方 1 屏和下方 3 屏的图片，下方预取原文件至第 5 屏。快速滑动时按方向调整预热范围，优先准备预计即将出现的画面。
+- 跳跃按钮最多跨 6 屏，只用本地列表。缓冲不足时等待用户再次点击。路径完整时平滑移动，缺图时优先准备落点并跳过中间的空框。
+- 关闭灯箱前先准备目标屏。浏览同一张图片时保留原滚动位置，换图后定位到对应卡片。
 
 ### 超大原图
 
-触屏设备上超过 800 万像素的顺序编码 JPEG 由 Worker 生成瀑布流概览，其他设备的阈值为 3200 万。放大时按屏幕的物理像素解码可见区域。一次解码装不下的区域分条处理，每条和最终细节画布各自最多 4194304 像素。首次查看需要读取原文件，分块解码器的文件上限为 48 MiB。
+网格中长边超过 2048 或总像素超过 300 万的图片会尝试生成适配列宽和屏幕像素比的概览。可分块读取的顺序编码 JPEG 通过 Worker 采样。放大后按可见区域分条解码，每条及最终细节画布分别限制在 4194304 像素以内。分块解码器最多读取 48 MiB 的原文件。
 
-渐进式 JPEG 或限制跨域读取的图片等浏览器可显示的原图，由浏览器生成卡片概览。放大时灯箱在可见区域内显示原图，缩小或关闭后释放用于查看细节的图片。
+渐进式 JPEG 等浏览器解码路径串行生成概览。单张网格卡片直接使用缓存画布。切到后台时清理空闲缓存，关闭或缩小灯箱后释放细节画面。
 
-触屏设备一次准备一张图片。离屏的压缩原文件和概览共用 24 MiB 的缓存预算，原生图片按解码后的像素估算开销。细节画布随灯箱缩放释放，切到后台时清理空闲缓存。浏览器解码正在查看的原图时仍可能需要更多内存。
+触屏设备最多同时下载 2 个原文件，其他设备最多同时下载 3 个。空闲缓存预算分别为 24 和 64 MiB。网格活动画面的像素预算折合约 96 和 192 MiB，超过预算时优先保留可见图和跳跃落点。浏览器自身的解码、压缩文件、灯箱和 GPU 还会占用额外内存。
 
 解码器随静态站点发布。修改 C 源码后可用 `native/jpeg/build.sh` 重建 WebAssembly 文件。This software is based in part on the work of the Independent JPEG Group.

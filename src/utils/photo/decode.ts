@@ -1,7 +1,7 @@
 import { checkAbort } from './browser'
 import wasmUrl from './jpeg.wasm?url'
 
-export type Jpeg = { file: Blob; rawWidth: number; rawHeight: number; orientation: number }
+export type Jpeg = { file: Blob; rawWidth: number; rawHeight: number; orientation: number; targetWidth?: number }
 export type Region = { x: number; y: number; width: number; height: number; denominator: number }
 export type DecodeRequest = Jpeg & { region?: Region; module: WebAssembly.Module }
 

@@ -20,6 +20,7 @@
   import { releaseImage } from '@utils/actions'
   import { watchSeekFrame } from '@utils/seekFrame'
   import { drawOverview, intrinsicWidth, intrinsicHeight, type PhotoSurface } from '@utils/photo/browser'
+  import { PHOTO_PRIORITY } from '@utils/photo/grid'
   import { watchPhoto, retryPhoto, photoDisplayError } from '@utils/photo/photos'
   import PhotoDetail from './PhotoDetail.svelte'
   import { showToast } from '@store/toast'
@@ -36,7 +37,7 @@
   $: url       = current?.fullUrl ?? current?.url ?? ''
   $: title     = current?.title ?? ''
   $: embedUrl  = current?.embedUrl ?? null
-  $: photoStore = watchPhoto(embedUrl ? '' : url, 2)
+  $: photoStore = watchPhoto(embedUrl ? '' : url, PHOTO_PRIORITY.lightbox)
   $: photo = $photoStore
   $: large = photo?.kind === 'large' || photo?.kind === 'browser' ? photo : undefined
   let detailView: PhotoDetail
@@ -1533,7 +1534,7 @@
     .scrub-fill {
       width: var(--progress);
       height: 100%;
-      background: var(--accent-gradient);
+      background: var(--progress-gradient);
     }
 
     .scrub-thumb {
@@ -1545,7 +1546,7 @@
       box-sizing: border-box;
       transform: translateX(-50%);
       border-radius: 50%;
-      border: 2px solid var(--on-accent);
+      border: 2px solid var(--on-solid-accent);
       background: var(--accent-color);
       box-shadow: 0 1px 4px rgb(0 0 0 / 65%);
       pointer-events: none;
@@ -1580,7 +1581,7 @@
       padding: 0.4rem 0;
       border-radius: var(--radius-s);
       background: var(--accent-color);
-      color: var(--on-accent);
+      color: var(--on-solid-accent);
       box-shadow: 0 2px 6px rgb(0 0 0 / 45%);
       text-shadow: none;
       font-size: 0.85rem;

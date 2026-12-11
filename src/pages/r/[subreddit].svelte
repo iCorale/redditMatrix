@@ -17,7 +17,8 @@
   import { getPosts, sharpCover } from '@utils/api'
   import { onDestroy, onMount, tick } from 'svelte'
 
-  let _fetchInFlight = false
+  let cursor = ''
+  let repeated = false
   let fetching = false
   let feedDone = false
   let failed = false
@@ -25,44 +26,35 @@
   // onto the next subreddit, sort, or refresh.
   const epoch = { n: 0 }
 
-  /**
-   * Fetches the next page of posts and appends them to the store.
-   * `true` when new posts were added, `false` when the feed is exhausted,
-   * `error` when the listing could not be read, `busy` when a request is
-   * already running, `stale` when the feed changed.
-   */
-  async function fetchNextPage(): Promise<boolean | 'busy' | 'stale' | 'error'> {
-    if (_fetchInFlight) return 'busy'
-    _fetchInFlight = true
+  // The listing cursor belongs to the returned page, even if its last
+  // post was a duplicate. A page with no additions waits for another gesture.
+  async function handleNeedMore() {
+    if (fetching || feedDone) return
+    fetching = true
+    failed = repeated = false
     const gen = epoch.n
     try {
-      // Use postName as pagination cursor (gallery composite ids are invalid "after" values)
-      const after = $posts.length ? $posts[$posts.length - 1].postName : ''
-      const data = await getPosts($params.subreddit, $params.q ?? '', after, $sort, $topRange)
-      if (gen !== epoch.n) return 'stale'
-      if (data === false) return 'error'
-      if (!Array.isArray(data) || !data.length) return false
-      const existingIds = new Set($posts.map((p) => p.id))
-      const fresh = data.filter((p) => !existingIds.has(p.id))
-      if (!fresh.length) return false
-      if (gen !== epoch.n) return 'stale'
-      $posts = [...$posts, ...fresh]
-      return true
-    } finally {
-      _fetchInFlight = false
-    }
-  }
-
-  /** Called when the laid-out runway or the Lightbox needs another listing page. */
-  async function handleNeedMore() {
-    if (fetching) return
-    fetching = true
-    failed = false
-    try {
-      const more = await fetchNextPage()
-      if (more === 'error') failed = true
-      if (more === 'busy' || more === 'stale' || more === 'error') return
-      if (!more) feedDone = true
+      const data = await getPosts($params.subreddit, $params.q ?? '', cursor, $sort, $topRange)
+      if (gen !== epoch.n) return
+      if (data === false) {
+        failed = true
+        return
+      }
+      if (!data.length) {
+        feedDone = true
+        return
+      }
+      cursor = data[data.length - 1].postName
+      const ids = new Set($posts.map(post => post.id))
+      const fresh = data.filter(post => {
+        if (ids.has(post.id)) return false
+        ids.add(post.id)
+        return true
+      })
+      if (fresh.length) $posts = [...$posts, ...fresh]
+      else repeated = true
+    } catch {
+      if (gen === epoch.n) failed = true
     } finally {
       fetching = false
     }
@@ -97,6 +89,7 @@
   })
 
   onDestroy(() => {
+    epoch.n++
     document.body.removeEventListener('keypress', handleKeyPress)
   })
 
@@ -132,6 +125,8 @@
   $: if (identifier !== seenIdentifier) {
     seenIdentifier = identifier
     epoch.n += 1
+    cursor = ''
+    repeated = false
     $posts = []
     feedDone = false
     failed = false
@@ -180,6 +175,8 @@
   <div class="foot"><span class="rm-spinner" /></div>
 {:else if failed}
   <div class="foot note">加载失败，继续滑动重试</div>
+{:else if repeated}
+  <div class="foot note">这一页没有新图片，继续滑动查看更多</div>
 {:else if feedDone}
   <div class="foot note">已经到底了 · 共 {$posts.length} 张</div>
 {/if}
@@ -245,11 +242,14 @@
   }
   .skeleton {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(min(100%, 420px), 1fr));
+    grid-template-columns: repeat(var(--skeleton-columns, 1), minmax(0, 1fr));
     align-items: start;
     gap: 3px;
     padding: 0 3px;
   }
+  @media (min-width: 727px) { .skeleton { --skeleton-columns: 2; } }
+  @media (min-width: 1447px) { .skeleton { --skeleton-columns: 3; } }
+  @media (min-width: 2167px) { .skeleton { --skeleton-columns: 4; } }
   .ghost {
     position: relative;
     overflow: hidden;
