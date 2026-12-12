@@ -1,0 +1,63 @@
+import assert from 'node:assert/strict'
+import { after, before } from 'node:test'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { launchBrowser } from './launch.mjs'
+import { build, preview } from 'vite'
+
+let browser, server, outDir
+export let origin
+before(async () => {
+  // A deployment previews its exact staging directory. Only delete a directory we created.
+  const staging = process.env.MATRIX_TEST_BUILD
+  if (!staging) outDir = await mkdtemp(join(tmpdir(), 'rm-browser-'))
+  const config = { build: { outDir: staging || outDir }, logLevel: 'error' }
+  if (!staging) await build(config)
+  server = await preview({ ...config, preview: { host: '127.0.0.1', port: 0 } })
+  origin = 'http://127.0.0.1:' + server.httpServer.address().port
+  browser = await launchBrowser()
+})
+
+after(async () => {
+  await browser?.close()
+  server?.httpServer.close()
+  if (outDir) await rm(outDir, { recursive: true, force: true })
+})
+
+export const rows = (count, prefix = 'sky') => Array.from({ length: count }, (_, i) => ({
+  data: { name: 't3_' + prefix + i, title: prefix + i, width: 1200, height: 900,
+    url: 'https://images.example/' + prefix + i + '.svg' }
+}))
+
+export async function fixture(t, listing = () => rows(60), touch = false, directory = []) {
+  const page = await browser.newPage({
+    viewport: { width: 900, height: 650 }, reducedMotion: 'reduce', hasTouch: touch
+  })
+  page.setDefaultTimeout(5000)
+  const calls = [], errors = []
+  page.on('pageerror', error => errors.push(error.message))
+  t.after(async () => {
+    await page.close()
+    assert.deepEqual(errors, [])
+  })
+  await page.context().route('**/*', async route => {
+    const url = new URL(route.request().url())
+    if (url.origin === origin) return route.continue()
+    if (url.host === 'images.example') return route.fulfill({
+      contentType: 'image/svg+xml',
+      body: '<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="900"><rect width="1200" height="900" fill="blue"/></svg>'
+    })
+    if (url.host === 'theporndude.com' && /^\/best-nsfw-reddit-sites\/?$/.test(url.pathname)) {
+      return route.fulfill({ json: { names: directory } })
+    }
+    if (url.host !== 'www.reddit.com') return route.abort()
+    if (url.pathname.endsWith('/related.json')) return route.fulfill({ json: { names: [] } })
+    calls.push(url)
+    const result = await listing(calls.length, url)
+    if (typeof result === 'number') return route.fulfill({ status: result })
+    return route.fulfill({ json: { data: { children: result } } })
+  })
+  const open = () => page.goto(origin + '/redditMatrix/r/space')
+  return { page, calls, open }
+}

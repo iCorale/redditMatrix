@@ -197,6 +197,38 @@ const TINY_JPEG = Uint8Array.from([
   0xff, 0xd8, 0xff, 0xc0, 0x00, 0x0b, 0x08, 0x00, 0x10, 0x00, 0x10, 0x01, 0x01, 0x11, 0x00, 0xff, 0xd9
 ])
 
+test('cycling through 500 originals bounds idle URLs without evicting the open photo', async t => {
+  photos.clearIdlePhotos()
+  t.mock.method(globalThis, 'fetch', async () => new Response(TINY_JPEG))
+  const created = t.mock.method(URL, 'createObjectURL')
+  const revoked = t.mock.method(URL, 'revokeObjectURL')
+  const url = 'https://images.example/pinned.jpg'
+  const stop = photos.watchPhoto(url, 4).subscribe(() => {})
+  t.after(() => {
+    stop()
+    photos.clearIdlePhotos()
+  })
+  const open = await nextPhoto(url)
+  assert.equal(open.kind, 'native')
+  for (let i = 0; i < 500; i++) {
+    const photo = await nextPhoto('https://images.example/frame-' + i + '.jpg')
+    assert.equal(photo.kind, 'native')
+    // One active viewer plus the 48-entry idle cache, after unsubscribe has settled.
+    assert.ok(created.mock.callCount() - revoked.mock.callCount() <= 49, 'frame ' + i)
+  }
+  assert.equal(created.mock.callCount(), 501)
+  photos.clearIdlePhotos()
+  assert.equal(revoked.mock.callCount(), 500)
+  assert.ok(!revoked.mock.calls.some(call => call.arguments[0] === open.src))
+  assert.equal((await nextPhoto(url)).src, open.src)
+  stop()
+  photos.clearIdlePhotos()
+  assert.deepEqual(
+    revoked.mock.calls.map(call => call.arguments[0]).sort(),
+    created.mock.calls.map(call => call.result).sort()
+  )
+})
+
 test('a primed original is not downloaded again when its card asks for it', async t => {
   let started = 0
   let release = () => {}
@@ -391,6 +423,36 @@ test('a long jump mounts two small windows, retaining focus, without the interve
   assert.ok(mounted.some(card => card.index === 250))
   assert.ok(mounted.some(card => card.index === 4000))
   assert.ok(!mounted.some(card => card.index === 2000))
+})
+
+test('10,000 mixed-size cards give exact viewport results without scanning the feed', async t => {
+  const { buildLayout, cardsBetween } = await server.ssrLoadModule('/src/utils/photo/window.ts')
+  const sizes = [{}, { width: 20, height: 1 }, { width: 5, height: 8 }, { width: 4, height: 3 }]
+  const posts = Array.from({ length: 10000 }, (_, i) => sizes[i % sizes.length])
+  const learned = new Map([[0, { width: 2, height: 1 }], [9980, { width: 1, height: 2 }]])
+  for (const width of [390, 900, 1800]) {
+    const layout = buildLayout(posts, width, learned)
+    const all = layout.columns.flat()
+    assert.equal(new Set(all.map(card => card.index)).size, posts.length)
+    // Count reads instead of setting a hardware-dependent millisecond threshold.
+    let reads = 0, peak = 0
+    const columns = layout.columns.map(column => new Proxy(column, {
+      get(target, key) {
+        if (typeof key === 'string' && /^\d+$/.test(key)) reads++
+        return target[key]
+      }
+    }))
+    for (let i = 0; i <= 100; i++) {
+      const top = (layout.height - 800) * i / 100
+      const expected = all.filter(card => card.top < top + 800 && card.bottom > top)
+      reads = 0
+      const visible = [...cardsBetween({ ...layout, columns }, top, top + 800)]
+      assert.deepEqual(visible, expected)
+      assert.ok(reads <= columns.length * 20 + expected.length * 3, 'linear scan at ' + top)
+      peak = Math.max(peak, reads)
+    }
+    t.diagnostic(width + 'px, maximum column reads per viewport: ' + peak)
+  }
 })
 
 test('the live pixel budget keeps visible and landing cards, then the nearest files', async () => {

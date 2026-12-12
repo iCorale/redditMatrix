@@ -77,7 +77,7 @@ Svelte 4、TypeScript、Routify 2、Vite 5、Sass 和 Capacitor 3。图标来自
 
 ## 本地开发
 
-建议使用 Node.js 22 或更高版本及 pnpm。浏览器测试需要本机安装 Google Chrome。
+建议使用 Node.js 22 或更高版本及 pnpm。浏览器测试默认使用本机 Google Chrome，也可以安装 Playwright 的浏览器内核。
 
 ```sh
 pnpm install --frozen-lockfile
@@ -95,6 +95,21 @@ pnpm run test:browser
 ```
 
 `validate` 生成路由并检查 Svelte 和 TypeScript。`test` 覆盖列表状态、存储、图片解码、手势和构建资源检查。未设置 `MATRIX_PARSER` 时跳过外部解析器用例。浏览器测试默认在临时目录构建，使用独立浏览器会话和模拟数据。
+
+#### 跨浏览器回归
+
+```sh
+pnpm exec playwright-core install chromium-headless-shell webkit
+pnpm run test:core
+MATRIX_BROWSER=chromium pnpm run test:portable
+MATRIX_BROWSER=webkit pnpm run test:portable
+```
+
+`test:core` 检查列表、存储、图片、手势和构建发布逻辑。`test:portable` 用同一批模拟数据检查翻页重试、灯箱、跳跃、多选、滚动和原生构建入口。它还会在 390px 和 900px 宽的窗口中检查网格间距，并采样截图像素，确认网格和灯箱都显示原图。完整的 `test:browser` 包含依赖 Chrome 调试协议的手势用例，只适合 Chrome 或 Chromium。
+
+设置 `MATRIX_SOAK=1` 可把 2,000 张图片的滚动测试从 1 轮延长到 10 轮，共 240 次滚动。日志报告挂载卡片数和存活的图片 Blob URL 数量峰值。它们用于发现资源积累，真机内存占用仍需单独测量。
+
+GitHub Actions 在推送普通分支和提交拉取请求时执行静态检查、核心测试和两种内核的回归测试。两个内核通过 `MATRIX_TEST_BUILD` 共用本次构建的 Pages 产物，工作流只读仓库，不执行部署。
 
 ### 构建目标
 

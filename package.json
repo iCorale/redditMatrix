@@ -16,7 +16,9 @@
     "dev:vite": "vite --host",
     "validate": "routify -b && svelte-check --tsconfig ./tsconfig.json",
     "test": "node --test --test-concurrency=1 tests/*.test.mjs native/jpeg/region.test.mjs",
+    "test:core": "node --test --test-concurrency=1 tests/build.test.mjs tests/cleanup.test.mjs tests/deploy.test.mjs tests/listing.test.mjs tests/photo-fallback.test.mjs tests/seek-frame.test.mjs tests/state.test.mjs tests/video-scrub.test.mjs native/jpeg/region.test.mjs",
     "test:browser": "routify -b && node --test tests/browser/*.test.mjs",
+    "test:portable": "routify -b && node --test tests/browser/portable.test.mjs tests/browser/native.test.mjs",
     "deploy": "./deploy.sh"
   },
   "devDependencies": {

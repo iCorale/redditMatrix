@@ -20,27 +20,86 @@ after(() => server?.close())
 const space = { subreddit: 'space', query: '', sort: 'best' }
 const post = id => ({ id, postName: 't3_' + id })
 
+// Deliberately ignore abort so each test controls the order of late responses.
+function delayedListing(onRefresh) {
+  const requests = []
+  const listing = createListing((_, cursor, signal) => {
+    const { promise, resolve, reject } = Promise.withResolvers()
+    requests.push({ cursor, signal, resolve, reject })
+    return promise
+  }, onRefresh)
+  return { listing, requests }
+}
+
 test('one request owns the listing and a stale response cannot change a new source', async () => {
-  const calls = []
-  const listing = createListing((source, after, signal) => new Promise(resolve => {
-    calls.push({ source, after, signal, resolve })
-  }))
+  const { listing, requests } = delayedListing()
   listing.reset(space)
   const old = listing.load('auto')
-  await listing.load('gesture')
-  await listing.load('edge')
-  assert.equal(calls.length, 1)
+  const blocked = [listing.load('gesture'), listing.load('edge')]
+  assert.equal(requests.length, 1)
+  await Promise.all(blocked)
   listing.reset({ ...space, query: 'moon' })
-  assert.equal(calls[0].signal.aborted, true)
+  assert.equal(requests[0].signal.aborted, true)
   const current = listing.load('auto')
-  calls[0].resolve([post('old')])
+  requests[0].resolve([post('old')])
   await old
   assert.equal(get(listing).busy, 'next')
   assert.equal(get(listing).list.posts.length, 0)
-  calls[1].resolve([post('a'), post('b'), post('a')])
+  requests[1].resolve([post('a'), post('b'), post('a')])
   await current
   assert.deepEqual(get(listing).list.posts, [post('a'), post('b')])
   assert.equal(get(listing).list.cursor, 't3_a')
+})
+
+test('refresh supersedes pagination and a late page cannot replace the refreshed list', async () => {
+  let refreshed = 0
+  const { listing, requests } = delayedListing(() => refreshed++)
+  const saved = { posts: [post('a'), post('b')], cursor: 't3_b', phase: 'ready' }
+  listing.reset(space, saved)
+  const next = listing.load('auto')
+  const refresh = listing.load('refresh')
+  const blocked = ['refresh', 'gesture', 'edge', 'auto'].map(listing.load)
+  assert.deepEqual(requests.map(r => r.cursor), ['t3_b', ''])
+  await Promise.all(blocked)
+  assert.equal(requests[0].signal.aborted, true)
+  assert.equal(requests[1].signal.aborted, false)
+  assert.deepEqual(get(listing), { busy: 'refresh', list: saved })
+  requests[1].resolve([post('a'), post('c')])
+  await refresh
+  requests[0].resolve([post('stale')])
+  await next
+  assert.equal(refreshed, 1)
+  assert.deepEqual(get(listing), {
+    busy: null, list: { posts: [post('a'), post('c')], cursor: 't3_c', phase: 'ready' }
+  })
+  assert.deepEqual(saved.posts, [post('a'), post('b')])
+})
+
+test('a cancelled refresh rejection cannot unlock a newer request or pause a restored feed', async () => {
+  const { listing, requests } = delayedListing(() => assert.fail('a cancelled refresh must not reset the grid'))
+  listing.reset(space)
+  const old = listing.load('refresh')
+  const saved = { posts: [post('moon')], cursor: 't3_moon', phase: 'ready' }
+  listing.reset({ ...space, query: 'moon' }, saved)
+  const next = listing.load('auto')
+  requests[0].reject(new Error('cancelled'))
+  await old
+  const blocked = listing.load('gesture')
+  assert.equal(requests.length, 2)
+  await blocked
+  assert.deepEqual(get(listing), { busy: 'next', list: saved })
+  requests[1].reject(new Error('offline'))
+  await next
+  assert.deepEqual(get(listing), { busy: null, list: { ...saved, phase: 'failed' } })
+  const auto = listing.load('auto')
+  assert.equal(requests.length, 2)
+  await auto
+  const retry = listing.load('gesture')
+  assert.deepEqual(requests.map(r => r.cursor), ['', 't3_moon', 't3_moon'])
+  requests[2].resolve([post('moon'), post('eclipse')])
+  await retry
+  assert.deepEqual(get(listing).list.posts, [post('moon'), post('eclipse')])
+  assert.equal(get(listing).list.phase, 'ready')
 })
 
 test('failed refresh retains the cursor, repeats advance it, and empty pages alone stop requests', async () => {

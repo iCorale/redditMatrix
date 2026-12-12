@@ -1,65 +1,6 @@
 import assert from 'node:assert/strict'
-import { after, before, test } from 'node:test'
-import { mkdtemp, rm } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { chromium } from 'playwright-core'
-import { build, preview } from 'vite'
-
-let browser, server, origin, outDir
-before(async () => {
-  // A deployment previews its exact staging directory. Only delete a directory we created.
-  const staging = process.env.MATRIX_TEST_BUILD
-  if (!staging) outDir = await mkdtemp(join(tmpdir(), 'rm-browser-'))
-  const config = { build: { outDir: staging || outDir }, logLevel: 'error' }
-  if (!staging) await build(config)
-  server = await preview({ ...config, preview: { host: '127.0.0.1', port: 0 } })
-  origin = 'http://127.0.0.1:' + server.httpServer.address().port
-  browser = await chromium.launch({ channel: 'chrome' })
-})
-
-after(async () => {
-  await browser?.close()
-  server?.httpServer.close()
-  if (outDir) await rm(outDir, { recursive: true, force: true })
-})
-
-const rows = (count, prefix = 'sky') => Array.from({ length: count }, (_, i) => ({
-  data: { name: 't3_' + prefix + i, title: prefix + i, width: 1200, height: 900,
-    url: 'https://images.example/' + prefix + i + '.svg' }
-}))
-
-async function fixture(t, listing = () => rows(60), touch = false, directory = []) {
-  const page = await browser.newPage({
-    viewport: { width: 900, height: 650 }, reducedMotion: 'reduce', hasTouch: touch
-  })
-  page.setDefaultTimeout(5000)
-  const calls = [], errors = []
-  page.on('pageerror', error => errors.push(error.message))
-  t.after(async () => {
-    await page.close()
-    assert.deepEqual(errors, [])
-  })
-  await page.context().route('**/*', async route => {
-    const url = new URL(route.request().url())
-    if (url.origin === origin) return route.continue()
-    if (url.host === 'images.example') return route.fulfill({
-      contentType: 'image/svg+xml',
-      body: '<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="900"><rect width="1200" height="900" fill="blue"/></svg>'
-    })
-    if (url.host === 'theporndude.com' && /^\/best-nsfw-reddit-sites\/?$/.test(url.pathname)) {
-      return route.fulfill({ json: { names: directory } })
-    }
-    if (url.host !== 'www.reddit.com') return route.abort()
-    if (url.pathname.endsWith('/related.json')) return route.fulfill({ json: { names: [] } })
-    calls.push(url)
-    const result = await listing(calls.length, url)
-    if (typeof result === 'number') return route.fulfill({ status: result })
-    return route.fulfill({ json: { data: { children: result } } })
-  })
-  const open = () => page.goto(origin + '/redditMatrix/r/space')
-  return { page, calls, open }
-}
+import { test } from 'node:test'
+import { fixture, origin, rows } from './fixture.mjs'
 
 test('cancelling search preserves the feed, scroll offset and lightbox history', async t => {
   const { page, calls, open } = await fixture(t)
@@ -123,34 +64,6 @@ test('the top button switches back to a local downward jump', async t => {
   await page.locator('.scroll-btn[title="往下跳一段"]').click()
   await page.waitForFunction(() => scrollY === innerHeight * 6)
   assert.equal(calls.length, 1)
-})
-
-test('failure and repeated pages wait for a gesture, only an empty page ends the feed', async t => {
-  const results = [rows(2), 502, rows(2).reverse(), []]
-  const { page, calls, open } = await fixture(t, n => results[n - 1])
-  await open()
-  await page.getByText('加载失败', { exact: false }).waitFor()
-  await page.evaluate(() => {
-    window.dispatchEvent(new Event('scroll'))
-    window.dispatchEvent(new Event('resize'))
-  })
-  await page.locator('.scroll-btn').click()
-  await page.waitForTimeout(150)
-  assert.equal(calls.length, 2)
-  await page.mouse.wheel(0, 100)
-  await page.getByText('这一页没有新图片', { exact: false }).waitFor()
-  assert.equal(calls[2].searchParams.get('after'), 't3_sky1')
-  await page.locator('#card-1 .img').click()
-  await page.waitForSelector('[data-photo].visible')
-  assert.equal(await page.locator('.btn-spinner').count(), 0)
-  await page.waitForTimeout(2050)
-  assert.equal(calls.length, 3)
-  await page.keyboard.press('ArrowRight')
-  await page.getByText('已经到底了', { exact: false }).waitFor()
-  assert.equal(calls[3].searchParams.get('after'), 't3_sky0')
-  await page.keyboard.press('ArrowRight')
-  await page.getByText('已经是最后一张').waitFor()
-  assert.equal(calls.length, 4)
 })
 
 test('community sorts follow Reddit and only Top has a time filter', async t => {
@@ -293,25 +206,6 @@ test('invalid saved preferences recover, IME confirmation does not submit twice'
   assert.equal(await page.locator('.ranges').count(), 0)
 })
 
-test('a pending page shows the lightbox spinner only at the edge, then stops on failure', async t => {
-  let finish
-  const pending = new Promise(resolve => { finish = resolve })
-  const { page, calls, open } = await fixture(t, n => n === 1 ? rows(2) : pending)
-  await open()
-  await page.waitForSelector('.foot .rm-spinner')
-  await page.locator('#card-0 .img').click()
-  await page.waitForSelector('[data-photo].visible')
-  assert.equal(await page.locator('.btn-spinner').count(), 0)
-  await page.keyboard.press('ArrowRight')
-  await page.waitForSelector('.btn-spinner')
-  finish(403)
-  await page.locator('.overlay').getByText('下一页未能载入', { exact: false }).waitFor()
-  await page.waitForSelector('.btn-spinner', { state: 'detached' })
-  await page.getByText('加载失败', { exact: false }).waitFor()
-  await page.waitForTimeout(150)
-  assert.equal(calls.length, 2)
-})
-
 test('a cancelled pinch restores the touch surface and a new swipe works', async t => {
   const { page, open } = await fixture(t, undefined, true)
   await open()
@@ -328,23 +222,6 @@ test('a cancelled pinch restores the touch surface and a new swipe works', async
   await layer.dispatchEvent('touchmove', { touches: touches(300) })
   await layer.dispatchEvent('touchend', { changedTouches: touches(300) })
   await page.waitForSelector('[data-photo][alt="sky1"].visible')
-})
-
-test('the keyboard can open, zoom and close a picture without navigating away', async t => {
-  const { page, open } = await fixture(t)
-  await open()
-  await page.waitForSelector('#card-0 .shown')
-  await page.locator('#card-0 .img').press('Enter')
-  await page.waitForSelector('[data-photo].visible')
-  const picture = page.locator('.photo-box')
-  await picture.press('Enter')
-  await page.waitForSelector('.img-wrap.zoomed')
-  assert.equal(await page.locator('[data-photo]').evaluate(img => img.clientWidth), 1200)
-  await page.keyboard.press('Escape')
-  await page.waitForSelector('[data-photo].fit')
-  await page.keyboard.press('Escape')
-  await page.waitForSelector('.overlay', { state: 'detached' })
-  assert.equal(await page.evaluate(() => !!history.state?.rmLightbox), false)
 })
 
 test('history matches are local and clearing the query restores all terms', async t => {
@@ -364,22 +241,6 @@ test('history matches are local and clearing the query restores all terms', asyn
   await page.fill('#searchbar', 'st')
   await page.waitForFunction(() => document.querySelectorAll('dialog .pick').length === 1)
   assert.equal(await page.locator('dialog .pick').innerText(), 'stars')
-})
-
-test('a jump with insufficient local cards never requests or moves on later arrival', async t => {
-  let finish
-  const pending = new Promise(resolve => { finish = resolve })
-  const { page, calls, open } = await fixture(t, n => n === 1 ? rows(1) : pending)
-  await open()
-  await page.waitForSelector('.foot .rm-spinner')
-  await page.locator('.scroll-btn').click()
-  await page.waitForSelector('.scroll-btn[aria-busy="true"]')
-  assert.equal(calls.length, 2)
-  finish(rows(60, 'moon'))
-  await page.waitForSelector('#card-8 .shown')
-  await page.waitForSelector('.scroll-btn[aria-busy="false"]')
-  assert.equal(await page.evaluate(() => scrollY), 0)
-  assert.equal(calls.length, 2)
 })
 
 const homeUrl = () => origin + '/redditMatrix/'

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { promisify } from 'node:util'
-import { chromium } from 'playwright-core'
+import { launchBrowser } from './launch.mjs'
 import { preview } from 'vite'
 
 test('native build loads assets and routes from the web root', async t => {
@@ -18,7 +18,7 @@ test('native build loads assets and routes from the web root', async t => {
   })
   t.after(() => server.httpServer.close())
   const origin = 'http://127.0.0.1:' + server.httpServer.address().port
-  const browser = await chromium.launch({ channel: 'chrome' })
+  const browser = await launchBrowser()
   t.after(() => browser.close())
   const page = await browser.newPage()
   const errors = []
