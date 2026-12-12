@@ -1,7 +1,9 @@
 <script context="module" lang="ts">
-  const worker = new ComlinkWorker<typeof import('../utils/search')>(
+  // The shared navbar imports Results even on pages without search.
+  const createWorker = () => new ComlinkWorker<typeof import('../utils/search')>(
     new URL('../utils/search.ts', import.meta.url)
   )
+  let sharedWorker: ReturnType<typeof createWorker>
 </script>
 
 <script lang="ts">
@@ -15,6 +17,7 @@
   // State
   export let input: string = ''
 
+  const worker = (sharedWorker ??= createWorker())
   let items: string[] = []
 
   interface Match {
