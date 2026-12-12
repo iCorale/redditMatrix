@@ -79,7 +79,9 @@ const systemLight =
   typeof window !== 'undefined' ? window.matchMedia('(prefers-color-scheme: light)') : null
 
 function channels(hex: string) {
-  const n = parseInt(hex.slice(1), 16)
+  // Production CSS can shorten the theme's background to #rgb.
+  const digits = hex.slice(1)
+  const n = parseInt(digits.length === 3 ? digits.replace(/./g, '$&$&') : digits, 16)
   return [(n >> 16) & 255, (n >> 8) & 255, n & 255]
 }
 

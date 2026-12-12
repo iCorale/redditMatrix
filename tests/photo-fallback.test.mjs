@@ -1,14 +1,10 @@
 import assert from 'node:assert/strict'
 import { after, before, test } from 'node:test'
-import { createServer } from 'vite'
+import { createModuleServer } from './support/modules.mjs'
 
 let server, photos, viewport, grid
 before(async () => {
-  server = await createServer({
-    configFile: false,
-    server: { middlewareMode: true, hmr: false },
-    appType: 'custom',
-  })
+  server = await createModuleServer()
   photos = await server.ssrLoadModule('/src/utils/photo/photos.ts')
   viewport = await server.ssrLoadModule('/src/utils/photo/viewport.ts')
   grid = await server.ssrLoadModule('/src/utils/photo/grid.ts')
@@ -38,6 +34,7 @@ function imageHost(t) {
     naturalWidth = 12000
     naturalHeight = 9000
     set src(url) {
+      if (!url) return // Resetting a released image does not start a decode.
       decoded.push(url)
       queueMicrotask(() => host.online ? this.onload?.() : this.onerror?.())
     }
@@ -159,12 +156,13 @@ test('a progressive JPEG releases the overview URL and can open offline from its
   }
   const source = new AbortController()
   await photos.loadDetailImage(photo, source.signal)
-  const fallback = host.decoded.at(-1)
-  assert.equal(host.decoded.at(-2), url)
-  assert.notEqual(fallback, host.decoded[0])
+  const detail = host.decoded.at(-1)
+  assert.equal(host.decoded.length, 2)
+  assert.ok(host.decoded.every(value => value.startsWith('blob:')))
+  assert.notEqual(detail, host.decoded[0])
   assert.equal(revoke.mock.callCount(), 1)
   source.abort()
-  assert.deepEqual(revoke.mock.calls.at(-1).arguments, [fallback])
+  assert.deepEqual(revoke.mock.calls.at(-1).arguments, [detail])
 })
 
 test('a card keeps a screen-sized sample of a large original', () => {
@@ -504,4 +502,47 @@ test('size corrections reflow the affected suffix across uneven columns', async 
     reflowLayout(layout, posts, learned)
     assert.deepEqual(layout, buildLayout(posts, width, learned))
   }
+})
+
+test('a rejected detail Blob falls back to the original URL and releases the Blob once', async t => {
+  const host = imageHost(t)
+  const url = 'https://images.example/detail.jpg'
+  const header = Uint8Array.from([255, 216, 255, 194, 0, 11, 8, 35, 40, 46, 224, 1, 1, 17, 0, 255, 217])
+  globalThis.fetch.mock.mockImplementation(async () => new Response(header))
+  const stop = photos.watchPhoto(url, 4).subscribe(() => {})
+  t.after(() => { stop(); photos.clearIdlePhotos() })
+  const photo = await nextPhoto(url)
+  assert.equal(photo.kind, 'browser')
+  const revoke = t.mock.method(URL, 'revokeObjectURL')
+  const OriginalImage = globalThis.Image
+  globalThis.Image = class extends OriginalImage {
+    set src(value) { host.online = value === url; super.src = value }
+  }
+  const source = new AbortController()
+  await photos.loadDetailImage(photo, source.signal)
+  const [blob, original] = host.decoded.slice(-2)
+  assert.ok(blob.startsWith('blob:'))
+  assert.equal(original, url)
+  source.abort()
+  assert.deepEqual(revoke.mock.calls.map(call => call.arguments[0]), [blob])
+})
+
+test('removing a window of photos queues one cleanup and preserves a transferred photo', async t => {
+  photos.clearIdlePhotos()
+  t.mock.method(globalThis, 'fetch', async () => new Response(TINY_JPEG))
+  const urls = Array.from({ length: 64 }, (_, i) => 'https://images.example/batch-' + i + '.jpg')
+  const stops = urls.map(url => photos.watchPhoto(url, 2).subscribe(() => {}))
+  const originals = await Promise.all(urls.map(url => nextPhoto(url)))
+  await new Promise(resolve => setImmediate(resolve))
+  const queued = t.mock.method(globalThis, 'queueMicrotask')
+  const revoked = t.mock.method(URL, 'revokeObjectURL')
+  for (const stop of stops) stop()
+  const viewer = photos.watchPhoto(urls[0], 4).subscribe(() => {})
+  assert.equal(queued.mock.callCount(), 1)
+  await Promise.resolve()
+  assert.equal(revoked.mock.callCount(), 15)
+  assert.equal((await nextPhoto(urls[0])).src, originals[0].src)
+  viewer()
+  photos.clearIdlePhotos()
+  assert.equal(revoked.mock.callCount(), 64)
 })

@@ -1,14 +1,10 @@
 import assert from 'node:assert/strict'
 import { after, before, test } from 'node:test'
-import { createServer } from 'vite'
+import { createModuleServer } from './support/modules.mjs'
 
 let server, getPosts
 before(async () => {
-  server = await createServer({
-    configFile: false,
-    server: { middlewareMode: true, hmr: false },
-    appType: 'custom'
-  })
+  server = await createModuleServer()
   ;({ getPosts } = await server.ssrLoadModule('/src/utils/api.ts'))
 })
 after(() => server?.close())

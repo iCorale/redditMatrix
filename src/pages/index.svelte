@@ -1,14 +1,11 @@
-<script context="module" lang="ts">
-  let keptNames: string[] = []
-  let keptValue = ''
-  let keptExpanded = false
-  let keptScroll = 0
+<script module lang="ts">
+  const savedView = { names: [] as string[], value: '', expanded: false, scroll: 0 }
 </script>
 
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { goto } from '@roxi/routify'
-  import { mode } from '@store/app'
+  import { useNavigation } from '@utils/navigation.svelte'
+  import { feedPath } from '@utils/routes'
   import { subredditFrom } from '@utils/subreddit'
 
   // icons
@@ -19,39 +16,38 @@
   // components
   import List from '@components/List.svelte'
 
+  const { navigate } = useNavigation()
+
   const previewCount = 24
   const directoryUrl = 'https://theporndude.com/best-nsfw-reddit-sites'
-  let value = keptValue
-  let expanded = keptExpanded
+  let value = $state(savedView.value)
+  let expanded = $state(savedView.expanded)
   let input: HTMLInputElement
-  let directory: string[] = keptNames
-  let directoryFailed = false
+  let directory = $state.raw(savedView.names)
+  let directoryFailed = $state(false)
   let alive = true
   let restoring = true
   let leaving = false
 
-  $: target = subredditFrom(value)
-  $: filter = (target || value.trim().replace(/^\/?r\//i, '')).toLowerCase()
-  $: visibleSubreddits = directory.filter(name => name.toLowerCase().includes(filter))
-  $: shown = expanded ? visibleSubreddits : visibleSubreddits.slice(0, previewCount)
-  $: {
-    if (value !== keptValue) expanded = false
-    keptValue = value
-    keptExpanded = expanded
-  }
+  const target = $derived(subredditFrom(value))
+  const filter = $derived((target || value.trim().replace(/^\/?r\//i, '')).toLowerCase())
+  const visibleSubreddits = $derived(directory.filter(name => name.toLowerCase().includes(filter)))
+  const shown = $derived(expanded ? visibleSubreddits : visibleSubreddits.slice(0, previewCount))
+  $effect.pre(() => {
+    if (value !== savedView.value) expanded = false
+    savedView.value = value
+    savedView.expanded = expanded
+  })
 
   onMount(() => {
-    $mode = 'idle'
-    document.body.dataset.routify = 'scroll-lock'
-    if (!keptNames.length) loadNames()
+    if (!savedView.names.length) loadNames()
     const frame = requestAnimationFrame(() => {
-      window.scrollTo(0, keptScroll)
+      window.scrollTo(0, savedView.scroll)
       restoring = false
     })
     return () => {
       alive = false
       cancelAnimationFrame(frame)
-      delete document.body.dataset.routify
     }
   })
 
@@ -64,7 +60,7 @@
       const names = json.names.filter(
         (name: unknown) => typeof name === 'string' && /^[A-Za-z0-9_]+$/.test(name)
       )
-      keptNames = names
+      savedView.names = names
       if (!alive) return
       directory = names
       directoryFailed = false
@@ -74,7 +70,7 @@
   }
 
   function rememberScroll() {
-    if (!restoring && !leaving) keptScroll = window.scrollY
+    if (!restoring && !leaving) savedView.scroll = window.scrollY
   }
 
   function shortcut(e: KeyboardEvent) {
@@ -86,8 +82,8 @@
 
   function openSubreddit(name: string) {
     leaving = true
-    keptScroll = window.scrollY
-    $goto(`/r/${name.trim()}`)
+    savedView.scroll = window.scrollY
+    navigate(feedPath(name.trim()))
   }
 
   function handleKeyDown(e: KeyboardEvent) {
@@ -103,7 +99,7 @@
   }
 </script>
 
-<svelte:window on:scroll|passive={rememberScroll} on:keydown={shortcut} />
+<svelte:window onscroll={rememberScroll} onkeydown={shortcut} />
 <svelte:head><title>RMatrix</title></svelte:head>
 
 <main>
@@ -114,7 +110,7 @@
       <input
         bind:this={input}
         bind:value
-        on:keydown={handleKeyDown}
+        onkeydown={handleKeyDown}
         type="search"
         enterkeyhint="go"
         autocomplete="off"
@@ -124,7 +120,7 @@
         aria-label="版块名或链接"
       />
       {#if value}
-        <button type="button" class="clear" aria-label="清除" on:click={() => ((value = ''), input.focus())}>
+        <button type="button" class="clear" aria-label="清除" onclick={() => ((value = ''), input.focus())}>
           <Close />
         </button>
       {:else}
@@ -133,7 +129,7 @@
     </label>
     {#if value.trim()}
       {#if target}
-        <button type="button" class="go" on:click={() => openSubreddit(target)}>
+        <button type="button" class="go" onclick={() => openSubreddit(target)}>
           打开 <b>r/{target}</b>
           <ArrowRight />
         </button>
@@ -143,7 +139,7 @@
     {/if}
   </section>
 
-  <List {filter} on:open={(e) => openSubreddit(e.detail)} />
+  <List {filter} onopen={openSubreddit} />
 
   {#if directory.length || directoryFailed}
     <section id="discover" aria-label="发现">
@@ -154,12 +150,12 @@
       {#if shown.length}
         <div class="chips">
           {#each shown as name (name)}
-            <button type="button" class="chip" on:click={() => openSubreddit(name)}>
+            <button type="button" class="chip" onclick={() => openSubreddit(name)}>
               <span class="prefix">r/</span>{name}
             </button>
           {/each}
           {#if visibleSubreddits.length > previewCount}
-            <button type="button" class="chip more" aria-expanded={expanded} on:click={() => (expanded = !expanded)}>
+            <button type="button" class="chip more" aria-expanded={expanded} onclick={() => (expanded = !expanded)}>
               {expanded ? '收起' : `展开全部 · ${visibleSubreddits.length - previewCount}`}
             </button>
           {/if}

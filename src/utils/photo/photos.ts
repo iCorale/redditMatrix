@@ -1,5 +1,6 @@
 import { imageSize } from 'image-size'
 import { readable } from 'svelte/store'
+import { dropSource } from '../actions'
 import { checkAbort, loadBrowserImage, makeOverview, resizedJpeg, type BrowserPhoto } from './browser'
 import { decodeJpeg, type Jpeg } from './decode'
 import { fitsOnCard, overviewDenominator, overviewSize, PHOTO_PRIORITY } from './grid'
@@ -52,10 +53,22 @@ export function photoPixels(url: string) {
 // downloaded before a long fling. Cancelled jobs release their Blob immediately.
 function decodeQueue(limit: number, rank = priority) {
   let running = 0
-  const waiting = new Set<{ entry: Entry; start: () => void }>()
+  type Job = { entry: Entry; start: () => void }
+  const waiting = new Set<Job>()
   function advance() {
     while (running < limit && waiting.size) {
-      const next = [...waiting].sort((a, b) => rank(b.entry) - rank(a.entry))[0]
+      // Priorities move with the viewport. Pick just the next job, preserving
+      // insertion order for ties without sorting the entire queue per decode.
+      let next: Job | undefined
+      let best = -Infinity
+      for (const job of waiting) {
+        const level = rank(job.entry)
+        if (!next || level > best) {
+          next = job
+          best = level
+        }
+      }
+      if (!next) return
       waiting.delete(next)
       next.start()
     }
@@ -222,7 +235,7 @@ function browserPhoto(entry: Entry, signal: AbortSignal, file?: Blob): Promise<P
       if (src.startsWith('blob:')) URL.revokeObjectURL(src)
       throw error
     } finally {
-      image?.removeAttribute('src')
+      if (image) dropSource(image)
       // Keep compressed bytes for retries, without pinning the URL of a
       // possibly full-size browser decode after its overview has been drawn.
       if (overviewOnly && src !== entry.url) URL.revokeObjectURL(src)
@@ -231,23 +244,24 @@ function browserPhoto(entry: Entry, signal: AbortSignal, file?: Blob): Promise<P
 }
 
 export async function loadDetailImage(photo: LargePhoto | BrowserPhoto, signal: AbortSignal) {
-  try {
-    return await loadBrowserImage(photo.original, signal)
-  } catch (error) {
-    checkAbort(signal)
-    const file = photo.kind === 'browser' && entries.get(photo.original)?.original
-    if (!file) throw error
+  checkAbort(signal)
+  // A live overview can still own the complete original. Use those bytes
+  // first, including offline, without waiting for a second HTTP request.
+  const entry = entries.get(photo.original)
+  const file = entry?.result === photo && entry.original
+  if (file) {
     const src = URL.createObjectURL(file)
     const release = () => URL.revokeObjectURL(src)
     signal.addEventListener('abort', release, { once: true })
     try {
       return await loadBrowserImage(src, signal)
-    } catch (retryError) {
+    } catch {
+      checkAbort(signal)
       signal.removeEventListener('abort', release)
       release()
-      throw retryError
     }
   }
+  return loadBrowserImage(photo.original, signal)
 }
 
 // The file stays with the same entry when a prefetch becomes a visible card.
@@ -402,8 +416,7 @@ function run(entry: Entry) {
     }
   }).finally(() => {
     entry.task = undefined
-    trim()
-    schedulePump()
+    schedulePump(entry)
   })
 }
 
@@ -418,19 +431,31 @@ function download(entry: Entry) {
   }).finally(() => {
     entry.fileAbort = undefined
     if (!controller.signal.aborted) entry.wantPrime = false
-    trim()
-    schedulePump()
+    schedulePump(entry)
   })
 }
 
 // Svelte publishes all card subscriptions in one flush. Wait for the complete
 // set before starting a fetch or cancelling a file that just changed owners.
+const released = new Set<Entry>()
 let scheduled = false
-function schedulePump() {
+function schedulePump(possiblyIdle?: Entry) {
+  if (possiblyIdle && !possiblyIdle.listeners.size) released.add(possiblyIdle)
   if (scheduled) return
   scheduled = true
   queueMicrotask(() => {
     scheduled = false
+    // A virtual window may drop dozens of cards together. Recheck ownership
+    // after the Svelte flush and scan the idle cache only once for the batch.
+    if (released.size) {
+      for (const entry of released) {
+        if (entry.listeners.size || entries.get(entry.url) !== entry) continue
+        entry.task?.abort()
+        if (!entry.wantPrime) entry.fileAbort?.abort()
+      }
+      released.clear()
+      trim()
+    }
     pump()
   })
 }
@@ -479,16 +504,7 @@ export function releasePrime(url: string) {
   const entry = entries.get(url)
   if (!entry) return
   entry.wantPrime = false
-  releaseUnused(entry)
-}
-
-function releaseUnused(entry: Entry) {
-  queueMicrotask(() => {
-    if (entry.listeners.size || entries.get(entry.url) !== entry) return
-    entry.task?.abort()
-    if (!entry.wantPrime) entry.fileAbort?.abort()
-    trim()
-  })
+  schedulePump(entry)
 }
 
 export function retryPhoto(url: string) {
@@ -538,7 +554,7 @@ export function watchPhoto(url: string, priority = 0, targetWidth?: number) {
     schedulePump()
     return () => {
       entry.listeners.delete(set)
-      releaseUnused(entry)
+      schedulePump(entry)
     }
   })
 }

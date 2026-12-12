@@ -1,21 +1,30 @@
 <script lang="ts">
-  import { goto } from '@roxi/routify'
+  import { useNavigation } from '@utils/navigation.svelte'
   import ArrowBack from '~icons/mdi/arrow-left'
   import AppBar from './AppBar.svelte'
 
-  export let title = ''
+  const { navigate } = useNavigation()
+
+  interface Props {
+    title?: string
+  }
+
+  let { title: pageTitle = '' }: Props = $props()
 </script>
 
 <AppBar>
-  <button
-    slot="lead"
-    type="button"
-    class="bar-btn"
-    aria-label="回到首页"
-    title="回到首页"
-    on:click={() => $goto('/')}
-  >
-    <ArrowBack />
-  </button>
-  <span slot="title">{title}</span>
+  {#snippet lead()}
+    <button
+      type="button"
+      class="bar-btn"
+      aria-label="回到首页"
+      title="回到首页"
+      onclick={() => navigate('/')}
+    >
+      <ArrowBack />
+    </button>
+  {/snippet}
+  {#snippet title()}
+    <span>{pageTitle}</span>
+  {/snippet}
 </AppBar>

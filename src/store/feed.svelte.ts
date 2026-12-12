@@ -1,0 +1,72 @@
+import { createContext } from 'svelte'
+import { createOrdering } from './ordering.svelte'
+import { createSelection, type Choice } from './selection'
+import { createJumpControls } from './jump'
+
+type Mode = 'idle' | 'selection' | 'search' | 'viewer'
+type FeedPage = { readonly hasPosts: boolean; refresh(): void }
+
+const [feedControls, setFeedControls] = createContext<ReturnType<typeof createFeedControls>>()
+export { feedControls }
+
+export function provideFeedControls() {
+  return setFeedControls(createFeedControls())
+}
+
+// The layout outlives the current page. Read the mounted page's actual list
+// through its getter instead of synchronizing a second flag after each render.
+function createFeedControls() {
+  const selection = createSelection()
+  let mode = $state<Mode>('idle')
+  const selecting = $derived(mode === 'selection')
+  let page = $state.raw<FeedPage>()
+
+  function enter(next: Exclude<Mode, 'idle'>) {
+    if (mode !== 'idle') return false
+    mode = next
+    return true
+  }
+
+  function dismiss() {
+    if (selecting) selection.clear()
+    mode = 'idle'
+  }
+
+  function attachPage(next: FeedPage) {
+    page = next
+    return () => {
+      if (page !== next) return
+      page = undefined
+    }
+  }
+
+  function toggleSelection(id: string, choice: Choice) {
+    if (!selecting && !enter('selection')) return
+    if (!selection.toggle(id, choice)) mode = 'idle'
+  }
+
+  async function copySelection() {
+    const result = await selection.copy()
+    if (result.unchanged && mode === 'selection') dismiss()
+    return result
+  }
+
+  return {
+    ordering: createOrdering(),
+    ...createJumpControls(),
+    attachPage,
+    get hasPosts() { return page?.hasPosts ?? false },
+    requestRefresh: () => page?.refresh(),
+    get mode() { return mode },
+    get selecting() { return selecting },
+    startSearch: () => enter('search'),
+    startSelection: () => enter('selection'),
+    startViewer: () => enter('viewer'),
+    endViewer() { if (mode === 'viewer') mode = 'idle' },
+    dismiss,
+    isSelected: selection.has,
+    get selectedCount() { return selection.size },
+    toggleSelection,
+    copySelection
+  }
+}

@@ -1,23 +1,30 @@
 <script lang="ts">
-  import { createEventDispatcher, onDestroy } from 'svelte'
+  import { onDestroy } from 'svelte'
   import type { Post } from '@utils/api'
   import { watchSeekFrame } from '@utils/seekFrame'
   import VideoTimeline from './VideoTimeline.svelte'
 
-  export let current: Post
-  export let currentIndex: number
-  export let count: number
-  export let done: boolean
-  export let videoUrl: string
-  export let posterUrl: string
-  export let finePointer: boolean
-  export let hidden: boolean
-  export let soundOn: boolean
-  export let draggingTimeline = false
-  export let videoError = false
+  interface Props {
+    current: Post
+    currentIndex: number
+    count: number
+    done: boolean
+    videoUrl: string
+    posterUrl: string
+    finePointer: boolean
+    hidden: boolean
+    soundOn: boolean
+    onsound: (enabled: boolean, source: 'user' | 'autoplay') => void
+    onbegin: () => void
+    onwake: () => void
+    onreveal: () => void
+  }
 
-  const dispatch = createEventDispatcher()
-  let timeline: VideoTimeline
+  let {
+    current, currentIndex, count, done, videoUrl, posterUrl, finePointer, hidden,
+    soundOn, onsound, onbegin, onwake, onreveal
+  }: Props = $props()
+  let timeline = $state.raw<ReturnType<typeof VideoTimeline>>()
   let videoEl: HTMLVideoElement | undefined
   let followTarget: number | null = null
   let followIssued = -1
@@ -27,19 +34,26 @@
   // Playing a looping clip from its exact end restarts it at the first frame.
   const END_GAP = 0.1
 
-  let paused = true
-  let started = false
-  let currentTime = 0
-  let duration = 0
-  let resumeOnRelease = false
-  let seekTarget: number | null = null
-  let seekDelayed = false
-  let cancelSeekWatch: (() => void) | undefined
-  $: timelineActive = draggingTimeline || seekTarget !== null
-  $: displayTime = seekTarget ?? currentTime
+  let draggingTimeline = $state(false)
+  let videoError = $state(false)
+  export const status = {
+    get dragging() { return draggingTimeline },
+    get failed() { return videoError }
+  }
 
-  function applySound(node: HTMLVideoElement) {
-    const muted = !soundOn
+  let paused = $state(true)
+  let started = $state(false)
+  let currentTime = $state(0)
+  let duration = $state(0)
+  let resumeOnRelease = false
+  let seekTarget = $state<number | null>(null)
+  let seekDelayed = $state(false)
+  let cancelSeekWatch: (() => void) | undefined
+  const timelineActive = $derived(draggingTimeline || seekTarget !== null)
+  const displayTime = $derived(seekTarget ?? currentTime)
+
+  function applySound(node: HTMLVideoElement, enabled = soundOn) {
+    const muted = !enabled
     node.defaultMuted = muted
     node.muted = muted
     if (muted) node.setAttribute('muted', '')
@@ -47,10 +61,10 @@
   }
 
   export function toggleSound() {
-    soundOn = !soundOn
-    dispatch('sound', soundOn)
+    const enabled = !soundOn
+    onsound(enabled, 'user')
     if (!videoEl) return
-    applySound(videoEl)
+    applySound(videoEl, enabled)
     if (!videoEl.paused) videoEl.play().catch(() => {})
   }
 
@@ -58,8 +72,9 @@
   function start(node: HTMLVideoElement) {
     node.play().catch((err) => {
       if ((err as DOMException)?.name !== 'NotAllowedError' || node.muted) return
-      soundOn = false
-      applySound(node)
+      if (node !== videoEl) return
+      onsound(false, 'autoplay')
+      applySound(node, false)
       node.play().catch(() => {})
     })
   }
@@ -161,7 +176,7 @@
     scrubFrom = videoEl.currentTime
     videoEl.pause()
     clearSeekFeedback()
-    dispatch('begin')
+    onbegin()
   }
 
   // Keep the frame already on screen until this seek ends, then catch the finger.
@@ -208,7 +223,7 @@
     followIssued = -1
     if (draggingTimeline) {
       draggingTimeline = false
-      dispatch('reveal')
+      onreveal()
     }
     if (!videoEl || videoError) return
     // Esc and a cancelled drag put the clip back where the gesture started.
@@ -276,26 +291,32 @@
   onDestroy(clearSeekFeedback)
 </script>
 
-<svelte:window on:resize={fitVideoBox} on:fullscreenchange={onFullscreenChange} />
+<svelte:window onresize={fitVideoBox} onfullscreenchange={onFullscreenChange} />
 
 <div class="player">
-  <!-- svelte-ignore a11y-click-events-have-key-events -->
   <video
     class="rg-player"
     bind:this={videoEl}
     src={videoUrl}
     poster={posterUrl || undefined}
+    muted
     loop
     preload="auto"
     use:mountVideo
-    on:loadedmetadata={fitVideoBox}
-    on:play={onPlay}
-    on:pause={onPause}
-    on:error={onVideoError}
-    on:timeupdate={onTime}
-    on:seeked={onFollowSettled}
-    on:click={() => {
-      if (!finePointer && hidden) dispatch('reveal')
+    onloadedmetadata={fitVideoBox}
+    onplay={onPlay}
+    onpause={onPause}
+    onerror={onVideoError}
+    ontimeupdate={onTime}
+    onseeked={onFollowSettled}
+    onkeydown={event => {
+      if (event.key !== 'Enter' && event.key !== ' ') return
+      event.preventDefault()
+      event.stopPropagation()
+      if (!event.repeat) togglePlay()
+    }}
+    onclick={() => {
+      if (!finePointer && hidden) onreveal()
       else togglePlay()
     }}
   ></video>
@@ -307,15 +328,15 @@
 </div>
 {#if videoError}
   <div class="detail-error" role="alert">视频加载失败
-    <button type="button" on:click={retryVideo}>重新加载</button>
+    <button type="button" onclick={retryVideo}>重新加载</button>
   </div>
 {:else}
   <VideoTimeline bind:this={timeline} title={current.title} author={current.author}
     index={currentIndex} {count} {done} time={displayTime} {duration} {paused}
     {hidden} seeking={seekTarget !== null} waiting={seekDelayed}
-    on:begin={beginTimelineDrag} on:follow={(e) => followFrame(e.detail)}
-    on:end={(e) => finishScrub(e.detail)}
-    on:seek={(e) => seekTo(e.detail)} on:toggle={togglePlay} on:wake />
+    onbegin={beginTimelineDrag} onfollow={followFrame}
+    onend={finishScrub}
+    onseek={seekTo} ontoggle={togglePlay} {onwake} />
 {/if}
 
 <style lang="scss">

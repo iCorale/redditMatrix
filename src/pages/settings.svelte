@@ -33,7 +33,7 @@
     $theme = { scheme: 'system', accent: 'rose', customAccent: '' }
   }
 
-  $: isDefault = $theme.scheme === 'system' && $theme.accent === 'rose' && !$theme.customAccent
+  const isDefault = $derived($theme.scheme === 'system' && $theme.accent === 'rose' && !$theme.customAccent)
 </script>
 
 <svelte:head><title>外观 · RMatrix</title></svelte:head>
@@ -48,7 +48,7 @@
           role="radio"
           aria-checked={$theme.scheme === option.value}
           class:active={$theme.scheme === option.value}
-          on:click={() => setScheme(option.value)}>{option.label}</button
+          onclick={() => setScheme(option.value)}>{option.label}</button
         >
       {/each}
     </div>
@@ -64,7 +64,7 @@
           class="swatch"
           data-accent={accent}
           class:active={!$theme.customAccent && $theme.accent === accent}
-          on:click={() => setAccent(accent)}
+          onclick={() => setAccent(accent)}
         >
           <span class="dot">
             {#if !$theme.customAccent && $theme.accent === accent}<Check />{/if}
@@ -79,7 +79,7 @@
           style={$theme.customAccent ? `background:${$theme.customAccent};color:${solidText($theme.customAccent)}` : undefined}
         >
           {#if $theme.customAccent}<Check />{/if}
-          <input type="color" value={$theme.customAccent || '#ff4d8d'} on:input={setCustom} />
+          <input type="color" value={$theme.customAccent || '#ff4d8d'} oninput={setCustom} />
         </span>
         自定义
       </label>
@@ -92,12 +92,12 @@
       <span class="pill on">最佳</span>
       <span class="pill">热门</span>
       <span class="pill">新</span>
-      <span class="spinner rm-spinner" />
+      <span class="spinner rm-spinner"></span>
     </div>
   </section>
 
   {#if !isDefault}
-    <button type="button" class="reset" on:click={reset}>恢复默认</button>
+    <button type="button" class="reset" onclick={reset}>恢复默认</button>
   {/if}
 </main>
 

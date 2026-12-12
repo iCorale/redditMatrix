@@ -334,10 +334,11 @@ export const getPosts = async (
 }
 
 /** Related communities from the subreddit's community info. `false` when unread. */
-export async function getRelated(subreddit: string): Promise<string[] | false> {
+export async function getRelated(subreddit: string, signal?: AbortSignal): Promise<string[] | false> {
   try {
     const res = await fetch(
-      `https://www.reddit.com/r/${encodeURIComponent(subreddit)}/related.json`
+      `https://www.reddit.com/r/${encodeURIComponent(subreddit)}/related.json`,
+      { signal }
     )
     if (!res.ok) return false
     const json = await res.json()

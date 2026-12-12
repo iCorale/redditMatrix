@@ -1,12 +1,7 @@
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
 import { setTimeout as wait } from 'node:timers/promises'
 import { test } from 'node:test'
-import { transformWithEsbuild } from 'vite'
-
-const file = new URL('../src/utils/seekFrame.ts', import.meta.url)
-const { code } = await transformWithEsbuild(await readFile(file, 'utf8'), file.pathname)
-const { watchSeekFrame } = await import('data:text/javascript;base64,' + Buffer.from(code).toString('base64'))
+import { watchSeekFrame } from '../src/utils/seekFrame.ts'
 
 class Video extends EventTarget {
   seeking = true

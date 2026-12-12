@@ -1,11 +1,4 @@
-<script context="module" lang="ts">
-  const relatedCache = new Map<string, string[]>()
-</script>
-
 <script lang="ts">
-  import { onDestroy, onMount, createEventDispatcher } from 'svelte'
-  const dispatch = createEventDispatcher()
-
   // icons
   import ArrowBack from '~icons/mdi/arrow-left'
   import Search from '~icons/mdi/magnify'
@@ -21,42 +14,15 @@
   import AppBar from './AppBar.svelte'
 
   // props/stores
-  import { mode } from '@store/app'
-  import { feedControls } from '@store/feed'
-  import { goto, params } from '@roxi/routify'
-  import { getRelated, SORTS, TOP_RANGES, type SortType, type TopRange } from '@utils/api'
+  import { feedControls } from '@store/feed.svelte'
+  import { useNavigation } from '@utils/navigation.svelte'
+  import { feedPath } from '@utils/routes'
+  import { SORTS, TOP_RANGES, type SortType, type TopRange } from '@utils/api'
 
-  const { relatedSubreddits, requestRefresh, hasPosts, sort, topRange, chooseSort, chooseTopRange } = feedControls()
-  let relatedFor = ''
-
-  async function loadRelated(name: string) {
-    const key = name.toLowerCase()
-    const cached = relatedCache.get(key)
-    if (cached) {
-      relatedSubreddits.set(cached)
-      return
-    }
-    relatedSubreddits.set([])
-    const names = await getRelated(name)
-    if (relatedFor !== name) return
-    if (!Array.isArray(names)) return
-    relatedCache.set(key, names)
-    relatedSubreddits.set(names)
-  }
-
-  $: if ($params.subreddit && $params.subreddit !== relatedFor) {
-    relatedFor = $params.subreddit
-    loadRelated($params.subreddit)
-  }
-
-  onMount(() => {
-    $mode = 'idle'
-  })
-
-  onDestroy(() => {
-    relatedFor = ''
-    relatedSubreddits.set([])
-  })
+  let { onsearch }: { onsearch: () => void } = $props()
+  const navigation = useNavigation()
+  const feed = feedControls()
+  const { ordering } = feed
 
   const sortOptions: Record<SortType, { label: string; icon: typeof StarOutline }> = {
     best: { label: '最佳', icon: StarOutline },
@@ -76,106 +42,111 @@
   }
 
   function pickSort(value: SortType) {
-    if ($sort === value) {
-      requestRefresh()
+    if (ordering.sort === value) {
+      feed.requestRefresh()
     } else {
-      chooseSort($params.subreddit, value)
+      ordering.chooseSort(navigation.route.subreddit, value)
     }
   }
 
   function pickRange(value: TopRange) {
-    if ($topRange === value) return
-    chooseTopRange(value)
+    if (ordering.topRange === value) return
+    ordering.chooseTopRange(value)
   }
 
-  $: searching = !!$params.q
-  $: showRange = $sort === 'top' && !searching
+  const searching = $derived(!!navigation.route.q)
+  const showRange = $derived(ordering.sort === 'top' && !searching)
 </script>
 
 <AppBar>
-  <button
-    slot="lead"
-    type="button"
-    class="bar-btn"
-    aria-label="回到首页"
-    title="回到首页"
-    on:click={() => $goto('/')}
-  >
-    <ArrowBack />
-  </button>
-  <div slot="title" class="title">
-    <span class="name"><span class="prefix">r/</span>{$params.subreddit}</span>
-    {#if searching}
-      <button
-        type="button"
-        class="query"
-        title="清除搜索"
-        aria-label={`清除搜索：${$params.q}`}
-        on:click={() => $goto(`/r/${$params.subreddit}`)}
-      >
-        <Search />
-        <span>{$params.q}</span>
-        <Close />
-      </button>
-    {/if}
-  </div>
-  <svelte:fragment slot="actions">
-    {#if $hasPosts}
-      <button
-        type="button"
-        class="bar-btn"
-        data-select-posts
-        aria-label="多选"
-        title="多选"
-        on:click={() => $mode = 'selection'}
-      >
-        <Select />
-      </button>
-    {/if}
+  {#snippet lead()}
     <button
       type="button"
       class="bar-btn"
-      aria-label="在版块内搜索"
-      title="在版块内搜索（/）"
-      on:click={() => dispatch('search')}
+      aria-label="回到首页"
+      title="回到首页"
+      onclick={() => navigation.navigate('/')}
     >
-      <Search />
+      <ArrowBack />
     </button>
-  </svelte:fragment>
-
-  <div slot="below" class="below">
-    <div class="sorts" role="tablist">
-      {#each SORTS as value (value)}
-        {@const option = sortOptions[value]}
+  {/snippet}
+  {#snippet title()}
+    <div class="title">
+      <span class="name"><span class="prefix">r/</span>{navigation.route.subreddit}</span>
+      {#if searching}
         <button
           type="button"
-          role="tab"
-          class="sort"
-          class:active={$sort === value}
-          aria-selected={$sort === value}
-          title={$sort === value ? '再点一次刷新' : option.label}
-          on:click={() => pickSort(value)}
+          class="query"
+          title="清除搜索"
+          aria-label={`清除搜索：${navigation.route.q}`}
+          onclick={() => navigation.navigate(feedPath(navigation.route.subreddit))}
         >
-          <svelte:component this={option.icon} />
-          {option.label}
+          <Search />
+          <span>{navigation.route.q}</span>
+          <Close />
         </button>
-      {/each}
+      {/if}
     </div>
-    {#if showRange}
-      <div class="ranges">
-        {#each TOP_RANGES as range (range)}
+  {/snippet}
+  {#snippet actions()}
+      {#if feed.hasPosts}
+        <button
+          type="button"
+          class="bar-btn"
+          data-select-posts
+          aria-label="多选"
+          title="多选"
+          onclick={feed.startSelection}
+        >
+          <Select />
+        </button>
+      {/if}
+      <button
+        type="button"
+        class="bar-btn"
+        aria-label="在版块内搜索"
+        title="在版块内搜索（/）"
+        onclick={onsearch}
+      >
+        <Search />
+      </button>
+  {/snippet}
+
+  {#snippet below()}
+    <div class="below">
+      <div class="sorts" role="tablist">
+        {#each SORTS as value (value)}
+          {@const option = sortOptions[value]}
           <button
             type="button"
-            class="range"
-            class:active={$topRange === range}
-            aria-pressed={$topRange === range}
-            title={range === 'hour' ? '过去一小时' : undefined}
-            on:click={() => pickRange(range)}>{rangeLabels[range]}</button
+            role="tab"
+            class="sort"
+            class:active={ordering.sort === value}
+            aria-selected={ordering.sort === value}
+            title={ordering.sort === value ? '再点一次刷新' : option.label}
+            onclick={() => pickSort(value)}
           >
+            <option.icon />
+            {option.label}
+          </button>
         {/each}
       </div>
-    {/if}
-  </div>
+      {#if showRange}
+        <div class="ranges">
+          {#each TOP_RANGES as range (range)}
+            <button
+              type="button"
+              class="range"
+              class:active={ordering.topRange === range}
+              aria-pressed={ordering.topRange === range}
+              title={range === 'hour' ? '过去一小时' : undefined}
+              onclick={() => pickRange(range)}>{rangeLabels[range]}</button
+            >
+          {/each}
+        </div>
+      {/if}
+    </div>
+  {/snippet}
 </AppBar>
 
 <style lang="scss">

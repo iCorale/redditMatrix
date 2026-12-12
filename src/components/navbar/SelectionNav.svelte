@@ -1,7 +1,6 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte'
-  import { mode } from '@store/app'
-  import { feedControls } from '@store/feed'
+  import { feedControls } from '@store/feed.svelte'
   import { showToast } from '@store/toast'
 
   // icons
@@ -11,13 +10,7 @@
   // components
   import AppBar from './AppBar.svelte'
 
-  const { selection } = feedControls()
-  $: selectedCards = $selection.size
-
-  function handleDiscard() {
-    selection.clear()
-    $mode = 'idle'
-  }
+  const feed = feedControls()
 
   let cancel: HTMLButtonElement
   onMount(() => {
@@ -34,27 +27,32 @@
   })
 
   async function copy() {
-    const result = await selection.copy()
-    if (result.unchanged && $mode === 'selection') handleDiscard()
+    const result = await feed.copySelection()
     if (result.copied) showToast(`已复制 ${result.count} 个链接`)
     else if (!result.count) showToast('所选内容包含无法复制的链接')
     else showToast('复制失败，浏览器没有允许访问剪贴板')
   }
 </script>
 
-<svelte:window on:keydown={(e) => {
-  if (e.key === 'Escape' && !e.isComposing) handleDiscard()
+<svelte:window onkeydown={(e) => {
+  if (e.key === 'Escape' && !e.isComposing) feed.dismiss()
 }} />
 
 <AppBar pinned>
-  <button bind:this={cancel} slot="lead" type="button" class="bar-btn" aria-label="取消选择" on:click={handleDiscard}>
-    <Close />
-  </button>
-  <span slot="title">已选 <b>{selectedCards}</b> 项</span>
-  <button slot="actions" type="button" class="copy" disabled={!selectedCards} on:click={copy}>
-    <Copy />
-    复制链接
-  </button>
+  {#snippet lead()}
+    <button bind:this={cancel} type="button" class="bar-btn" aria-label="取消选择" onclick={feed.dismiss}>
+      <Close />
+    </button>
+  {/snippet}
+  {#snippet title()}
+    <span>已选 <b>{feed.selectedCount}</b> 项</span>
+  {/snippet}
+  {#snippet actions()}
+    <button type="button" class="copy" disabled={!feed.selectedCount} onclick={copy}>
+      <Copy />
+      复制链接
+    </button>
+  {/snippet}
 </AppBar>
 
 <style>

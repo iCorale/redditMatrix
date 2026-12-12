@@ -15,7 +15,7 @@
     <div class="toast" role="status" in:fly={{ y: 16, duration: reducedMotion() ? 0 : 220 }} out:fly={{ y: 8, duration: reducedMotion() ? 0 : 160 }}>
       <span>{$toast.message}</span>
       {#if $toast.action}
-        <button type="button" on:click={runAction}>{$toast.action.label}</button>
+        <button type="button" onclick={runAction}>{$toast.action.label}</button>
       {/if}
     </div>
   {/key}

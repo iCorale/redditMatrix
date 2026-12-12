@@ -1,31 +1,54 @@
 <script lang="ts">
+  import { getAbortSignal } from 'svelte'
+  import { SvelteMap } from 'svelte/reactivity'
+  import { getRelated } from '@utils/api'
   import ChevronUp from '~icons/mdi/chevron-up'
   import ChevronDown from '~icons/mdi/chevron-down'
   import HubOutline from '~icons/mdi/hub-outline'
   import { reducedMotion } from '@utils/motion'
   import { LEAP_SCREENS } from '@store/jump'
-  import { goto } from '@roxi/routify'
-  import { feedControls } from '@store/feed'
+  import { useNavigation } from '@utils/navigation.svelte'
+  import { feedPath } from '@utils/routes'
+  import { feedControls } from '@store/feed.svelte'
 
-  const { hasPosts, jumpStatus, requestFeedJump, relatedSubreddits } = feedControls()
+  const navigation = useNavigation()
+  const feed = feedControls()
+  const { jumpStatus, requestFeedJump } = feed
+
+  // The dock outlives both toolbars, so selecting cards or searching the
+  // same community never restarts its request.
+  const RELATED_CACHE_LIMIT = 24
+  const communities = new SvelteMap<string, string[]>()
+  const community = $derived(navigation.route.subreddit)
+  const related = $derived(communities.get(community.toLowerCase()) ?? [])
+  $effect(() => {
+    const name = community
+    const key = name.toLowerCase()
+    if (!name || communities.has(key)) return
+    const signal = getAbortSignal()
+    void getRelated(name, signal).then(names => {
+      if (signal.aborted || !names) return
+      communities.set(key, names)
+      if (communities.size > RELATED_CACHE_LIMIT) communities.delete(communities.keys().next().value!)
+    })
+  })
 
   const SHOW_THRESHOLD = 200   // off the feed, scrollY must exceed this before the button appears
   const DIR_THRESHOLD  = 150   // cumulative px in one direction to flip the icon
 
-  let scrollY = 0
+  let scrollY = $state(window.scrollY)
+  let viewportHeight = $state(0)
   let prevScrollY = 0
   let accumulated = 0          // +ve = downward, -ve = upward
-  let direction: 'down' | 'up' = 'down'
+  let direction = $state<'down' | 'up'>('down')
 
   // Until there are cards, a local jump has no destination.
-  $: feedBound = $jumpStatus !== 'unbound'
-  $: showJump = feedBound ? $hasPosts : scrollY > SHOW_THRESHOLD
-  $: related = $relatedSubreddits
-  $: segments = (related.length ? 1 : 0) + (showJump ? 1 : 0)
-  $: goingUp = scrollY > 0 && ($jumpStatus === 'ended' || direction === 'up')
-  $: withinOneLeap =
-    typeof window !== 'undefined' && scrollY <= window.innerHeight * LEAP_SCREENS
-  $: label =
+  const feedBound = $derived($jumpStatus !== 'unbound')
+  const showJump = $derived(feedBound ? feed.hasPosts : scrollY > SHOW_THRESHOLD)
+  const segments = $derived((related.length ? 1 : 0) + (showJump ? 1 : 0))
+  const goingUp = $derived(scrollY > 0 && ($jumpStatus === 'ended' || direction === 'up'))
+  const withinOneLeap = $derived(scrollY <= viewportHeight * LEAP_SCREENS)
+  const label = $derived(
     $jumpStatus === 'preparing' && !goingUp
       ? '正在准备下一段'
       : goingUp
@@ -35,30 +58,34 @@
         : feedBound
           ? '往下跳一段'
           : '滚到底部'
+  )
 
   // The leap animation scrolls past the direction threshold. Ignore it, or one
   // tap would flip the button before the user can tap again.
-  $: if (scrollY <= 0) {
-    direction = 'down'
-    prevScrollY = 0
-    accumulated = 0
-  } else if ($jumpStatus === 'leaping' || Math.abs(scrollY - prevScrollY) > (typeof window === 'undefined' ? 800 : window.innerHeight)) {
-    prevScrollY = scrollY
-    accumulated = 0
-  } else {
-    const delta = scrollY - prevScrollY
-    if (delta !== 0) {
-      accumulated += delta
-
-      if (accumulated > DIR_THRESHOLD) {
-        direction = 'down'
-        accumulated = 0
-      } else if (accumulated < -DIR_THRESHOLD) {
-        direction = 'up'
-        accumulated = 0
-      }
-
+  function onScroll() {
+    scrollY = window.scrollY
+    if (scrollY <= 0) {
+      direction = 'down'
+      prevScrollY = 0
+      accumulated = 0
+    } else if ($jumpStatus === 'leaping' || Math.abs(scrollY - prevScrollY) > viewportHeight) {
       prevScrollY = scrollY
+      accumulated = 0
+    } else {
+      const delta = scrollY - prevScrollY
+      if (delta !== 0) {
+        accumulated += delta
+
+        if (accumulated > DIR_THRESHOLD) {
+          direction = 'down'
+          accumulated = 0
+        } else if (accumulated < -DIR_THRESHOLD) {
+          direction = 'up'
+          accumulated = 0
+        }
+
+        prevScrollY = scrollY
+      }
     }
   }
 
@@ -76,17 +103,13 @@
   }
 
   // ── Related subreddits ────────────────────────────────────────────────────
-  let open = false
+  let open = $state(false)
   let swallowClick = false
-  let shownFor = related
-  $: if (related !== shownFor) {
-    shownFor = related
-    open = false
-  }
+  navigation.beforeNavigate(() => { open = false })
 
   function openRelated(name: string) {
     open = false
-    $goto(`/r/${name}`)
+    navigation.navigate(feedPath(name))
   }
 
   // A tap outside only closes the row; it should not also hit what is underneath.
@@ -111,15 +134,16 @@
 </script>
 
 <svelte:window
-  bind:scrollY
-  on:pointerdown|capture={maybeClose}
-  on:click|capture={swallow}
+  onscroll={onScroll}
+  bind:innerHeight={viewportHeight}
+  onpointerdowncapture={maybeClose}
+  onclickcapture={swallow}
 />
 
 {#if open && related.length}
   <div class="related-row" style="--segments: {segments}">
     {#each related as name (name)}
-      <button type="button" on:click={() => openRelated(name)}>
+      <button type="button" onclick={() => openRelated(name)}>
         <span class="prefix">r/</span>{name}
       </button>
     {/each}
@@ -136,22 +160,21 @@
         aria-label="相关版块"
         aria-expanded={open}
         title="相关版块"
-        on:click={() => (open = !open)}
+        onclick={() => (open = !open)}
       >
         <HubOutline />
       </button>
     {/if}
     {#if showJump}
-      <!-- svelte-ignore a11y-click-events-have-key-events -->
       <button
         class="seg scroll-btn"
-        on:click={handleClick}
+        onclick={handleClick}
         title={label}
         aria-label={label}
         aria-busy={$jumpStatus === 'preparing'}
       >
         {#if $jumpStatus === 'preparing' && !goingUp}
-          <span class="spin" aria-hidden="true" />
+          <span class="spin" aria-hidden="true"></span>
         {:else if goingUp}
           <ChevronUp />
         {:else}

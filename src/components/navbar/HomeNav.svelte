@@ -1,29 +1,28 @@
 <script lang="ts">
-  import { onMount } from 'svelte'
-  import { goto } from '@roxi/routify'
+  import { useNavigation } from '@utils/navigation.svelte'
 
   import Palette from '~icons/mdi/palette-outline'
 
   import AppBar from './AppBar.svelte'
-  import { mode } from '@store/app'
 
-  onMount(() => {
-    $mode = 'idle'
-  })
+  const { navigate } = useNavigation()
 </script>
 
 <AppBar>
-  <span slot="title" class="brand">RMatrix</span>
-  <button
-    slot="actions"
-    type="button"
-    class="bar-btn"
-    aria-label="外观设置"
-    title="外观设置"
-    on:click={() => $goto('/settings')}
-  >
-    <Palette />
-  </button>
+  {#snippet title()}
+    <span class="brand">RMatrix</span>
+  {/snippet}
+  {#snippet actions()}
+    <button
+      type="button"
+      class="bar-btn"
+      aria-label="外观设置"
+      title="外观设置"
+      onclick={() => navigate('/settings')}
+    >
+      <Palette />
+    </button>
+  {/snippet}
 </AppBar>
 
 <style>

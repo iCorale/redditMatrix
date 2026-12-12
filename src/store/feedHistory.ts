@@ -18,19 +18,6 @@ type Snapshot = {
 
 // Only metadata lives here. History and storage never receive the list or image bytes.
 const visits = new Map<string, Snapshot>()
-let sequence = 0
-
-export function feedEntry(): string {
-  if (history.state?.rmFeed) return history.state.rmFeed
-  const id = Date.now() + '-' + ++sequence
-  try {
-    History.prototype.replaceState.call(history, { ...history.state, rmFeed: id }, '')
-    history.scrollRestoration = 'manual'
-  } catch {
-    // History writes can be throttled. Navigation still works.
-  }
-  return id
-}
 
 export function saveVisit(entry: string, snapshot: Snapshot) {
   visits.delete(entry)
@@ -46,34 +33,38 @@ export function readVisit(entry: string, subreddit: string, query: string, clear
   if (!visit && clearingSearch) return [...visits.values()].reverse().find(matches)
 }
 
-// Routify wraps pushState/replaceState. A viewer entry belongs to the current
-// feed URL, so it must not cause a route change.
+// The viewer gets one entry per open session, regardless of how many images are viewed.
 export function viewerHistory() {
+  const entry = history.state?.rmFeed
   const url = location.href
+  function sameFeed() {
+    return entry ? history.state?.rmFeed === entry : location.href === url
+  }
   function current(): string | undefined {
-    return history.state?.rmLightbox
+    return sameFeed() ? history.state?.rmLightbox : undefined
   }
   function open(id: string) {
-    if (current() === id) return
-    const write = current() ? History.prototype.replaceState : History.prototype.pushState
+    if (!sameFeed() || current() === id) return
+    const state = { ...history.state, rmLightbox: id }
     try {
-      write.call(history, { ...history.state, rmLightbox: id }, '')
-      history.scrollRestoration = 'manual'
+      if (current()) history.replaceState(state, '')
+      else history.pushState(state, '')
     } catch {
       // A throttled history write should not prevent opening a picture.
     }
   }
   return {
-    current, open,
-    sameFeed: () => location.href === url,
-    close() { if (current() && location.href === url) history.back() }
+    current, open, sameFeed,
+    close() { if (current()) history.back() }
   }
 }
 
 export function captureGrid(
   layout: Layout | null, top: number, posts: Post[], sizes: ReadonlyMap<number, Dimensions>
 ): GridPosition {
-  const y = window.scrollY
+  // A multi-step Back can leave the viewer directly. Its fixed body still
+  // carries the grid's offset while the window itself reports zero.
+  const y = document.body.style.position === 'fixed' ? -document.body.getBoundingClientRect().top : window.scrollY
   const anchor = layout && y > 0
     ? [...cardsBetween(layout, top, top + innerHeight)]
         .sort((a, b) => Math.abs(a.top - top) - Math.abs(b.top - top))[0]

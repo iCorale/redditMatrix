@@ -1,19 +1,23 @@
 <script lang="ts">
   import { onMount } from 'svelte'
+  import { dropSource } from '@utils/actions'
   import { loadDetailImage, paintRegion, type LargePhoto } from '@utils/photo/photos'
   import { checkAbort, intrinsicWidth, type BrowserPhoto, type PhotoSurface } from '@utils/photo/browser'
   import { viewportRegion, type ViewportRegion } from '@utils/photo/viewport'
 
-  export let photo: LargePhoto | BrowserPhoto
-  export let image: PhotoSurface
-  export let viewport: HTMLElement
-  export let onFailure: () => void
+  interface Props {
+    photo: LargePhoto | BrowserPhoto
+    image: PhotoSurface
+    viewport: HTMLElement
+    onFailure: () => void
+  }
 
+  let { photo, image, viewport, onFailure }: Props = $props()
   let surface: HTMLCanvasElement
   let nativeHost: HTMLDivElement
-  let nativeVisible = false
+  let nativeVisible = $state(false)
   let current: ViewportRegion | undefined
-  let position = 'display:none'
+  let position = $state('display:none')
   let task: AbortController | undefined
   let pending: ViewportRegion | undefined
   let frame: number | undefined
@@ -27,7 +31,7 @@
     source.task.abort()
     nativeHost.replaceChildren()
     nativeVisible = false
-    void source.image.then(img => img.removeAttribute('src'), () => {})
+    void source.image.then(dropSource, () => {})
     source = undefined
   }
 

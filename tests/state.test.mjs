@@ -1,14 +1,13 @@
 import assert from 'node:assert/strict'
 import { after, before, test } from 'node:test'
 import { setImmediate as flush } from 'node:timers/promises'
-import { createServer } from 'vite'
+import { createModuleServer } from './support/modules.mjs'
 import { get } from 'svelte/store'
+import { feedPath, parseRoute } from '../src/utils/routes.ts'
 
 let server, createListing, storedValue, matchHistory, zoomAxis, zoomLevels, viewerShortcut
 before(async () => {
-  server = await createServer({
-    configFile: false, server: { middlewareMode: true, hmr: false }, appType: 'custom'
-  })
+  server = await createModuleServer()
   ;({ createListing } = await server.ssrLoadModule('/src/store/listing.ts'))
   ;({ storedValue } = await server.ssrLoadModule('/src/store/persistence.ts'))
   ;({ matchHistory } = await server.ssrLoadModule('/src/utils/search.ts'))
@@ -336,4 +335,28 @@ test('a cancelled jump cannot change the new grid or capture a second click', as
   dock.requestFeedJump('down')
   assert.deepEqual(moves, [-100])
   assert.equal(get(dock.jumpStatus), 'unbound')
+})
+
+test('navigation matches only complete routes under the current base', () => {
+  const read = (path, base = '/redditMatrix/') => parseRoute(new URL(path, 'https://app.example'), base)
+  assert.equal(read('/redditMatrix').kind, 'home')
+  assert.equal(read('/redditMatrix/index.html').kind, 'home')
+  assert.equal(read('/redditMatrix/settings/?q=space').kind, 'settings')
+  assert.equal(read('/redditMatrix2/r/space').kind, 'missing')
+  assert.equal(read('/redditMatrix/r/space/more').kind, 'missing')
+  assert.equal(read('/redditMatrix/r/a%2Fb').kind, 'missing')
+  assert.equal(read('/redditMatrix/r/s%70ace/').subreddit, 'space')
+  assert.equal(read('/redditMatrix/r/%zz').kind, 'missing')
+  assert.equal(read('/r/space').kind, 'missing')
+  assert.deepEqual(read('/r/space/?q=night+sky', '/'), { kind: 'feed', subreddit: 'space', q: 'night sky' })
+})
+
+test('navigation encodes search terms once and preserves the community spelling', () => {
+  const q = '月亮 + sky & water? #1/2 %20'
+  const path = feedPath('Night_Sky', q)
+  const url = new URL(path, 'https://app.example')
+  assert.equal(url.hash, '')
+  assert.deepEqual([...url.searchParams], [['q', q]])
+  assert.deepEqual(parseRoute(url, '/'), { kind: 'feed', subreddit: 'Night_Sky', q })
+  assert.equal(feedPath('space', ''), '/r/space')
 })

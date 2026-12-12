@@ -5,14 +5,23 @@
 export function releaseImage(node: HTMLImageElement) {
   return {
     destroy() {
+      // Clearing the source can dispatch an error after teardown. It is
+      // unrelated to the next image subscribed to the same URL.
+      node.addEventListener('error', ignoreRelease, { capture: true, once: true })
       dropSource(node)
     }
   }
 }
 
+function ignoreRelease(event: Event) {
+  event.stopImmediatePropagation()
+}
+
 export function dropSource(img: HTMLImageElement) {
   img.removeAttribute('srcset')
-  img.removeAttribute('src')
+  // Removing the attribute on a detached image can leave Chromium's
+  // viewport listener retaining the node and its entire card after GC.
+  img.src = ''
 }
 
 export function longpress(

@@ -1,11 +1,13 @@
 <script lang="ts">
-  import { goto } from '@roxi/routify'
+  import { useNavigation } from '@utils/navigation.svelte'
+
+  const { navigate } = useNavigation()
 </script>
 
 <main>
   <p class="code">404</p>
   <h1>这个页面不存在</h1>
-  <button type="button" on:click={() => $goto('/')}>回到首页</button>
+  <button type="button" onclick={() => navigate('/')}>回到首页</button>
 </main>
 
 <style>

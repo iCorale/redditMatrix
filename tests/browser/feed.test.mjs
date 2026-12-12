@@ -653,17 +653,25 @@ test('UX low-contrast custom colours adapt to the theme and preserve the picker 
       const input = page.locator('input[type="color"]')
       await input.fill(hex)
       const ratios = await page.evaluate(() => {
-        const css = getComputedStyle(document.documentElement)
+        // Let the browser resolve CSS colours, including minified #rgb values.
+        const probe = document.createElement('span')
+        document.body.append(probe)
         function l(property) {
-          const [r, g, b] = css.getPropertyValue(property).trim().slice(1).match(/../g).map(channel => {
-            const value = parseInt(channel, 16) / 255
+          probe.style.color = 'var(' + property + ')'
+          const rgb = getComputedStyle(probe).color
+          const [r, g, b] = rgb.match(/\d+/g).map(channel => {
+            const value = Number(channel) / 255
             return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4
           })
           return 0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05
         }
         const accent = l('--accent-color')
-        return ['--background-color', '--on-accent', '--on-solid-accent'].map(name =>
-          Math.max(l(name) / accent, accent / l(name)))
+        const ratios = ['--background-color', '--on-accent', '--on-solid-accent'].map(name => {
+          const other = l(name)
+          return Math.max(other / accent, accent / other)
+        })
+        probe.remove()
+        return ratios
       })
       assert.ok(ratios.every(ratio => ratio >= 4.5), scheme + hex + ' ' + ratios)
       assert.equal(await input.inputValue(), hex)

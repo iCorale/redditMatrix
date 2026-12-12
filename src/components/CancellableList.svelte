@@ -2,40 +2,41 @@
   import { reducedMotion } from '@utils/motion'
   import { flip } from 'svelte/animate'
   import { fade } from 'svelte/transition'
-  import { createEventDispatcher } from 'svelte'
-  const dispatch = createEventDispatcher()
-
-  // props/stores
-  export let items: any[]
-  export let getKey = (item: any) => item
-
-  // icons
+  import type { Snippet } from 'svelte'
   import Close from '~icons/mdi/close'
   import History from '~icons/mdi/history'
 
-  export let removeItem = (item: any) => {
-    items = items.filter((i) => item !== i)
+  interface Props {
+    items: string[]
+    onpick: (item: string) => void
+    removeItem: (item: string) => void
+    children: Snippet<[string]>
   }
+
+  let { items, onpick, removeItem, children }: Props = $props()
 </script>
 
 <ul>
-  {#each items as item (getKey(item))}
+  {#each items as item (item)}
     <li animate:flip={{ duration: reducedMotion() ? 0 : 180 }} transition:fade|local={{ duration: reducedMotion() ? 0 : 150 }}>
       <button
         type="button"
         class="pick"
-        on:mousedown|preventDefault
-        on:click={() => dispatch('click', item)}
+        onmousedown={event => event.preventDefault()}
+        onclick={() => onpick(item)}
       >
         <History />
-        <slot {item} />
+        {@render children(item)}
       </button>
       <button
         type="button"
         class="remove"
         aria-label="删除这条记录"
-        on:mousedown|preventDefault
-        on:click|stopPropagation={() => removeItem(item)}
+        onmousedown={event => event.preventDefault()}
+        onclick={event => {
+          event.stopPropagation()
+          removeItem(item)
+        }}
       >
         <Close />
       </button>

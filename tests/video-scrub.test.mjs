@@ -1,11 +1,6 @@
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
 import { test } from 'node:test'
-import { transformWithEsbuild } from 'vite'
-
-const file = new URL('../src/utils/videoScrub.ts', import.meta.url)
-const { code } = await transformWithEsbuild(await readFile(file, 'utf8'), file.pathname)
-const { beginDrag, moveDrag } = await import('data:text/javascript;base64,' + Buffer.from(code).toString('base64'))
+import { beginDrag, moveDrag } from '../src/utils/videoScrub.ts'
 
 test('a tap seeks by rail width, a slightly off-centre grab keeps the current position', () => {
   assert.equal(beginDrag(200, 700, 400, 0.2).fraction, 0.5)

@@ -2,25 +2,27 @@
   import Grid from '@components/Grid.svelte'
   import ImageOff from '~icons/mdi/image-off-outline'
   import CloudOff from '~icons/mdi/cloud-off-outline'
-  import { beforeUrlChange, goto, params } from '@roxi/routify'
-  import { mode, savedSort } from '@store/app'
-  import { feedControls } from '@store/feed'
+  import { useNavigation } from '@utils/navigation.svelte'
+  import { savedSort } from '@store/ordering.svelte'
+  import { feedControls } from '@store/feed.svelte'
   import { createListing, type FeedSource } from '@store/listing'
   import type { PageIntent } from '@utils/feed/paging'
-  import { feedEntry, readVisit, saveVisit, type GridPosition } from '@store/feedHistory'
+  import { readVisit, saveVisit, type GridPosition } from '@store/feedHistory'
   import { rememberCover, rememberSubreddit } from '@store/user'
   import { showToast } from '@store/toast'
   import { getPosts, type SortType, type TopRange } from '@utils/api'
   import { readPreference, writePreference } from '@utils/preferences'
-  import { onDestroy, onMount } from 'svelte'
+  import { onDestroy, onMount, untrack } from 'svelte'
 
-  let grid: Grid
-  let position: GridPosition | undefined
+  const navigation = useNavigation()
+
+  let grid = $state.raw<ReturnType<typeof Grid>>()
+  let position = $state.raw<GridPosition>()
   let entry = ''
   let source: FeedSource | undefined
-  let activeUrl = location.href
-  let revision = 0
-  const { selection, hasPosts, bindRefresh, sort, topRange } = feedControls()
+  let revision = $state(0)
+  const feed = feedControls()
+  const { ordering } = feed
   const listing = createListing(
     ({ subreddit, query, sort, range }, after, signal) => getPosts(subreddit, query, after, sort, range, signal),
     resetAfterRefresh
@@ -29,38 +31,34 @@
   const HINT_KEY = 'redditMatrix:hint:longpress'
   let hintTimer: ReturnType<typeof setTimeout> | undefined
 
-  // Capture before Routify changes the header height or destroys the grid.
-  $beforeUrlChange((_event: Event, _route: unknown, { url }: { url: string }) => {
-    if (grid && source && list.posts.length && new URL(url, location.href).href !== activeUrl) {
-      saveVisit(entry, {
-        source, list, coverRank,
-        position: grid.capturePosition()
-      })
+  // Capture before the header changes height or the grid is destroyed.
+  navigation.beforeNavigate(() => {
+    if (grid && source && list.posts.length) {
+      saveVisit(entry, { source, list, coverRank, position: grid.capturePosition() })
     }
-    return true
   })
 
-  function switchFeed(subreddit: string, query: string, order: SortType, span: TopRange) {
-    const navigating = source?.subreddit !== subreddit || source.query !== query
+  function switchFeed(route: typeof navigation.route, order: SortType, span: TopRange) {
+    const { subreddit, q: query } = route
+    const navigating = entry !== route.entry || source?.subreddit !== subreddit || source.query !== query
     let saved: ReturnType<typeof readVisit>
     if (navigating) {
-      activeUrl = location.href
-      entry = feedEntry()
+      entry = route.entry
       const clearing = source?.subreddit === subreddit && !!source.query && !query
       saved = readVisit(entry, subreddit, query, clearing)
       // Back/Forward belongs to the original sort, even if the user chose
       // another one while searching. Do not rewrite their saved preference.
       order = saved?.source.sort ?? (source?.subreddit === subreddit ? order : savedSort(subreddit))
       span = saved?.source.range ?? span
-      $sort = order
-      $topRange = span
+      ordering.restore(order, span)
     }
     const range = order === 'top' && !query ? span : undefined
     if (!navigating && source?.sort === order && source.range === range) return
-    if (source) $mode = 'idle'
+    // The layout resets the toolbar on navigation. Only a local sort or
+    // range change needs a reset here, never the initial mount.
+    if (!navigating) feed.dismiss()
     source = { subreddit, query, sort: order, range }
     clearTimeout(hintTimer)
-    selection.clear()
     revision++
     listing.reset(source, saved?.list)
     position = saved?.position
@@ -68,18 +66,22 @@
     window.scrollTo(0, 0)
   }
 
-  $: if ($params.subreddit) switchFeed($params.subreddit, $params.q ?? '', $sort, $topRange)
-  $: ({ list, busy } = $listing)
-  $: refreshing = busy === 'refresh'
-  $: feedDone = list.phase === 'ended'
-  $: failed = list.phase === 'failed'
-  $: repeated = list.phase === 'repeated'
-  $: empty = list.posts.length === 0
-  $: $hasPosts = !empty
+  $effect.pre(() => {
+    const route = navigation.route
+    const { sort, topRange } = ordering
+    // Restoring a saved visit writes sorting and grid state. Only navigation
+    // and explicit ordering changes should trigger the next switch.
+    if (route.kind === 'feed') untrack(() => switchFeed(route, sort, topRange))
+  })
+  const { list, busy } = $derived($listing)
+  const refreshing = $derived(busy === 'refresh')
+  const feedDone = $derived(list.phase === 'ended')
+  const failed = $derived(list.phase === 'failed')
+  const repeated = $derived(list.phase === 'repeated')
+  const empty = $derived(list.posts.length === 0)
 
   function resetAfterRefresh() {
-    selection.clear()
-    $mode = 'idle'
+    feed.dismiss()
     position = undefined
     revision++
     coverRank = Infinity
@@ -94,39 +96,32 @@
     if (result.kept) showToast('刷新失败，已保留原列表')
     if (result.refreshed) showToast('已刷新')
     if (result.first) {
-      rememberSubreddit($params.subreddit)
-      if (!$params.q) scheduleHint()
+      rememberSubreddit(navigation.route.subreddit)
+      if (!navigation.route.q) scheduleHint()
     }
   }
 
-  function loadedCover({ detail }: CustomEvent<{ rank: number; url: string }>) {
-    if ($params.q || detail.rank >= coverRank || !detail.url.startsWith('https://')) return
+  function loadedCover(detail: { rank: number; url: string }) {
+    if (navigation.route.q || detail.rank >= coverRank || !detail.url.startsWith('https://')) return
     coverRank = detail.rank
-    rememberCover($params.subreddit, detail.url)
+    rememberCover(navigation.route.subreddit, detail.url)
   }
 
-  onMount(() => {
-    document.body.dataset.routify = 'scroll-lock'
-    const unbind = bindRefresh(() => void loadPage('refresh'))
-    return () => {
-      unbind()
-      delete document.body.dataset.routify
-    }
-  })
+  onMount(() => feed.attachPage({
+    get hasPosts() { return !empty },
+    refresh: () => void loadPage('refresh')
+  }))
 
   onDestroy(() => {
     source = undefined
     listing.cancel()
     clearTimeout(hintTimer)
-    selection.clear()
-    $hasPosts = false
-    $mode = 'idle'
   })
 
   function scheduleHint() {
     if (navigator.maxTouchPoints > 0 && !readPreference(HINT_KEY)) {
       hintTimer = setTimeout(() => {
-        if ($mode !== 'idle' || document.querySelector('[role="dialog"]')) return
+        if (feed.mode !== 'idle') return
         writePreference(HINT_KEY, '1')
         showToast('长按图片可以多选，再一起复制链接', undefined, 4200)
       }, 1800)
@@ -134,12 +129,12 @@
   }
 </script>
 
-<svelte:head><title>r/{$params.subreddit} · RMatrix</title></svelte:head>
+<svelte:head><title>r/{navigation.route.subreddit} · RMatrix</title></svelte:head>
 
 <div class="feed">
   {#key revision}
     <Grid bind:this={grid} posts={list.posts} phase={list.phase} {position} {busy}
-      on:cover={loadedCover} on:needMore={e => loadPage(e.detail)} />
+      oncover={loadedCover} onneedmore={loadPage} />
   {/key}
   {#if refreshing && !empty}
     <span class="refresh" role="status">正在刷新…</span>
@@ -149,9 +144,9 @@
 {#if empty && feedDone}
   <div class="state">
     <span class="icon"><ImageOff /></span>
-    <h2>{$params.q ? '没有搜到图片' : '这里没有可以显示的图片'}</h2>
-    <p>{$params.q ? '换个关键词试试。' : '这个版块可能不存在，或者只有文字帖。'}</p>
-    <button type="button" on:click={() => $goto('/')}>回到首页</button>
+    <h2>{navigation.route.q ? '没有搜到图片' : '这里没有可以显示的图片'}</h2>
+    <p>{navigation.route.q ? '换个关键词试试。' : '这个版块可能不存在，或者只有文字帖。'}</p>
+    <button type="button" onclick={() => navigation.navigate('/')}>回到首页</button>
   </div>
 {:else if empty && failed}
   <div class="state">
@@ -162,11 +157,11 @@
 {:else if empty}
   <div class="skeleton" aria-busy="true" aria-label="正在加载">
     {#each [1.25, 0.8, 1.5, 1, 1.33, 0.75] as ratio}
-      <div class="ghost" style="aspect-ratio: 1 / {ratio}" />
+      <div class="ghost" style="aspect-ratio: 1 / {ratio}"></div>
     {/each}
   </div>
 {:else if busy === 'next' && !feedDone}
-  <div class="foot"><span class="rm-spinner" /></div>
+  <div class="foot"><span class="rm-spinner"></span></div>
 {:else if failed}
   <div class="foot note">加载失败，继续滑动重试</div>
 {:else if repeated}

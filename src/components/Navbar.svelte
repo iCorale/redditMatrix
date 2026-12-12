@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { ComponentType } from 'svelte'
+  import type { Snippet } from 'svelte'
 
   // components
   import HomeNav from './navbar/HomeNav.svelte'
@@ -10,36 +10,34 @@
   import Results from './Results.svelte'
 
   // props/stores
-  import { mode } from '@store/app'
-  import { isActive, params } from '@roxi/routify'
+  import { feedControls } from '@store/feed.svelte'
+  import { useNavigation } from '@utils/navigation.svelte'
+  import { searches } from '@store/user'
+  import { feedPath } from '@utils/routes'
 
-  let activeComponent: ComponentType
-  let pageTitle: string
-  let query = ''
+  const navigation = useNavigation()
+  const feed = feedControls()
 
-  $: onSubreddit = !!$params.subreddit
-  $: {
-    if ($isActive('/index')) {
-      activeComponent = HomeNav
-    } else if (onSubreddit && $mode === 'selection') {
-      activeComponent = SelectionNav
-    } else if (onSubreddit) {
-      activeComponent = SubredditNav
-    } else {
-      activeComponent = PageNav
-    }
-  }
-  $: pageTitle = $isActive('/settings') ? '外观' : ''
+  let { children }: { children: Snippet } = $props()
+  let query = $state('')
+  const onSubreddit = $derived(navigation.route.kind === 'feed')
 
   function handleSearch() {
-    query = $params.q || ''
-    $mode = 'search'
+    query = navigation.route.q
+    feed.startSearch()
+  }
+
+  function submitSearch(input: string) {
+    const text = input.trim()
+    const key = text.toLowerCase()
+    if (key) searches.update(items => items.includes(key) ? items : [...items, key].sort())
+    navigation.navigate(feedPath(navigation.route.subreddit, text))
+    feed.dismiss()
   }
 
   function shortcut(event: KeyboardEvent) {
-    if (!onSubreddit || $mode !== 'idle' || event.key !== '/' || event.defaultPrevented ||
+    if (!onSubreddit || feed.mode !== 'idle' || event.key !== '/' || event.defaultPrevented ||
         event.isComposing || event.ctrlKey || event.altKey || event.metaKey) return
-    if (document.querySelector('[aria-modal="true"]')) return
     if (event.target instanceof Element &&
         event.target.closest('input, textarea, [contenteditable]')) return
     event.preventDefault()
@@ -54,28 +52,30 @@
     const field = dialog.querySelector('input')
     field?.focus({ preventScroll: true })
     field?.select()
-    return {
-      destroy() {
-        dialog.close()
-        root.style.overflow = overflow
-      }
+    return () => {
+      dialog.close()
+      root.style.overflow = overflow
     }
   }
 </script>
 
-<svelte:window on:keydown={shortcut} />
+<svelte:window onkeydown={shortcut} />
 
-<svelte:component
-  this={activeComponent}
-  {...activeComponent === PageNav ? { title: pageTitle } : {}}
-  on:search={handleSearch}
-/>
-<slot />
+{#if navigation.route.kind === 'home'}
+  <HomeNav />
+{:else if onSubreddit && feed.selecting}
+  <SelectionNav />
+{:else if onSubreddit}
+  <SubredditNav onsearch={handleSearch} />
+{:else}
+  <PageNav title={navigation.route.kind === 'settings' ? '外观' : ''} />
+{/if}
+{@render children()}
 <!-- Keep the feed mounted so cancelling search preserves its scroll and pending page. -->
-{#if onSubreddit && $mode === 'search'}
-  <dialog use:showSearch aria-label="版块内搜索" on:cancel={() => $mode = 'idle'}>
-    <InputNav bind:query />
-    <Results input={query} />
+{#if onSubreddit && feed.mode === 'search'}
+  <dialog {@attach showSearch} aria-label="版块内搜索" oncancel={feed.dismiss}>
+    <InputNav bind:query subreddit={navigation.route.subreddit} onsubmit={submitSearch} oncancel={feed.dismiss} />
+    <Results input={query} onpick={submitSearch} />
   </dialog>
 {/if}
 

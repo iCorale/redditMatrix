@@ -1,5 +1,4 @@
 <script lang="ts">
-  import { createEventDispatcher, tick } from 'svelte'
   import Close from '~icons/mdi/close'
   import ChevronLeft from '~icons/mdi/chevron-left'
   import ChevronRight from '~icons/mdi/chevron-right'
@@ -9,24 +8,25 @@
   import { reducedMotion } from '@utils/motion'
   import { hueFor } from '@utils/subreddit'
 
-  export let filter = ''
-  const dispatch = createEventDispatcher<{ open: string }>()
-  let editing = false
-  let rail: HTMLDivElement
-  let canBack = false
-  let canForward = false
-  let lastFilter = filter
+  let { filter = '', onopen }: { filter?: string; onopen: (name: string) => void } = $props()
+  let editing = $state(false)
+  let rail = $state.raw<HTMLDivElement>()
+  let canBack = $state(false)
+  let canForward = $state(false)
+  let lastFilter = ''
 
-  $: shown = filter ? $subreddits.filter(name => name.includes(filter)) : $subreddits
-  $: if (!shown.length) editing = false
-  $: if (lastFilter !== filter) {
+  const shown = $derived(filter ? $subreddits.filter(name => name.includes(filter)) : $subreddits)
+  $effect(() => {
+    if (!shown.length) editing = false
+  })
+  $effect(() => {
+    // Reset the horizontal position after the filtered items are rendered.
+    if (lastFilter === filter) return
     lastFilter = filter
     editing = false
-    tick().then(() => {
-      if (rail) rail.scrollLeft = 0
-      measure()
-    })
-  }
+    if (rail) rail.scrollLeft = 0
+    measure()
+  })
 
   function remove(name: string) {
     const index = $subreddits.indexOf(name)
@@ -62,7 +62,7 @@
 
   function page(dir: -1 | 1) {
     const reduced = reducedMotion()
-    rail.scrollBy({ left: dir * rail.clientWidth * 0.8, behavior: reduced ? 'auto' : 'smooth' })
+    rail?.scrollBy({ left: dir * rail.clientWidth * 0.8, behavior: reduced ? 'auto' : 'smooth' })
   }
 </script>
 
@@ -73,33 +73,33 @@
       <span class="count">{shown.length}</span>
       <div class="tools">
         {#if canBack || canForward}
-          <button type="button" class="arrow" aria-label="向左" disabled={!canBack} on:click={() => page(-1)}><ChevronLeft /></button>
-          <button type="button" class="arrow" aria-label="向右" disabled={!canForward} on:click={() => page(1)}><ChevronRight /></button>
+          <button type="button" class="arrow" aria-label="向左" disabled={!canBack} onclick={() => page(-1)}><ChevronLeft /></button>
+          <button type="button" class="arrow" aria-label="向右" disabled={!canForward} onclick={() => page(1)}><ChevronRight /></button>
         {/if}
-        <button type="button" class="edit" class:on={editing} aria-pressed={editing} on:click={() => (editing = !editing)}>
+        <button type="button" class="edit" class:on={editing} aria-pressed={editing} onclick={() => (editing = !editing)}>
           {editing ? '完成' : '编辑'}
         </button>
       </div>
     </div>
-    <div class="rail" bind:this={rail} use:observe on:scroll={measure}>
+    <div class="rail" bind:this={rail} use:observe onscroll={measure}>
       <div class="track">
         {#each shown as name (name)}
           {@const image = $covers[name]}
           <div class="tile">
             <button type="button" class="cover" title="r/{name}" disabled={editing}
               style="--hue: {hueFor(name)}"
-              on:click={() => dispatch('open', name)}>
+              onclick={() => onopen(name)}>
               <span class="letter" aria-hidden="true">{name.charAt(0).toUpperCase()}</span>
               {#if image}
                 {#key image}
                   <img use:nearRail={image} alt="" decoding="async" referrerpolicy="no-referrer"
-                    on:error={e => e.currentTarget.setAttribute('hidden', '')} />
+                    onerror={e => e.currentTarget.setAttribute('hidden', '')} />
                 {/key}
               {/if}
               <span class="label"><span class="prefix">r/</span>{name}</span>
             </button>
             {#if editing}
-              <button type="button" class="remove" aria-label={`移除 r/${name}`} on:click={() => remove(name)}>
+              <button type="button" class="remove" aria-label={`移除 r/${name}`} onclick={() => remove(name)}>
                 <Close />
               </button>
             {/if}

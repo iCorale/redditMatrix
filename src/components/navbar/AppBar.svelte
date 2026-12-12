@@ -1,21 +1,31 @@
 <script lang="ts">
-  import { feedControls } from '@store/feed'
+  import type { Snippet } from 'svelte'
+  import { feedControls } from '@store/feed.svelte'
+
+  interface Props {
+    pinned?: boolean
+    lead?: Snippet
+    title: Snippet
+    actions?: Snippet
+    below?: Snippet
+  }
+
+  let { pinned = false, lead, title, actions, below }: Props = $props()
   const { jumpStatus } = feedControls()
-
-  /** Keep the bar on screen, e.g. while typing or selecting. */
-  export let pinned = false
-
   const TRAVEL = 12
 
-  let height = 0
-  let hidden = false
-  let lastY = typeof window === 'undefined' ? 0 : window.scrollY
+  let height = $state(0)
+  let hidden = $state(false)
+  let lastContentY = window.scrollY
   let travel = 0
 
   function onScroll() {
     const y = window.scrollY
-    const delta = y - lastY
-    lastY = y
+    // Switching between selection and sorting changes the spacer height.
+    // Browser scroll anchoring compensates for it without moving the feed.
+    const contentY = y - height
+    const delta = contentY - lastContentY
+    lastContentY = contentY
     if (pinned || y <= height) {
       hidden = false
       travel = 0
@@ -27,21 +37,19 @@
     if (travel > TRAVEL) hidden = true
     else if (travel < -TRAVEL) hidden = false
   }
-
-  $: if (pinned) hidden = false
 </script>
 
-<svelte:window on:scroll|passive={onScroll} />
+<svelte:window onscroll={onScroll} />
 
-<header class:hidden bind:offsetHeight={height}>
+<header class:hidden={!pinned && hidden} bind:offsetHeight={height}>
   <div class="row">
-    <div class="lead"><slot name="lead" /></div>
-    <div class="title"><slot name="title" /></div>
-    <div class="actions"><slot name="actions" /></div>
+    <div class="lead">{@render lead?.()}</div>
+    <div class="title">{@render title()}</div>
+    <div class="actions">{@render actions?.()}</div>
   </div>
-  <slot name="below" />
+  {@render below?.()}
 </header>
-<div class="spacer" style="height: {height}px" />
+<div class="spacer" style="height: {height}px"></div>
 
 <style lang="scss">
   header {
@@ -58,7 +66,7 @@
     transition: transform 0.32s var(--ease-out);
     &.hidden {
       transform: translateY(-100%);
-      &:has(:focus-visible) {
+      &:has(:global(:focus-visible)) {
         transform: none;
         transition: none;
       }

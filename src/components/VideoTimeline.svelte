@@ -1,43 +1,47 @@
 <script lang="ts">
-  import { createEventDispatcher } from 'svelte'
   import Play from '~icons/mdi/play'
   import Pause from '~icons/mdi/pause'
   import { beginDrag, moveDrag } from '@utils/videoScrub'
 
-  export let title: string
-  export let author: string | undefined
-  export let index: number
-  export let count: number
-  export let done: boolean
-  export let time: number
-  export let duration: number
-  export let paused: boolean
-  export let hidden: boolean
-  export let seeking: boolean
-  export let waiting: boolean
-  const dispatch = createEventDispatcher<{
-    begin: void
-    end: number | null
-    follow: number
-    seek: number
-    toggle: void
-    wake: void
-  }>()
+  interface Props {
+    title: string
+    author?: string
+    index: number
+    count: number
+    done: boolean
+    time: number
+    duration: number
+    paused: boolean
+    hidden: boolean
+    seeking: boolean
+    waiting: boolean
+    onbegin: () => void
+    onend: (target: number | null) => void
+    onfollow: (time: number) => void
+    onseek: (time: number) => void
+    ontoggle: () => void
+    onwake: () => void
+  }
+
+  let {
+    title, author, index, count, done, time, duration, paused, hidden, seeking, waiting,
+    onbegin, onend, onfollow, onseek, ontoggle, onwake
+  }: Props = $props()
 
   let rail: HTMLDivElement
   let pointer: number | null = null
-  let drag: ReturnType<typeof beginDrag> | null = null
-  let hover: number | null = null
+  let drag = $state.raw<ReturnType<typeof beginDrag> | null>(null)
+  let hover = $state<number | null>(null)
   let left = 0
-  let lift = 0
-  $: ready = Number.isFinite(duration) && duration > 0
-  $: played = ready ? Math.min(1, time / duration) : 0
-  $: position = drag?.fraction ?? played
-  $: preview = drag?.fraction ?? (seeking ? played : hover)
-  $: quiet = hidden && !paused && preview === null
+  let lift = $state(0)
+  const ready = $derived(Number.isFinite(duration) && duration > 0)
+  const played = $derived(ready ? Math.min(1, time / duration) : 0)
+  const position = $derived(drag?.fraction ?? played)
+  const preview = $derived(drag?.fraction ?? (seeking ? played : hover))
+  const quiet = $derived(hidden && !paused && preview === null)
 
   function followFrame() {
-    if (drag) dispatch('follow', drag.fraction * duration)
+    if (drag) onfollow(drag.fraction * duration)
   }
 
   function clock(seconds: number, precise = false) {
@@ -48,6 +52,8 @@
   }
 
   function start(e: PointerEvent) {
+    e.stopPropagation()
+    e.preventDefault()
     if (!ready || !e.isPrimary || e.button !== 0 || pointer !== null) return
     const rect = rail.getBoundingClientRect()
     if (!rect.width) return
@@ -58,7 +64,7 @@
     hover = null
     lift = 0
     drag = beginDrag(e.clientX - left, e.clientY, rect.width, played)
-    dispatch('begin')
+    onbegin()
     followFrame()
   }
 
@@ -84,7 +90,7 @@
     pointer = null
     lift = 0
     if (id !== null && rail.hasPointerCapture(id)) rail.releasePointerCapture(id)
-    dispatch('end', target)
+    onend(target)
   }
 
   export function cancel() {
@@ -104,17 +110,17 @@
     e.stopPropagation()
     e.preventDefault()
     hover = null
-    dispatch('wake')
-    dispatch('seek', Math.max(0, Math.min(duration, times[e.key])))
+    onwake()
+    onseek(Math.max(0, Math.min(duration, times[e.key])))
   }
 </script>
 
-<svelte:window on:blur={cancel} on:resize={cancel} />
+<svelte:window onblur={cancel} onresize={cancel} />
 
 <div class="dock" class:quiet class:active={preview !== null}
-    style:--position={position * 100 + '%'} on:focusin={() => dispatch('wake')}>
+    style:--position={position * 100 + '%'} onfocusin={onwake}>
   <div class="details" class:off={preview !== null}>
-    <button type="button" aria-label={paused ? '播放' : '暂停'} on:click={() => dispatch('toggle')}>
+    <button type="button" aria-label={paused ? '播放' : '暂停'} onclick={ontoggle}>
       {#if paused}<Play />{:else}<Pause />{/if}
     </button>
     <div class="credit">
@@ -129,13 +135,13 @@
     aria-valuenow={ready ? position * duration : 0}
     aria-valuetext={ready ? clock(position * duration, true) + ' / ' + clock(Math.round(duration)) : '正在加载'}
     aria-disabled={!ready}
-    on:keydown={keydown}
-    on:pointerdown|stopPropagation|preventDefault={start}
-    on:pointermove={move}
-    on:pointerup={finish}
-    on:pointercancel={finish}
-    on:lostpointercapture={finish}
-    on:pointerleave={() => hover = null}
+    onkeydown={keydown}
+    onpointerdown={start}
+    onpointermove={move}
+    onpointerup={finish}
+    onpointercancel={finish}
+    onlostpointercapture={finish}
+    onpointerleave={() => hover = null}
   >
     <div class="line"><div class="fill"></div></div>
     <span class="thumb"></span>

@@ -6,55 +6,48 @@
   // components
   import AppBar from './AppBar.svelte'
 
-  // props/stores
-  import { mode } from '@store/app'
-  import { goto, params } from '@roxi/routify'
-  import { searches } from '@store/user'
+  interface Props {
+    query: string
+    subreddit: string
+    onsubmit: (query: string) => void
+    oncancel: () => void
+  }
 
-  export let query: string
+  let { query = $bindable(), subreddit, onsubmit, oncancel }: Props = $props()
 
-  // methods
   function handleSearch(e: KeyboardEvent) {
     if (e.isComposing || e.keyCode === 229) return
-    if (e.key === 'Escape') {
-      $mode = 'idle'
-      return
-    }
-    if (e.key !== 'Enter') return
-    const text = query.trim()
-    const key = text.toLowerCase()
-    if (key) searches.update(items => items.includes(key) ? items : [...items, key].sort())
-    const base = `/r/${$params.subreddit}`
-    $goto(text ? `${base}?q=${encodeURIComponent(text)}` : base)
-    $mode = 'idle'
+    if (e.key === 'Escape') oncancel()
+    else if (e.key === 'Enter') onsubmit(query)
   }
 </script>
 
 <AppBar pinned>
-  <button
-    slot="lead"
-    type="button"
-    class="bar-btn"
-    aria-label="返回"
-    on:click={() => {
-      $mode = 'idle'
-    }}
-  >
-    <ArrowBack />
-  </button>
+  {#snippet lead()}
+    <button
+      type="button"
+      class="bar-btn"
+      aria-label="返回"
+      onclick={oncancel}
+    >
+      <ArrowBack />
+    </button>
+  {/snippet}
 
-  <label slot="title" class="field">
-    <Search />
-    <input
-      id="searchbar"
-      type="search"
-      enterkeyhint="search"
-      autocomplete="off"
-      on:keydown={handleSearch}
-      bind:value={query}
-      placeholder={`在 r/${$params.subreddit} 中搜索`}
-    />
-  </label>
+  {#snippet title()}
+    <label class="field">
+      <Search />
+      <input
+        id="searchbar"
+        type="search"
+        enterkeyhint="search"
+        autocomplete="off"
+        onkeydown={handleSearch}
+        bind:value={query}
+        placeholder={`在 r/${subreddit} 中搜索`}
+      />
+    </label>
+  {/snippet}
 </AppBar>
 
 <style lang="scss">

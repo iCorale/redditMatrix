@@ -1,4 +1,5 @@
 import { overviewSize } from './grid'
+import { dropSource } from '../actions'
 
 // Browsers can display a cross-origin image even when its server does not
 // permit reading its bytes. This path only draws pixels, never reads them back.
@@ -36,12 +37,12 @@ export function loadBrowserImage(src: string, signal: AbortSignal): Promise<HTML
     }
     const fail = (message: string) => {
       finish()
-      img.removeAttribute('src')
+      dropSource(img)
       reject(Error(message))
     }
     const abort = () => {
       finish()
-      img.removeAttribute('src')
+      dropSource(img)
       reject(signal.reason)
     }
     const timer = setTimeout(() => fail('原图加载超时'), 40_000)

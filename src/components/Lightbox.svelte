@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { createEventDispatcher, onDestroy, onMount, tick } from 'svelte'
-  const dispatch = createEventDispatcher()
+  import { onDestroy, onMount, tick, untrack } from 'svelte'
+  import { on } from 'svelte/events'
 
   import Close from '~icons/mdi/close'
   import ChevronLeft from '~icons/mdi/chevron-left'
@@ -35,39 +35,48 @@
   import PhotoDetail from './PhotoDetail.svelte'
   import { showToast } from '@store/toast'
 
-  export let posts: Post[] = []
-  export let currentIndex: number = 0
-  export let revealingGrid = false
-  export let phase: PagePhase
-  export let busy: RequestKind
+  interface Props {
+    posts: Post[]
+    currentIndex: number
+    onindexchange: (index: number) => void
+    phase: PagePhase
+    busy: RequestKind
+    onedge: () => void
+    onclose: (request: { gesture?: 'wheel' | 'drag' }) => void
+  }
 
-  $: done = phase === 'ended'
-  $: edge = viewerEdge(phase, busy, currentIndex, posts.length)
-  $: atEnd = edge !== 'away'
-  $: current   = posts[currentIndex]
-  let draggingTimeline = false
-  let player: VideoPlayer
-  let videoError = false
-  $: url       = current?.fullUrl ?? current?.url ?? ''
-  $: title     = current?.title ?? ''
+  let {
+    posts, currentIndex, onindexchange,
+    phase, busy, onedge, onclose
+  }: Props = $props()
+
+  const done = $derived(phase === 'ended')
+  const edge = $derived(viewerEdge(phase, busy, currentIndex, posts.length))
+  const atEnd = $derived(edge !== 'away')
+  const current = $derived(posts[currentIndex])
+  let player = $state.raw<ReturnType<typeof VideoPlayer>>()
+  const draggingTimeline = $derived(player?.status.dragging ?? false)
+  const videoError = $derived(player?.status.failed ?? false)
+  const url = $derived(current?.fullUrl ?? current?.url ?? '')
+  const title = $derived(current?.title ?? '')
   // Appending posts during a drag must not reset the active video.
-  $: embedUrl = current?.embedUrl ?? ''
-  $: videoPostId = embedUrl ? current?.id : null
-  $: directVideo = videoPostId ? videoSource(embedUrl) : null
-  $: photoStore = watchPhoto(embedUrl ? '' : url, PHOTO_PRIORITY.lightbox)
-  $: photo = $photoStore
-  $: large = photo?.kind === 'large' || photo?.kind === 'browser' ? photo : undefined
-  let detailView: PhotoDetail
-  let detailFailed = false
-  let pageVisible = !document.hidden
-  let photoBox: HTMLDivElement
-  $: shareUrl  = embedUrl ? embedUrl.replace('/ifr/', '/watch/') : url
-  $: postUrl   = current ? `https://www.reddit.com${current.permalink || `/comments/${current.postName.replace(/^t3_/, '')}/`}` : ''
-  $: gallery   = galleryAt(posts, currentIndex)
-  let playback: 'loading' | 'video' | 'iframe' = 'loading'
+  const embedUrl = $derived(current?.embedUrl ?? '')
+  const videoPostId = $derived(embedUrl ? current?.id : null)
+  const directVideo = $derived(videoPostId ? videoSource(embedUrl) : null)
+  const photoStore = $derived(watchPhoto(embedUrl ? '' : url, PHOTO_PRIORITY.lightbox))
+  const photo = $derived($photoStore)
+  const large = $derived(photo?.kind === 'large' || photo?.kind === 'browser' ? photo : undefined)
+  let detailView = $state.raw<ReturnType<typeof PhotoDetail>>()
+  let detailFailed = $state(false)
+  let pageVisible = $state(!document.hidden)
+  let photoBox = $state.raw<HTMLDivElement>()
+  const shareUrl = $derived(embedUrl ? embedUrl.replace('/ifr/', '/watch/') : url)
+  const postUrl = $derived(current ? `https://www.reddit.com${current.permalink || `/comments/${current.postName.replace(/^t3_/, '')}/`}` : '')
+  const gallery = $derived(galleryAt(posts, currentIndex))
+  let playback = $state<'loading' | 'video' | 'iframe'>('loading')
   let playbackSlug = ''
-  let videoUrl = ''
-  let posterUrl = ''
+  let videoUrl = $state('')
+  let posterUrl = $state('')
   const SOUND_KEY = 'redditMatrix:sound'
   const SWIPED_KEY = 'redditMatrix:lightbox:swiped'
   const KEYS_HINT_KEY = 'redditMatrix:hint:lightbox-keys'
@@ -80,9 +89,9 @@
     writePreference(key, on ? '1' : '0')
   }
 
-  let soundOn = readFlag(SOUND_KEY)
+  let soundOn = $state(readFlag(SOUND_KEY))
   /** After the first swipe the touch arrows give way to the gesture. */
-  let swipedOnce = readFlag(SWIPED_KEY)
+  let swipedOnce = $state(readFlag(SWIPED_KEY))
 
   // ── Share / copy ──────────────────────────────────────────────────────────
   async function copyLink() {
@@ -113,8 +122,8 @@
   }
 
   // ── Edge hints ────────────────────────────────────────────────────────────
-  let hint = ''
-  let edgeHint = false
+  let hint = $state('')
+  let edgeHint = $state(false)
   let hintTimer: ReturnType<typeof setTimeout> | undefined
 
   function flashHint(text: string, ms = 1400, edge = false) {
@@ -134,7 +143,7 @@
     }
     if (busy) return
     showEdgeNotice(edgeNotice)
-    if (!done) dispatch('edge')
+    if (!done) onedge()
   }
 
   function syncPlayback(slug: string) {
@@ -174,31 +183,29 @@
 
   // ── Touch: the picture follows the finger ────────────────────────────────
   // Clips are never moved or faded: on iPhone a transformed video goes black.
-  $: followable = !embedUrl
+  const followable = $derived(!embedUrl)
   let swipeX = 0
   let swipeY = 0
   let swipeAt = 0
   let swipeBlocked = false
   let ignoreClickUntil = 0
-  let dragX = 0
-  let dragY = 0
-  let dragAxis: 'x' | 'y' | null = null
-  let settling = false
+  let dragX = $state(0)
+  let dragY = $state(0)
+  let dragAxis = $state<'x' | 'y' | null>(null)
+  let settling = $state(false)
   let touchMoved = false
   let tapBlocked = false
   let tapTimer: ReturnType<typeof setTimeout> | undefined
   let dismissTimer: ReturnType<typeof setTimeout> | undefined
   let lastTap = { at: 0, x: 0, y: 0 }
-  let viewW = 0
-  let viewH = 0
+  let viewW = $state(0)
+  let viewH = $state(0)
 
-  $: dragScale = dragAxis === 'y' ? Math.max(0.72, 1 - Math.abs(dragY) / (viewH * 1.6 || 1)) : 1
-  $: revealingGrid = followable && dragAxis === 'y' && dragY !== 0
-  $: fade = dragAxis === 'y' ? Math.max(0, 1 - Math.abs(dragY) / (viewH * 0.55 || 1)) : 1
-  $: stageStyle =
-    followable && !isZoomed && (dragX || dragY)
-      ? `transform: translate3d(${dragX}px, ${dragY}px, 0) scale(${dragScale})`
-      : ''
+  const dragScale = $derived(dragAxis === 'y' ? Math.max(0.72, 1 - Math.abs(dragY) / (viewH * 1.6 || 1)) : 1)
+  export function isRevealingGrid() {
+    return followable && dragAxis === 'y' && dragY !== 0
+  }
+  const fade = $derived(dragAxis === 'y' ? Math.max(0, 1 - Math.abs(dragY) / (viewH * 0.55 || 1)) : 1)
 
   function wait(ms: number) {
     return new Promise<void>((resolve) => setTimeout(resolve, ms))
@@ -234,7 +241,7 @@
     dragAxis = 'x'
     dragX = dir * (viewW + 48)
     await wait(190)
-    // Back can destroy the overlay mid-swipe. Writing the bound index would reopen it.
+    // Back can destroy the overlay mid-swipe.
     if (!overlayEl?.isConnected) return
     settling = false
     go(index)
@@ -262,7 +269,7 @@
   }
 
   // ── Pinch ─────────────────────────────────────────────────────────────────
-  let pinching = false
+  let pinching = $state(false)
   let gesture: ReturnType<typeof beginZoom> | undefined
 
   function startPinch(event: TouchEvent) {
@@ -281,7 +288,7 @@
     dragX = 0
     dragY = 0
     dragAxis = null
-    gesture = beginZoom(large ? photoBox : imgEl, imgEl.getBoundingClientRect(), mid, distance)
+    gesture = beginZoom(large && photoBox ? photoBox : imgEl, imgEl.getBoundingClientRect(), mid, distance)
   }
 
   // ── One thumb: tap, then hold the second tap and slide down to zoom in ────
@@ -466,7 +473,7 @@
     event.stopPropagation()
   }
 
-  $: {
+  $effect.pre(() => {
     const slug = embedUrl && !directVideo ? redgifsSlug(embedUrl) : ''
     if (directVideo) {
       playbackSlug = ''
@@ -480,7 +487,7 @@
       playbackSlug = slug
       syncPlayback(slug)
     }
-  }
+  })
 
   function smallImage(width = 0, height = 0) {
     return width > 0 && height > 0 && width * height <= 2_000_000
@@ -488,38 +495,43 @@
 
   // Keep the blurred backdrop for small photos. A large one would need an
   // extra full-screen filter surface while the user is zooming.
-  let smallPhoto = false
-  $: backdrop = directVideo ? '' : embedUrl ? posterUrl || sharpCover(url) : smallPhoto && photo?.kind === 'native' ? photo.src : ''
+  let smallPhoto = $state(false)
+  const backdrop = $derived(directVideo ? '' : embedUrl ? posterUrl || sharpCover(url) : smallPhoto && photo?.kind === 'native' ? photo.src : '')
 
   function go(index: number) {
     clearTimeout(tapTimer)
     lastTap.at = 0
     if (!finePointer && posts[index]?.embedUrl) chromeHidden = false
-    currentIndex = index
-  }
-
-  let imgLoaded = false
-  $: if (currentIndex !== undefined) {
-    draggingTimeline = false
-    videoError = false
     imgLoaded = false
     detailFailed = false
     smallPhoto = false
     zoomWidth = 0
     clearZoomBox()
+    onindexchange(index)
   }
 
   // ── Zoom (Reddit-style: natural resolution + scroll clamp) ────────────────
   // iPhone and iPad tabs are killed far sooner than desktop ones.
   const ZOOM_DEVICE_PIXELS = navigator.maxTouchPoints > 0 ? 32_000_000 : 64_000_000
-  let zoomWidth = 0
-  let pixelRatio = 1
-  let scrollContainer: HTMLDivElement
-  let imgEl: PhotoSurface
-  $: sourceWidth = imgLoaded ? large?.width ?? intrinsicWidth(imgEl) : 0
-  $: sourceHeight = imgLoaded ? large?.height ?? intrinsicHeight(imgEl) : 0
-  $: ({ fittedWidth, nativeWidth, isZoomed, originalSize, zoomReturnsToFit, canStepZoom, nextZoomWidth, zoomTitle, maxWidth } =
-    zoomLevels(sourceWidth, sourceHeight, viewW, viewH, pixelRatio, zoomWidth, imgLoaded, !!large, ZOOM_DEVICE_PIXELS))
+  let imgLoaded = $state(false)
+  let zoomWidth = $state(0)
+  let pixelRatio = $state(1)
+  let scrollContainer = $state.raw<HTMLDivElement>()
+  let imgEl = $state.raw<PhotoSurface>()
+  const sourceWidth = $derived(imgLoaded ? large?.width ?? intrinsicWidth(imgEl) : 0)
+  const sourceHeight = $derived(imgLoaded ? large?.height ?? intrinsicHeight(imgEl) : 0)
+  const {
+    fittedWidth, nativeWidth, isZoomed, originalSize, zoomReturnsToFit,
+    canStepZoom, nextZoomWidth, zoomTitle, maxWidth
+  } = $derived(zoomLevels(
+    sourceWidth, sourceHeight, viewW, viewH, pixelRatio, zoomWidth, imgLoaded, !!large, ZOOM_DEVICE_PIXELS
+  ))
+
+  const stageStyle = $derived(
+    followable && !isZoomed && (dragX || dragY)
+      ? `transform: translate3d(${dragX}px, ${dragY}px, 0) scale(${dragScale})`
+      : ''
+  )
 
   function zoomIn(e: MouseEvent) {
     if (!imgLoaded || !imgEl) return
@@ -539,7 +551,7 @@
   }
 
   function toggleZoom(oneToOne = false) {
-    if (!imgEl || !imgLoaded) return
+    if (!imgEl || !imgLoaded || !scrollContainer) return
     if (oneToOne ? originalSize : zoomReturnsToFit) return zoomOut()
     if (!oneToOne && !canStepZoom) return
     const view = scrollContainer.getBoundingClientRect()
@@ -563,10 +575,10 @@
     img.style.height = `${dh}px`
     zoomWidth = width
     await tick()
-    if (img !== imgEl || !isZoomed) return
+    if (img !== imgEl || !isZoomed || !scrollContainer) return
     const x = zoomAxis(scrollContainer.clientWidth, dw, fracX, viewX)
     const y = zoomAxis(scrollContainer.clientHeight, dh, fracY, viewY)
-    const box = large ? photoBox : img
+    const box = large && photoBox ? photoBox : img
     box.style.marginLeft = x.margin
     box.style.marginTop = y.margin
     scrollContainer.scrollLeft = x.offset
@@ -619,11 +631,11 @@
 
   // ── Mouse: drag the zoomed picture ────────────────────────────────────────
   let pan: { x: number; y: number; left: number; top: number; moved: boolean } | null = null
-  let panning = false
+  let panning = $state(false)
 
   function panStart(event: PointerEvent) {
     if (!isZoomed || event.pointerType !== 'mouse' || event.button !== 0) return
-    if (event.target !== imgEl) return
+    if (event.target !== imgEl || !scrollContainer) return
     event.preventDefault()
     pan = {
       x: event.clientX,
@@ -636,7 +648,7 @@
   }
 
   function panMove(event: PointerEvent) {
-    if (!pan) return
+    if (!pan || !scrollContainer) return
     const dx = event.clientX - pan.x
     const dy = event.clientY - pan.y
     if (!pan.moved && Math.hypot(dx, dy) < 4) return
@@ -653,11 +665,11 @@
   }
   function close(gesture?: 'wheel' | 'drag') {
     player?.pause()
-    dispatch('close', { gesture })
+    onclose({ gesture })
   }
 
   // ── Controls hide on a tap (touch) or after the mouse rests (desktop) ─────
-  let chromeHidden = false
+  let chromeHidden = $state(false)
   let idleTimer: ReturnType<typeof setTimeout> | undefined
   const finePointer =
     typeof window !== 'undefined' && window.matchMedia('(hover: hover) and (pointer: fine)').matches
@@ -675,19 +687,22 @@
     }, 2800)
   }
 
-  $: chromeOff = chromeHidden || (dragAxis === 'y' && dragY !== 0)
+  const chromeOff = $derived(chromeHidden || (dragAxis === 'y' && dragY !== 0))
   // A mouse gets whole side strips to click. Clips keep plain arrows so the strips never cover the scrub bar.
-  $: useZones = finePointer && !embedUrl
-  $: arrowsHidden = !finePointer && swipedOnce
-  $: atStart = currentIndex <= 0
-  $: edgeNotice = isZoomed ? ''
+  const useZones = $derived(finePointer && !embedUrl)
+  const arrowsHidden = $derived(!finePointer && swipedOnce)
+  const atStart = $derived(currentIndex <= 0)
+  const edgeNotice = $derived(isZoomed ? ''
     : edge === 'ended' ? '已经是最后一张'
     : edge === 'failed' ? '下一页未能载入，再向后翻重试'
     : edge === 'repeated' ? '本页没有新增图片，再向后翻继续'
-    : ''
+    : '')
   // Show the outcome in the viewer, then uncover the picture again. A retry
   // or moving away clears the previous message as soon as its state changes.
-  $: showEdgeNotice(edgeNotice)
+  $effect(() => {
+    const notice = edgeNotice
+    untrack(() => showEdgeNotice(notice))
+  })
   function showEdgeNotice(text: string) {
     if (text) flashHint(text, done ? 1600 : 3500, true)
     else if (edgeHint) {
@@ -696,7 +711,7 @@
       edgeHint = false
     }
   }
-  $: showCaption = !!current && !embedUrl
+  const showCaption = $derived(!!current && !embedUrl)
 
   function prev() {
     if (currentIndex > 0) go(currentIndex - 1)
@@ -712,12 +727,19 @@
 
   onMount(() => {
     const unlock = lockViewer(overlayEl)
+    // These gestures must be able to cancel the browser's default scroll.
+    const offMove = on(overlayEl, 'touchmove', swipeMove, { passive: false })
+    const offWheel = on(overlayEl, 'wheel', e => wheel.handle(e, isZoomed, draggingTimeline), { passive: false })
     wake()
     if (!edgeNotice && finePointer && !embedUrl && !readFlag(KEYS_HINT_KEY)) {
       writeFlag(KEYS_HINT_KEY, true)
       flashHint('← → 或滚轮翻页 · Z 放大 · C 复制链接 · O 原帖 · Esc 关闭', 4200)
     }
-    return unlock
+    return () => {
+      offMove()
+      offWheel()
+      unlock()
+    }
   })
 
   onDestroy(() => {
@@ -748,16 +770,15 @@
   }
 </script>
 
-<svelte:document on:visibilitychange={() => pageVisible = !document.hidden} />
+<svelte:document onvisibilitychange={() => pageVisible = !document.hidden} />
 <svelte:window
   bind:innerWidth={viewW}
   bind:innerHeight={viewH}
   bind:devicePixelRatio={pixelRatio}
-  on:keydown={handleKeydown}
-  on:resize={resizeMedia}
+  onkeydown={handleKeydown}
+  onresize={resizeMedia}
 />
 
-<!-- svelte-ignore a11y-click-events-have-key-events -->
 <div
   class="overlay"
   class:has-timeline={playback === 'video' && !videoError}
@@ -771,14 +792,12 @@
   tabindex="-1"
   bind:this={overlayEl}
   style={fade < 1 ? `background: rgb(0 0 0 / ${fade})` : ''}
-  on:click|capture={swallowClick}
-  on:pointerdown|capture={() => { ignoreClickUntil = 0 }}
-  on:touchstart={swipeStart}
-  on:touchmove|nonpassive={swipeMove}
-  on:touchend={swipeEnd}
-  on:touchcancel={cancelTouch}
-  on:wheel|nonpassive={e => wheel.handle(e, isZoomed, draggingTimeline)}
-  on:mousemove={wake}
+  onclickcapture={swallowClick}
+  onpointerdowncapture={() => { ignoreClickUntil = 0 }}
+  ontouchstart={swipeStart}
+  ontouchend={swipeEnd}
+  ontouchcancel={cancelTouch}
+  onmousemove={wake}
 >
 
   <!-- Blurred background. A sibling of the video, so its fade never wraps the player. -->
@@ -796,28 +815,28 @@
 
   <!-- Navigation arrows — hidden while zoomed -->
   {#if !isZoomed && useZones}
-    <button class="nav-zone left chrome" class:end={atStart} on:click={prev} title="上一张" aria-label="上一张">
+    <button class="nav-zone left chrome" class:end={atStart} onclick={prev} title="上一张" aria-label="上一张">
       <span class="nav-face"><ChevronLeft /></span>
     </button>
     {#if edge === 'loading'}
       <div class="nav-zone right loading" role="status" aria-label="正在加载更多">
-        <span class="nav-face"><span class="btn-spinner" /></span>
+        <span class="nav-face"><span class="btn-spinner"></span></span>
       </div>
     {:else}
-      <button class="nav-zone right chrome" class:end={atEnd} on:click={next} title="下一张" aria-label="下一张">
+      <button class="nav-zone right chrome" class:end={atEnd} onclick={next} title="下一张" aria-label="下一张">
         <span class="nav-face"><ChevronRight /></span>
       </button>
     {/if}
   {:else if !isZoomed}
-    <button class="nav-btn left chrome" class:end={atStart} on:click={prev} title="上一张" aria-label="上一张">
+    <button class="nav-btn left chrome" class:end={atStart} onclick={prev} title="上一张" aria-label="上一张">
       <ChevronLeft />
     </button>
     {#if edge === 'loading'}
       <button class="nav-btn right" disabled title="正在加载更多" aria-label="正在加载更多">
-        <span class="btn-spinner" />
+        <span class="btn-spinner"></span>
       </button>
     {:else}
-      <button class="nav-btn right chrome" class:end={atEnd} on:click={next} title="下一张" aria-label="下一张">
+      <button class="nav-btn right chrome" class:end={atEnd} onclick={next} title="下一张" aria-label="下一张">
         <ChevronRight />
       </button>
     {/if}
@@ -825,21 +844,21 @@
 
   <div class="top-actions chrome">
     {#if playback === 'video'}
-      <button class="icon-btn" on:click={() => player?.toggleSound()} title={soundOn ? '静音 (M)' : '打开声音 (M)'} aria-label={soundOn ? '静音' : '打开声音'}>
+      <button class="icon-btn" onclick={() => player?.toggleSound()} title={soundOn ? '静音 (M)' : '打开声音 (M)'} aria-label={soundOn ? '静音' : '打开声音'}>
         {#if soundOn}<VolumeHigh />{:else}<VolumeOff />{/if}
       </button>
-      <button class="icon-btn" on:click={() => player?.enterFullscreen()} title="全屏 (F)" aria-label="全屏">
+      <button class="icon-btn" onclick={() => player?.enterFullscreen()} title="全屏 (F)" aria-label="全屏">
         <Fullscreen />
       </button>
     {:else if !embedUrl}
       <button class="icon-btn original-size" class:active={originalSize}
         disabled={!imgLoaded || (!isZoomed && originalSize)} aria-label="1:1 原始大小" aria-pressed={originalSize}
-        title={originalSize ? isZoomed ? '返回适屏大小' : '适屏已是 1:1' : '1:1 原始大小'} on:click={() => toggleZoom(true)}>1:1</button>
+        title={originalSize ? isZoomed ? '返回适屏大小' : '适屏已是 1:1' : '1:1 原始大小'} onclick={() => toggleZoom(true)}>1:1</button>
       <button
         class="icon-btn zoom-btn"
         class:active={isZoomed && !originalSize}
         disabled={!canStepZoom}
-        on:click={() => toggleZoom()}
+        onclick={() => toggleZoom()}
         title={zoomTitle}
         aria-label={zoomReturnsToFit ? '返回适屏大小' : '放大'}
       >
@@ -847,11 +866,11 @@
       </button>
     {/if}
     {#if canShare}
-      <button class="icon-btn" on:click={share} title="分享" aria-label="分享">
+      <button class="icon-btn" onclick={share} title="分享" aria-label="分享">
         <ShareVariant />
       </button>
     {:else}
-      <button class="icon-btn" on:click={copyLink} title="复制链接 (C)" aria-label="复制链接">
+      <button class="icon-btn" onclick={copyLink} title="复制链接 (C)" aria-label="复制链接">
         <LinkVariant />
       </button>
     {/if}
@@ -860,13 +879,13 @@
       <Reddit />
     </a>
   </div>
-  <button class="icon-btn close-btn chrome" on:click={() => close()} title="关闭 (Esc)" aria-label="关闭">
+  <button class="icon-btn close-btn chrome" onclick={() => close()} title="关闭 (Esc)" aria-label="关闭">
     <Close />
   </button>
 
   {#if detailFailed}
     <div class="detail-error" role="status">细节加载失败
-      <button type="button" on:click={() => { detailFailed = false; detailView?.retry() }}>重新加载细节</button>
+      <button type="button" onclick={() => { detailFailed = false; detailView?.retry() }}>重新加载细节</button>
     </div>
   {/if}
 
@@ -875,7 +894,6 @@
   {/if}
 
   <!-- Content -->
-  <!-- svelte-ignore a11y-click-events-have-key-events -->
   <div
     class="img-wrap"
     role="presentation"
@@ -884,24 +902,28 @@
     class:settling
     style={stageStyle}
     bind:this={scrollContainer}
-    on:scroll={onPanScroll}
-    on:click|self={() => {
+    onscroll={onPanScroll}
+    onclick={event => {
+      if (event.target !== event.currentTarget) return
       if (isZoomed) zoomOut()
       else if (!embedUrl && finePointer) close()
     }}
-    on:pointerdown={panStart}
-    on:pointermove={panMove}
-    on:pointerup={panEnd}
-    on:pointercancel={panEnd}
+    onpointerdown={panStart}
+    onpointermove={panMove}
+    onpointerup={panEnd}
+    onpointercancel={panEnd}
   >
     {#if embedUrl && playback === 'video'}
       {#key current.id}
-        <VideoPlayer bind:this={player} bind:soundOn bind:draggingTimeline bind:videoError
+        <VideoPlayer bind:this={player} {soundOn}
           {videoUrl} {posterUrl} {current} {currentIndex} count={posts.length} {done}
           {finePointer} hidden={chromeOff}
-          on:sound={e => writeFlag(SOUND_KEY, e.detail)}
-          on:begin={() => clearTimeout(idleTimer)}
-          on:wake={() => wake()} on:reveal={() => { chromeHidden = false; wake() }} />
+          onsound={(enabled, source) => {
+            soundOn = enabled
+            if (source === 'user') writeFlag(SOUND_KEY, enabled)
+          }}
+          onbegin={() => clearTimeout(idleTimer)}
+          onwake={() => wake()} onreveal={() => { chromeHidden = false; wake() }} />
       {/key}
     {:else if embedUrl && playback === 'iframe'}
       <iframe
@@ -913,29 +935,33 @@
         allow="autoplay; fullscreen"
         sandbox="allow-scripts allow-same-origin"
         class="embed-frame"
-      />
+      ></iframe>
     {:else if embedUrl}
-      <div class="spinner" />
+      <div class="spinner"></div>
     {:else}
       {#if photo?.kind === 'error'}
         <div class="photo-error" role="status">
           <span>{photo.message}</span>
-          <button type="button" on:click={() => retryPhoto(url)}>重新加载图片</button>
+          <button type="button" onclick={() => retryPhoto(url)}>重新加载图片</button>
         </div>
       {:else}
-        {#if !imgLoaded}<div class="spinner" />{/if}
+        {#if !imgLoaded}<div class="spinner"></div>{/if}
         {#if photo}
           {#key current?.id}
             <div class="photo-box" class:regional={!!large} bind:this={photoBox}
               role="button" tabindex="0" aria-pressed={isZoomed} aria-label={title || '图片'}
-              on:keydown={photoKeydown}
-              on:click|stopPropagation={(e) => isZoomed ? zoomOut() : zoomIn(e)}
+              onkeydown={photoKeydown}
+              onclick={event => {
+                event.stopPropagation()
+                if (isZoomed) zoomOut()
+                else zoomIn(event)
+              }}
               style:--fit-width={large ? Math.min(viewW, viewH * large.width / large.height) + 'px' : undefined}>
               {#if photo.kind === 'browser'}
                 <canvas class="overview" data-photo data-region-photo aria-label={title || '图片'}
                   use:drawOverview={photo.overview} bind:this={imgEl}
-                  class:visible={imgLoaded} class:fit={!isZoomed} on:load={() => imgLoaded = true}
-                  on:error={() => { if (photo?.kind === 'browser') photoDisplayError(url, photo.src) }}>{title}</canvas>
+                  class:visible={imgLoaded} class:fit={!isZoomed} onload={() => imgLoaded = true}
+                  onerror={() => { if (photo?.kind === 'browser') photoDisplayError(url, photo.src) }}>{title}</canvas>
               {:else}
                 <img
                   use:releaseImage
@@ -947,14 +973,14 @@
                   class:visible={imgLoaded}
                   class:fit={!isZoomed}
                   bind:this={imgEl}
-                  on:error={(e) => { if (e.currentTarget instanceof HTMLImageElement) photoDisplayError(url, e.currentTarget.src) }}
-                  on:load={() => {
+                  onerror={(e) => { if (e.currentTarget instanceof HTMLImageElement) photoDisplayError(url, e.currentTarget.src) }}
+                  onload={() => {
                     imgLoaded = true
                     smallPhoto = !large && smallImage(intrinsicWidth(imgEl), intrinsicHeight(imgEl))
                   }}
                 />
               {/if}
-              {#if large && imgLoaded && pageVisible && (isZoomed || large.width * large.height <= 32_000_000)}
+              {#if large && imgLoaded && imgEl && scrollContainer && pageVisible && (isZoomed || large.width * large.height <= 32_000_000)}
                 <PhotoDetail bind:this={detailView} photo={large} image={imgEl} viewport={scrollContainer} onFailure={() => detailFailed = true} />
               {/if}
             </div>

@@ -1,11 +1,6 @@
 <script lang="ts">
-  import { createEventDispatcher } from 'svelte'
-  import { mode } from '@store/app'
-  import { feedControls } from '@store/feed'
-
-  const { selection } = feedControls()
-  const dispatch = createEventDispatcher()
-
+  import Check from '~icons/mdi/check-circle'
+  import { feedControls } from '@store/feed.svelte'
   import { showToast } from '@store/toast'
   import { videoSource } from '@utils/videoSource'
   import { longpress, releaseImage } from '@utils/actions'
@@ -15,30 +10,43 @@
   import { photoDisplayError, retryPhoto, watchPhoto } from '@utils/photo/photos'
   import { spinup } from '@utils/transition'
 
-  // State
-  export let postId: string
-  $: checked = $selection.has(postId)
-  export let title: string, url: string
-  export let embedUrl = ''
-  export let isEmbed: boolean = false
-  /** Attach the original only while this card is on screen or pinned. */
-  export let priority = 0
-  export let rank = 0
-  export let targetWidth = 0
-  $: active = priority > 0
-  export let panorama = false
-  let fetched = ''
-  let posterState: 'idle' | 'pending' | 'none' | 'failed' | 'done' = 'idle'
-  let failedImage = false
-  let failedFor = ''
-  $: sharp = sharpCover(url)
-  $: cover = fetched || sharp
-  $: photoStore = watchPhoto(active && !isEmbed ? cover : '', priority + 0.05 / (1 + rank), targetWidth)
-  $: photo = $photoStore
-  $: displayUrl = isEmbed ? cover : photo && photo.kind !== 'error' ? photo.src : ''
-  $: if (failedImage && (fetched || sharp) !== failedFor) failedImage = false
-  $: if (!active && posterState === 'failed') posterState = 'idle'
-  $: if (active && isEmbed && posterState === 'idle') {
+  interface Props {
+    postId: string
+    title: string
+    url: string
+    embedUrl?: string
+    isEmbed?: boolean
+    /** Attach the original only while this card is on screen or pinned. */
+    priority?: number
+    rank?: number
+    targetWidth?: number
+    panorama?: boolean
+    onmeasure: (size: { url: string; width: number; height: number }) => void
+    onview: () => void
+  }
+
+  let {
+    postId, title, url, embedUrl = '', isEmbed = false, priority = 0, rank = 0,
+    targetWidth = 0, panorama = false, onmeasure, onview
+  }: Props = $props()
+  const feed = feedControls()
+  const checked = $derived(feed.isSelected(postId))
+  const active = $derived(priority > 0)
+  let fetched = $state('')
+  let posterState = $state<'idle' | 'pending' | 'none' | 'failed' | 'done'>('idle')
+  let failedImage = $state(false)
+  let failedFor = $state('')
+  const sharp = $derived(sharpCover(url))
+  const cover = $derived(fetched || sharp)
+  const photoStore = $derived(watchPhoto(active && !isEmbed ? cover : '', priority + 0.05 / (1 + rank), targetWidth))
+  const photo = $derived($photoStore)
+  const displayUrl = $derived(isEmbed ? cover : photo && photo.kind !== 'error' ? photo.src : '')
+  $effect.pre(() => {
+    if (failedImage && cover !== failedFor) failedImage = false
+  })
+  $effect(() => {
+    if (!active && posterState === 'failed') posterState = 'idle'
+    if (!active || !isEmbed || posterState !== 'idle') return
     const slug = redgifsSlug(embedUrl)
     if (!slug) posterState = 'none'
     else {
@@ -60,17 +68,16 @@
         })
       }
     }
-  }
-  let loaded = false
+  })
+
+  let loaded = $state(false)
   let surface: PhotoSurface | undefined
-  $: if (!active && loaded) {
+  $effect.pre(() => {
+    if (active || !loaded) return
     if (surface && !document.hidden) rememberSurface(cover, surface)
     surface = undefined
     loaded = false
-  }
-
-  // Icons
-  import Check from '~icons/mdi/check-circle'
+  })
 
   function learn(e: Event) {
     const host = e.currentTarget as HTMLElement
@@ -79,7 +86,7 @@
     surface = img
     const w = intrinsicWidth(img), h = intrinsicHeight(img)
     loaded = true
-    dispatch('load', { url: cover, width: w, height: h })
+    onmeasure({ url: cover, width: w, height: h })
   }
 
   function handleSelection() {
@@ -88,16 +95,16 @@
       showToast('此项没有可复制的直链')
       return
     }
-    $mode = selection.toggle(postId, { rank, url: link }) ? 'selection' : 'idle'
+    feed.toggleSelection(postId, { rank, url: link })
   }
 
   function activate() {
-    if ($mode === 'selection') handleSelection()
-    else dispatch('view')
+    if (feed.selecting) handleSelection()
+    else onview()
   }
 
-  $: missingPoster = isEmbed && !cover && (posterState === 'none' || posterState === 'done' || posterState === 'failed')
-  $: pending = active && !loaded && !failedImage && !missingPoster && photo?.kind !== 'error'
+  const missingPoster = $derived(isEmbed && !cover && (posterState === 'none' || posterState === 'done' || posterState === 'failed'))
+  const pending = $derived(active && !loaded && !failedImage && !missingPoster && photo?.kind !== 'error')
 </script>
 
 <section class:checked={checked}>
@@ -120,25 +127,29 @@
     role="button"
     tabindex="0"
     aria-label={title || '查看图片'}
-    aria-pressed={$mode === 'selection' ? checked : undefined}
+    aria-pressed={feed.selecting ? checked : undefined}
     class:dim={checked}
     class:onscreen={priority >= PHOTO_PRIORITY.visible}
     class:pending
     class:panorama
     use:longpress={{ callback: handleSelection }}
-    on:click={activate}
-    on:keydown|self={(event) => {
+    onclick={activate}
+    onkeydown={(event) => {
+      if (event.target !== event.currentTarget) return
       if (event.key !== 'Enter' && event.key !== ' ') return
       event.preventDefault()
       if (!event.repeat) activate()
     }}
   >
-    <div class="backdrop" />
+    <div class="backdrop"></div>
     {#if pending}
       <div class="recent" use:showRecent={cover} aria-hidden="true"></div>
     {/if}
     {#if active && photo?.kind === 'error'}
-      <button type="button" class="image-error" on:click|stopPropagation={() => retryPhoto(cover)}>重新加载图片</button>
+      <button type="button" class="image-error" onclick={event => {
+        event.stopPropagation()
+        retryPhoto(cover)
+      }}>重新加载图片</button>
     {:else if active && (failedImage || missingPoster)}
       <span class="image-error poster">
         <b>{title || '视频'}</b>
@@ -147,7 +158,7 @@
     {:else if active && photo?.kind === 'browser'}
       {#key photo.overview}
         <div class="overview" use:mountOverview={photo.overview} class:shown={loaded}
-          on:load={learn} on:error={() => { if (photo?.kind === 'browser') photoDisplayError(cover, photo.src) }}
+          onload={learn} onerror={() => { if (photo?.kind === 'browser') photoDisplayError(cover, photo.src) }}
           role="img" aria-label={title}></div>
       {/key}
     {:else if active && displayUrl}
@@ -156,7 +167,7 @@
         decoding="async"
         referrerpolicy="no-referrer"
         class:shown={loaded}
-        on:error={(e) => {
+        onerror={(e) => {
           if (!isEmbed) {
             if (e.currentTarget instanceof HTMLImageElement) photoDisplayError(cover, e.currentTarget.src)
             return
@@ -164,7 +175,7 @@
           failedFor = cover
           failedImage = true
         }}
-        on:load={learn}
+        onload={learn}
         alt={title}
         src={displayUrl}
         data-region-photo={photo?.kind === 'large' || undefined}
