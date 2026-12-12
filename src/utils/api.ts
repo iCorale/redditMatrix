@@ -1,3 +1,5 @@
+import { videoSource } from './videoSource'
+
 export type SortType = 'best' | 'hot' | 'new' | 'top' | 'rising'
 
 export type Post = {
@@ -13,7 +15,7 @@ export type Post = {
   url: string
   /** Full-quality original image URL used by the lightbox (image posts only) */
   fullUrl?: string
-  /** Redgifs embed id, kept so the lightbox can resolve the HD file. */
+  /** Video source link. The grid displays the cover in url. */
   embedUrl?: string
   /** Pixel size when known. The grid reserves a box before the original loads. */
   width?: number
@@ -248,6 +250,19 @@ function extractPosts(raw: any, subreddit: string): Post[] {
         ...meta
       }
     ]
+  }
+
+  // Keep the media URL out of the image decoder, including when there is no cover.
+  const video = videoSource(item.url)
+  if (video) {
+    const preview = item.preview?.images?.[0]?.source?.url
+    const thumbnail = typeof item.thumbnail === 'string' && item.thumbnail.startsWith('https://')
+      ? sharpCover(item.thumbnail) : ''
+    return [{
+      id: item.name, postName: item.name, title: item.title,
+      url: sharpCover(preview).replace(/&amp;/g, '&') || thumbnail,
+      embedUrl: video, ...pixelSize(item), ...meta
+    }]
   }
 
   // ── Single image post ──────────────────────────────────────────────────────

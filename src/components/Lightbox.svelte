@@ -19,6 +19,8 @@
   import { getRedgifsMedia, peekRedgifsMedia, redgifsSlug, sharpCover, type Post } from '@utils/api'
   import { releaseImage } from '@utils/actions'
   import { watchSeekFrame } from '@utils/seekFrame'
+  import { videoSource } from '@utils/videoSource'
+  import VideoTimeline from './VideoTimeline.svelte'
   import { drawOverview, intrinsicWidth, intrinsicHeight, type PhotoSurface } from '@utils/photo/browser'
   import { PHOTO_PRIORITY } from '@utils/photo/grid'
   import { watchPhoto, retryPhoto, photoDisplayError } from '@utils/photo/photos'
@@ -34,9 +36,15 @@
   export let done: boolean = false
 
   $: current   = posts[currentIndex]
+  let draggingTimeline = false
+  let timeline: VideoTimeline
+  let videoError = false
   $: url       = current?.fullUrl ?? current?.url ?? ''
   $: title     = current?.title ?? ''
-  $: embedUrl  = current?.embedUrl ?? null
+  // Appending posts during a drag must not reset the active video.
+  $: embedUrl = current?.embedUrl ?? ''
+  $: videoPostId = embedUrl ? current?.id : null
+  $: directVideo = videoPostId ? videoSource(embedUrl) : null
   $: photoStore = watchPhoto(embedUrl ? '' : url, PHOTO_PRIORITY.lightbox)
   $: photo = $photoStore
   $: large = photo?.kind === 'large' || photo?.kind === 'browser' ? photo : undefined
@@ -52,7 +60,8 @@
   let videoUrl = ''
   let posterUrl = ''
   let videoEl: HTMLVideoElement | undefined
-  let videoTall = true
+  let followTarget: number | null = null
+  let followIssued = -1
 
   const SOUND_KEY = 'redditMatrix:sound'
   const SWIPED_KEY = 'redditMatrix:lightbox:swiped'
@@ -176,15 +185,12 @@
   let started = false
   let currentTime = 0
   let duration = 0
-  let scrubPointer: number | null = null
-  let scrubTime = 0
   let resumeOnRelease = false
   let seekTarget: number | null = null
   let seekDelayed = false
   let cancelSeekWatch: (() => void) | undefined
-  $: scrubbing = scrubPointer !== null
-  $: timelineActive = scrubbing || seekTarget !== null
-  $: displayTime = scrubbing ? scrubTime : seekTarget ?? currentTime
+  $: timelineActive = draggingTimeline || seekTarget !== null
+  $: displayTime = seekTarget ?? currentTime
 
   function syncPlayback(slug: string) {
     started = false
@@ -270,33 +276,6 @@
     if (isFinite(video.duration)) duration = video.duration
   }
 
-  function clock(seconds: number) {
-    const safe = isFinite(seconds) && seconds > 0 ? Math.floor(seconds) : 0
-    return `${Math.floor(safe / 60)}:${String(safe % 60).padStart(2, '0')}`
-  }
-
-  function previewTime(event: PointerEvent) {
-    const bar = event.currentTarget as HTMLElement
-    const rect = bar.getBoundingClientRect()
-    const fraction = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width))
-    return fraction * duration
-  }
-
-  function scrubStart(event: PointerEvent) {
-    if (!videoEl || !Number.isFinite(duration) || duration <= 0 ||
-        event.button !== 0 || scrubPointer !== null) return
-    scrubPointer = event.pointerId
-    resumeOnRelease = !videoEl.paused
-    videoEl.pause()
-    const bar = event.currentTarget as HTMLElement
-    bar.setPointerCapture(event.pointerId)
-    scrubTime = previewTime(event)
-  }
-
-  function scrubMove(event: PointerEvent) {
-    if (event.pointerId === scrubPointer) scrubTime = previewTime(event)
-  }
-
   function clearSeekFeedback() {
     cancelSeekWatch?.()
     cancelSeekWatch = undefined
@@ -304,26 +283,79 @@
     seekDelayed = false
   }
 
-  function scrubEnd(event: PointerEvent) {
-    if (event.pointerId !== scrubPointer || !videoEl) return
-    scrubPointer = null
-    // Moving the thumb only previews a time. Commit once, so decoding a new
-    // keyframe is never interrupted by the next pointermove.
-    if (event.type === 'pointerup') {
-      const video = videoEl
-      const target = previewTime(event)
-      clearSeekFeedback()
-      if (target !== video.currentTime || video.seeking) {
-        video.currentTime = target
-        seekTarget = target
-        cancelSeekWatch = watchSeekFrame(video, target, () => { seekDelayed = true }, () => {
-          currentTime = video.currentTime
-          seekTarget = null
-          seekDelayed = false
-          cancelSeekWatch = undefined
-        })
-      }
+  // Commit once, so decoding a new keyframe is never interrupted by a pointermove.
+  function seekTo(target: number) {
+    const video = videoEl
+    if (!video) return
+    clearSeekFeedback()
+    if (target === video.currentTime && !video.seeking) return
+    video.currentTime = target
+    seekTarget = target
+    cancelSeekWatch = watchSeekFrame(video, target, () => { seekDelayed = true }, () => {
+      currentTime = video.currentTime
+      seekTarget = null
+      seekDelayed = false
+      cancelSeekWatch = undefined
+    })
+  }
+
+  function beginTimelineDrag() {
+    if (!videoEl) return
+    draggingTimeline = true
+    followTarget = null
+    followIssued = -1
+    resumeOnRelease = !videoEl.paused
+    videoEl.pause()
+    clearTimeout(idleTimer)
+  }
+
+  // Keep the frame already on screen until this seek ends, then catch the finger.
+  function followFrame(seconds: number) {
+    const video = videoEl
+    if (!video || !draggingTimeline || !Number.isFinite(seconds)) return
+    followTarget = seconds
+    if (video.seeking) return
+    if (followIssued >= 0 && Math.abs(seconds - followIssued) < 0.08) return
+    if (Math.abs(video.currentTime - seconds) < 0.08) {
+      followIssued = seconds
+      return
     }
+    followIssued = seconds
+    const media = video as HTMLVideoElement & { fastSeek?: (time: number) => void }
+    if (typeof media.fastSeek === 'function') media.fastSeek(seconds)
+    else video.currentTime = seconds
+  }
+
+  function onFollowSettled() {
+    const video = videoEl
+    if (!video || followTarget === null || !draggingTimeline || video.seeking) return
+    if (Math.abs(followTarget - followIssued) >= 0.08) followFrame(followTarget)
+  }
+
+  function onVideoError() {
+    resumeOnRelease = false
+    timeline?.cancel()
+    clearSeekFeedback()
+    videoError = true
+  }
+
+  function retryVideo() {
+    if (!videoEl) return
+    videoError = false
+    videoEl.load()
+    start(videoEl)
+  }
+
+  function finishScrub(target: number | null) {
+    followTarget = null
+    followIssued = -1
+    if (draggingTimeline) {
+      draggingTimeline = false
+      chromeHidden = false
+      wake()
+    }
+    if (!videoEl) return
+    if (target !== null) seekTo(target)
     currentTime = videoEl.currentTime
     if (resumeOnRelease) start(videoEl)
     resumeOnRelease = false
@@ -355,8 +387,6 @@
     const height = Math.floor(vh * scale)
     video.style.width = `${Math.floor(vw * scale)}px`
     video.style.height = `${height}px`
-    // Leaves room under the clip for the caption; otherwise it would sit on the scrub bar.
-    videoTall = height > window.innerHeight - 150
     if (video.duration > 0) duration = video.duration
   }
 
@@ -610,6 +640,7 @@
   function onWheel(event: WheelEvent) {
     if (isZoomed || event.ctrlKey) return
     event.preventDefault()
+    if (draggingTimeline) return
     const target = event.target
     if (target instanceof Element && target.closest('button:not(.nav-zone), a, .scrub')) return
 
@@ -767,8 +798,19 @@
     node.setAttribute('playsinline', '')
     fitVideoBox()
     start(node)
+    // Keep the playhead in step with short clips between timeupdate events.
+    let frameId: number | undefined
+    function trackFrame() {
+      if (node !== videoEl) return
+      if (!node.paused && !node.seeking && !draggingTimeline) currentTime = node.currentTime
+      frameId = node.requestVideoFrameCallback(trackFrame)
+    }
+    if (typeof node.requestVideoFrameCallback === 'function') {
+      frameId = node.requestVideoFrameCallback(trackFrame)
+    }
     return {
       destroy() {
+        if (frameId !== undefined) node.cancelVideoFrameCallback(frameId)
         node.pause()
         node.removeAttribute('src')
         node.removeAttribute('poster')
@@ -778,12 +820,20 @@
   }
 
   $: {
-    const slug = embedUrl ? redgifsSlug(embedUrl) : ''
-    if (!embedUrl) {
-      if (playbackSlug) {
-        playbackSlug = ''
-        playback = 'loading'
-      }
+    const slug = embedUrl && !directVideo ? redgifsSlug(embedUrl) : ''
+    if (directVideo) {
+      playbackSlug = ''
+      videoError = false
+      started = false
+      paused = true
+      currentTime = 0
+      duration = 0
+      posterUrl = url
+      videoUrl = directVideo
+      playback = 'video'
+    } else if (!embedUrl) {
+      playbackSlug = ''
+      playback = 'loading'
     } else if (slug !== playbackSlug) {
       playbackSlug = slug
       syncPlayback(slug)
@@ -797,8 +847,7 @@
   // Keep the blurred backdrop for small photos. A large one would need an
   // extra full-screen filter surface while the user is zooming.
   let smallPhoto = false
-  $: backdrop = embedUrl ? posterUrl || sharpCover(url) : smallPhoto && photo?.kind === 'native' ? photo.src : ''
-  $: played = duration > 0 ? Math.min(1, displayTime / duration) : 0
+  $: backdrop = directVideo ? '' : embedUrl ? posterUrl || sharpCover(url) : smallPhoto && photo?.kind === 'native' ? photo.src : ''
 
   function go(index: number) {
     clearTimeout(tapTimer)
@@ -808,7 +857,10 @@
 
   let imgLoaded = false
   $: if (currentIndex !== undefined) {
-    scrubPointer = null
+    draggingTimeline = false
+    followTarget = null
+    followIssued = -1
+    videoError = false
     resumeOnRelease = false
     clearSeekFeedback()
     imgLoaded = false
@@ -977,6 +1029,7 @@
     chromeHidden = false
     clearTimeout(idleTimer)
     const target = event?.target
+    if (draggingTimeline || (target instanceof Element && target.closest('.scrub'))) return
     if (target instanceof Element && target.closest('button:not(.nav-zone), a, .caption')) return
     idleTimer = setTimeout(() => {
       chromeHidden = true
@@ -989,7 +1042,7 @@
   $: arrowsHidden = !finePointer && swipedOnce
   $: atStart = currentIndex <= 0
   $: atEnd = currentIndex >= posts.length - 1
-  $: showCaption = !!current && (!embedUrl || (playback === 'video' && !videoTall))
+  $: showCaption = !!current && !embedUrl
 
   function prev() {
     if (currentIndex > 0) go(currentIndex - 1)
@@ -1022,7 +1075,7 @@
     body.style.right = '0'
     body.style.width = '100%'
     wake()
-    if (finePointer && !readFlag(KEYS_HINT_KEY)) {
+    if (finePointer && !embedUrl && !readFlag(KEYS_HINT_KEY)) {
       writeFlag(KEYS_HINT_KEY, true)
       flashHint('← → 或滚轮翻页 · Z 放大 · C 复制链接 · O 原帖 · Esc 关闭', 4200)
     }
@@ -1052,6 +1105,11 @@
   function handleKeydown(e: KeyboardEvent) {
     // Leave browser navigation shortcuts (Alt+Arrow, Cmd+Arrow) to the browser.
     if (e.metaKey || e.ctrlKey || e.altKey) return
+    if (draggingTimeline) {
+      e.preventDefault()
+      if (e.key === 'Escape') timeline.cancel()
+      return
+    }
     wake()
     if (e.key === 'Escape')     { isZoomed ? zoomOut() : close() }
     if (!e.repeat) {
@@ -1088,7 +1146,8 @@
 <!-- svelte-ignore a11y-click-events-have-key-events -->
 <div
   class="overlay"
-  class:chrome-off={chromeOff}
+  class:has-timeline={playback === 'video' && !videoError}
+  class:chrome-off={chromeOff || draggingTimeline}
   class:idle={chromeHidden && finePointer}
   class:arrows-hidden={arrowsHidden}
   class:corner-arrows={!useZones && !arrowsHidden}
@@ -1231,7 +1290,9 @@
             on:loadedmetadata={fitVideoBox}
             on:play={onPlay}
             on:pause={onPause}
+            on:error={onVideoError}
             on:timeupdate={onTime}
+            on:seeked={onFollowSettled}
             on:click={togglePlay}
           ></video>
         {/key}
@@ -1240,31 +1301,21 @@
             <svg viewBox="0 0 24 24"><path d="M8 5.14v14l11-7-11-7z" /></svg>
           </div>
         {/if}
-        <div
-          class="scrub"
-          class:active={timelineActive}
-          class:waiting={seekDelayed && !scrubbing}
-          style:--progress={`${played * 100}%`}
-          style:--clock-width={`${clock(duration).length}ch`}
-          on:pointerdown|stopPropagation={scrubStart}
-          on:pointermove={scrubMove}
-          on:pointerup={scrubEnd}
-          on:pointercancel={scrubEnd}
-          on:lostpointercapture={scrubEnd}
-          on:click|stopPropagation
-        >
-          <div class="scrub-line">
-            <div class="scrub-fill"></div>
-          </div>
-          {#if timelineActive}<span class="scrub-thumb" aria-hidden="true"></span>{/if}
-          {#if duration > 0}
-            <div class="scrub-time" class:off={chromeOff && !timelineActive}>
-              {#if seekDelayed && !scrubbing}<span role="status">正在定位</span>{/if}
-              {timelineActive ? clock(displayTime) : `${clock(displayTime)} / ${clock(duration)}`}
-            </div>
-          {/if}
-        </div>
       </div>
+      {#if videoError}
+        <div class="detail-error" role="alert">视频加载失败
+          <button type="button" on:click={retryVideo}>重新加载</button>
+        </div>
+      {:else}
+        {#key current.id}
+          <VideoTimeline bind:this={timeline} {title} author={current.author}
+            index={currentIndex} count={posts.length} {done} time={displayTime} {duration} {paused}
+            hidden={chromeOff} seeking={seekTarget !== null} waiting={seekDelayed}
+            on:begin={beginTimelineDrag} on:follow={(e) => followFrame(e.detail)}
+            on:end={(e) => finishScrub(e.detail)}
+            on:seek={(e) => seekTo(e.detail)} on:toggle={togglePlay} on:wake={() => wake()} />
+        {/key}
+      {/if}
     {:else if embedUrl && playback === 'iframe'}
       <iframe
         src={embedUrl}
@@ -1501,96 +1552,6 @@
       }
     }
 
-    .scrub {
-      position: absolute;
-      left: 0;
-      right: 0;
-      bottom: 0;
-      height: 44px;
-      max-height: 100%;
-      display: flex;
-      align-items: flex-end;
-      touch-action: none;
-      cursor: pointer;
-      user-select: none;
-      -webkit-user-select: none;
-      --status-width: 0em;
-
-      &.waiting { --status-width: 4.5em; }
-    }
-
-    .scrub-line {
-      width: 100%;
-      height: 3px;
-      background: rgba(255, 255, 255, 0.35);
-      transition: height 0.15s var(--ease-out);
-    }
-
-    .scrub:hover .scrub-line,
-    .scrub.active .scrub-line {
-      height: 6px;
-    }
-
-    .scrub-fill {
-      width: var(--progress);
-      height: 100%;
-      background: var(--progress-gradient);
-    }
-
-    .scrub-thumb {
-      position: absolute;
-      left: clamp(6px, var(--progress), calc(100% - 6px));
-      bottom: 0;
-      width: 12px;
-      height: 12px;
-      box-sizing: border-box;
-      transform: translateX(-50%);
-      border-radius: 50%;
-      border: 2px solid var(--on-solid-accent);
-      background: var(--accent-color);
-      box-shadow: 0 1px 4px rgb(0 0 0 / 65%);
-      pointer-events: none;
-    }
-
-    .scrub-time {
-      position: absolute;
-      right: 0.6rem;
-      bottom: 0.9rem;
-      color: #fff;
-      font-size: 0.72rem;
-      font-weight: 600;
-      font-variant-numeric: tabular-nums;
-      letter-spacing: 0.04em;
-      line-height: 1;
-      pointer-events: none;
-      text-shadow: 0 1px 4px rgba(0, 0, 0, 0.75);
-      transition: opacity 0.25s;
-
-      &.off {
-        opacity: 0;
-      }
-    }
-
-    .scrub.active .scrub-time {
-      --bubble-width: min(100%, max(3.5rem, calc(var(--clock-width) + var(--status-width) + 1.25rem)));
-      width: var(--bubble-width);
-      left: clamp(calc(var(--bubble-width) / 2), var(--progress), calc(100% - var(--bubble-width) / 2));
-      right: auto;
-      bottom: calc(100% + 2px);
-      transform: translateX(-50%);
-      padding: 0.4rem 0;
-      border-radius: var(--radius-s);
-      background: var(--accent-color);
-      color: var(--on-solid-accent);
-      box-shadow: 0 2px 6px rgb(0 0 0 / 45%);
-      text-shadow: none;
-      font-size: 0.85rem;
-      text-align: center;
-      white-space: nowrap;
-
-      span { margin-right: 0.25em; }
-    }
-
     .embed-frame {
       width: 100vw;
       height: 100vh;
@@ -1679,6 +1640,13 @@
   }
 
   .overlay.arrows-hidden .nav-btn.chrome { display: none; }
+  .has-timeline .nav-btn {
+    top: 50%;
+    bottom: auto;
+    transform: translateY(-50%);
+    &:active { transform: translateY(-50%) scale(0.92); }
+  }
+  .has-timeline.chrome-off .hint { display: none; }
 
   /* Mouse: each side strip turns the page; the arrow brightens under the pointer. */
   .nav-zone {

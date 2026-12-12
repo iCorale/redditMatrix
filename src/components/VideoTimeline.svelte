@@ -1,0 +1,270 @@
+<script lang="ts">
+  import { createEventDispatcher } from 'svelte'
+  import Play from '~icons/mdi/play'
+  import Pause from '~icons/mdi/pause'
+  import { beginDrag, moveDrag } from '@utils/videoScrub'
+
+  export let title: string
+  export let author: string | undefined
+  export let index: number
+  export let count: number
+  export let done: boolean
+  export let time: number
+  export let duration: number
+  export let paused: boolean
+  export let hidden: boolean
+  export let seeking: boolean
+  export let waiting: boolean
+  const dispatch = createEventDispatcher<{
+    begin: void
+    end: number | null
+    follow: number
+    seek: number
+    toggle: void
+    wake: void
+  }>()
+
+  let rail: HTMLDivElement
+  let pointer: number | null = null
+  let drag: ReturnType<typeof beginDrag> | null = null
+  let hover: number | null = null
+  let left = 0
+  let lift = 0
+  $: ready = Number.isFinite(duration) && duration > 0
+  $: played = ready ? Math.min(1, time / duration) : 0
+  $: position = drag?.fraction ?? played
+  $: preview = drag?.fraction ?? (seeking ? played : hover)
+  $: quiet = hidden && !paused && preview === null
+
+  function followFrame() {
+    if (drag) dispatch('follow', drag.fraction * duration)
+  }
+
+  function clock(seconds: number, precise = false) {
+    const whole = Math.floor(seconds)
+    const mm = String(Math.floor(whole / 60)).padStart(2, '0')
+    const ss = String(whole % 60).padStart(2, '0')
+    return mm + ':' + ss + (precise ? '.' + Math.floor(seconds * 10) % 10 : '')
+  }
+
+  function start(e: PointerEvent) {
+    if (!ready || !e.isPrimary || e.button !== 0 || pointer !== null) return
+    const rect = rail.getBoundingClientRect()
+    if (!rect.width) return
+    rail.setPointerCapture(e.pointerId)
+    pointer = e.pointerId
+    left = rect.left
+    hover = null
+    lift = 0
+    drag = beginDrag(e.clientX - left, e.clientY, rect.width, played)
+    dispatch('begin')
+    followFrame()
+  }
+
+  function move(e: PointerEvent) {
+    if (pointer === e.pointerId && drag) {
+      lift = Math.max(0, drag.startY - e.clientY)
+      drag = moveDrag(drag, e.clientX - left, e.clientY)
+      followFrame()
+    } else if (pointer === null && ready && e.pointerType === 'mouse') {
+      const rect = rail.getBoundingClientRect()
+      hover = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width))
+    }
+  }
+
+  function finish(e?: PointerEvent) {
+    if (!drag || (e && pointer !== e.pointerId)) return
+    const commit = e?.type === 'pointerup'
+    if (commit) move(e)
+    const target = commit ? drag.fraction * duration : null
+    const id = pointer
+    drag = null
+    pointer = null
+    lift = 0
+    if (id !== null && rail.hasPointerCapture(id)) rail.releasePointerCapture(id)
+    dispatch('end', target)
+  }
+
+  export function cancel() {
+    hover = null
+    finish()
+  }
+
+  function keydown(e: KeyboardEvent) {
+    if (e.altKey || e.ctrlKey || e.metaKey || !ready || drag) return
+    const step = e.shiftKey ? 5 : 1
+    const times: Record<string, number> = {
+      ArrowLeft: time - step, ArrowRight: time + step,
+      ArrowDown: time - step, ArrowUp: time + step,
+      Home: 0, End: duration
+    }
+    if (!Object.hasOwn(times, e.key)) return
+    e.stopPropagation()
+    e.preventDefault()
+    hover = null
+    dispatch('wake')
+    dispatch('seek', Math.max(0, Math.min(duration, times[e.key])))
+  }
+</script>
+
+<svelte:window on:blur={cancel} on:resize={cancel} />
+
+<div class="dock" class:quiet class:active={preview !== null}
+    style:--position={position * 100 + '%'} on:focusin={() => dispatch('wake')}>
+  <div class="details" class:off={preview !== null}>
+    <button type="button" aria-label={paused ? '播放' : '暂停'} on:click={() => dispatch('toggle')}>
+      {#if paused}<Play />{:else}<Pause />{/if}
+    </button>
+    <div class="credit">
+      <strong>{title}</strong>
+      <span>{author ? author + ' · ' : ''}{index + 1}/{count}{done ? '' : '+'}</span>
+    </div>
+    <span class="time">{clock(time)} <span>/ {ready ? clock(Math.round(duration)) : '--:--'}</span></span>
+  </div>
+  <div class="scrub" bind:this={rail}
+    role="slider" tabindex={ready ? 0 : -1} aria-label="播放进度"
+    aria-valuemin="0" aria-valuemax={ready ? duration : 0}
+    aria-valuenow={ready ? position * duration : 0}
+    aria-valuetext={ready ? clock(position * duration, true) + ' / ' + clock(Math.round(duration)) : '正在加载'}
+    aria-disabled={!ready}
+    on:keydown={keydown}
+    on:pointerdown|stopPropagation|preventDefault={start}
+    on:pointermove={move}
+    on:pointerup={finish}
+    on:pointercancel={finish}
+    on:lostpointercapture={finish}
+    on:pointerleave={() => hover = null}
+  >
+    <div class="line"><div class="fill"></div></div>
+    <span class="thumb"></span>
+    {#if preview !== null}
+      <div class="preview" style:--preview={preview * 100 + '%'} style:--lift={lift + 'px'}>
+        <strong>{clock(preview * duration, true)} <span>/ {clock(Math.round(duration))}</span></strong>
+        {#if drag}
+          <small>{drag.gain === 1 ? '上移精调' : '精调 ×' + drag.gain}</small>
+        {:else if waiting}
+          <small role="status">正在定位</small>
+        {/if}
+      </div>
+    {/if}
+  </div>
+</div>
+
+<style lang="scss">
+  .dock {
+    --bottom: env(safe-area-inset-bottom, 0px);
+    position: absolute;
+    bottom: var(--bottom);
+    left: calc(18px + env(safe-area-inset-left, 0px));
+    right: calc(18px + env(safe-area-inset-right, 0px));
+    max-width: 900px;
+    margin: auto;
+    color: white;
+    line-height: 1.25;
+    user-select: none;
+    -webkit-user-select: none;
+    font-variant-numeric: tabular-nums;
+    pointer-events: none;
+    &::before {
+      content: '';
+      position: absolute;
+      inset: -70px -100vw calc(-1 * var(--bottom));
+      background: linear-gradient(transparent, rgb(0 0 0 / 76%));
+    }
+    &.quiet:not(:focus-within)::before { opacity: 0; }
+  }
+  .details {
+    position: relative;
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    margin: 0 0 -6px -9px;
+    transition: opacity 120ms;
+    &.off, .quiet:not(:focus-within) & {
+      opacity: 0;
+      button { pointer-events: none; }
+    }
+  }
+  button {
+    display: grid;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: transparent;
+    color: inherit;
+    font-size: 26px;
+    cursor: pointer;
+    pointer-events: auto;
+    &:hover { background: rgb(255 255 255 / 14%); }
+  }
+  .credit {
+    flex: 1;
+    min-width: 0;
+    font-size: 15px;
+    strong, span {
+      display: block;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    span { margin-top: 3px; color: #ccc; font-size: 12px; }
+  }
+  .time { font-size: 13px; white-space: nowrap; }
+  .time span, .preview strong span { color: #bbb; }
+  .scrub {
+    position: relative;
+    display: flex;
+    align-items: center;
+    height: 56px;
+    cursor: pointer;
+    touch-action: none;
+    pointer-events: auto;
+    outline-offset: -4px;
+    border-radius: 10px;
+  }
+  .line {
+    width: 100%;
+    height: 3px;
+    border-radius: 9px;
+    background: rgb(255 255 255 / 35%);
+    box-shadow: 0 0 3px rgb(0 0 0 / 38%);
+    transition: height 120ms;
+    overflow: hidden;
+  }
+  .fill { width: var(--position); height: 100%; background: var(--progress-gradient); }
+  .thumb {
+    position: absolute;
+    left: var(--position);
+    width: 16px;
+    height: 16px;
+    transform: translateX(-50%);
+    border-radius: 50%;
+    background: white;
+    box-shadow: 0 1px 5px #0009;
+    opacity: 0;
+  }
+  .active, .scrub:focus-visible {
+    .line { height: 6px; }
+    .thumb { opacity: 1; }
+  }
+  .preview {
+    --room: calc(100dvh - var(--bottom) - env(safe-area-inset-top, 0px));
+    position: absolute;
+    bottom: calc(68px + clamp(0px, var(--lift), var(--room) - 120px));
+    left: clamp(48px, var(--preview), calc(100% - 48px));
+    transform: translateX(-50%);
+    width: max-content;
+    padding: 8px 10px;
+    border-radius: 12px;
+    pointer-events: none;
+    background: #131315;
+    text-align: center;
+    font-size: 13px;
+    white-space: nowrap;
+    box-shadow: 0 0 0 1px #ffffff40, 0 4px 16px #0006;
+    small { display: block; margin-top: 4px; color: #ddd; }
+  }
+</style>
