@@ -20,9 +20,7 @@
   $: {
     if ($isActive('/index')) {
       activeComponent = HomeNav
-    } else if (onSubreddit && $mode === 'search') {
-      activeComponent = InputNav
-    } else if ($mode === 'selection') {
+    } else if (onSubreddit && $mode === 'selection') {
       activeComponent = SelectionNav
     } else if (onSubreddit) {
       activeComponent = SubredditNav
@@ -32,19 +30,56 @@
   }
   $: pageTitle = $isActive('/settings') ? '外观' : ''
 
-  async function handleSearch() {
+  function handleSearch() {
     $query = ''
     $mode = 'search'
   }
+
+  function shortcut(event: KeyboardEvent) {
+    if (!onSubreddit || $mode !== 'idle' || event.key !== '/' || event.defaultPrevented ||
+        event.isComposing || event.ctrlKey || event.altKey || event.metaKey) return
+    if (document.querySelector('[aria-modal="true"]')) return
+    if (event.target instanceof Element &&
+        event.target.closest('input, textarea, [contenteditable]')) return
+    event.preventDefault()
+    handleSearch()
+  }
+
+  function showSearch(dialog: HTMLDialogElement) {
+    dialog.showModal()
+    dialog.querySelector('input')?.focus({ preventScroll: true })
+    return { destroy: () => dialog.close() }
+  }
 </script>
+
+<svelte:window on:keydown={shortcut} />
 
 <svelte:component
   this={activeComponent}
   {...activeComponent === PageNav ? { title: pageTitle } : {}}
   on:search={handleSearch}
 />
+<slot />
+<!-- Keep the feed mounted so cancelling search preserves its scroll and pending page. -->
 {#if onSubreddit && $mode === 'search'}
-  <Results bind:input={$query} />
-{:else}
-  <slot />
+  <dialog use:showSearch aria-label="版块内搜索" on:cancel={() => $mode = 'idle'}>
+    <InputNav />
+    <Results input={$query} />
+  </dialog>
 {/if}
+
+<style>
+  dialog {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    width: 100%;
+    height: 100%;
+    max-width: none;
+    max-height: none;
+    overscroll-behavior: contain;
+    color: inherit;
+    background: var(--background-color);
+  }
+</style>

@@ -197,8 +197,12 @@ pnpm dev:preview # 启动预览服务器（http://localhost:4173）
 ### 代码检查
 
 ```bash
-pnpm validate    # svelte-check TypeScript 类型检查
+pnpm validate     # 生成路由并检查 Svelte 与 TypeScript
+pnpm test         # 单元测试和 JPEG WebAssembly 解码测试
+pnpm test:browser # 在独立的 Chrome 会话中测试生产构建
 ```
+
+运行浏览器测试需要 Node.js 20 或更高版本、本机安装的 Google Chrome 和预编译的模糊搜索模块。测试在临时目录构建页面，使用模拟列表和图片，不需要登录 Reddit，也不会覆盖 `dist/`。
 
 ---
 

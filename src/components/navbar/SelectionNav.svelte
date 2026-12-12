@@ -13,6 +13,7 @@
   async function copy() {
     const result = await handleCopy()
     if (result.copied) showToast(`已复制 ${result.count} 个链接`)
+    else if (!result.count) showToast('所选内容没有可复制的图片链接')
     else showToast('复制失败，浏览器没有允许访问剪贴板')
   }
 </script>

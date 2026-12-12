@@ -1,7 +1,7 @@
 import { defineConfig } from 'vite'
 import { resolve, dirname } from 'path'
 import { fileURLToPath } from 'url'
-import { svelte, vitePreprocess } from '@sveltejs/vite-plugin-svelte'
+import { svelte } from '@sveltejs/vite-plugin-svelte'
 import wasmPack from 'vite-plugin-wasm-pack'
 import Icons from 'unplugin-icons/vite'
 import comlink from 'vite-plugin-comlink'
@@ -18,7 +18,6 @@ export default defineConfig({
   plugins: [
     comlink(),
     svelte({
-      preprocess: vitePreprocess(),
       onwarn: (warning, handler) => {
         if (warning.code.startsWith('a11y-')) return
         handler(warning)

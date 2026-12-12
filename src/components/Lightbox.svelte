@@ -18,6 +18,7 @@
 
   import { getRedgifsMedia, peekRedgifsMedia, redgifsSlug, sharpCover, type Post } from '@utils/api'
   import { releaseImage } from '@utils/actions'
+  import { readPreference, writePreference } from '@utils/preferences'
   import { watchSeekFrame } from '@utils/seekFrame'
   import { videoSource } from '@utils/videoSource'
   import VideoTimeline from './VideoTimeline.svelte'
@@ -68,17 +69,11 @@
   const KEYS_HINT_KEY = 'redditMatrix:hint:lightbox-keys'
 
   function readFlag(key: string) {
-    try {
-      return localStorage.getItem(key) === '1'
-    } catch {
-      return false
-    }
+    return readPreference(key) === '1'
   }
 
   function writeFlag(key: string, on: boolean) {
-    try {
-      localStorage.setItem(key, on ? '1' : '0')
-    } catch {}
+    writePreference(key, on ? '1' : '0')
   }
 
   let soundOn = readFlag(SOUND_KEY)
@@ -637,6 +632,24 @@
     }
   }
 
+  function cancelTouch() {
+    if (pinching || tapZoom?.on) {
+      const surface = large ? photoBox : imgEl
+      if (surface) {
+        surface.style.transform = ''
+        surface.style.transformOrigin = ''
+        surface.style.transition = ''
+      }
+    }
+    pinching = false
+    pinchRect = null
+    tapZoom = null
+    lastTap.at = 0
+    clearTimeout(tapTimer)
+    swipeBlocked = tapBlocked = true
+    if (dragAxis && !settling) springBack()
+  }
+
   function onWheel(event: WheelEvent) {
     if (isZoomed || event.ctrlKey) return
     event.preventDefault()
@@ -907,11 +920,20 @@
   }
 
   function zoomIn(e: MouseEvent) {
-    const rect = (e.currentTarget as PhotoSurface).getBoundingClientRect()
+    if (!imgLoaded || !imgEl) return
+    const rect = imgEl.getBoundingClientRect()
     const fracX = (e.clientX - rect.left) / rect.width
     const fracY = (e.clientY - rect.top) / rect.height
     const width = Math.min(widestZoom(), Math.max(nativeWidth, fittedWidth * 2))
     zoomAt(fracX, fracY, window.innerWidth / 2, window.innerHeight / 2, width)
+  }
+
+  function photoKeydown(event: KeyboardEvent) {
+    if (event.key !== 'Enter' && event.key !== ' ') return
+    event.preventDefault()
+    if (event.repeat) return
+    if (isZoomed) zoomOut()
+    else toggleZoom()
   }
 
   function toggleZoom(oneToOne = false) {
@@ -1162,7 +1184,7 @@
   on:touchstart={swipeStart}
   on:touchmove|nonpassive={swipeMove}
   on:touchend={swipeEnd}
-  on:touchcancel={springBack}
+  on:touchcancel={cancelTouch}
   on:wheel|nonpassive={onWheel}
   on:mousemove={wake}
 >
@@ -1264,12 +1286,16 @@
   <!-- svelte-ignore a11y-click-events-have-key-events -->
   <div
     class="img-wrap"
+    role="presentation"
     class:zoomed={isZoomed}
     class:panning
     class:settling
     style={stageStyle}
     bind:this={scrollContainer}
-    on:click|self={() => { if (isZoomed) zoomOut() }}
+    on:click|self={() => {
+      if (isZoomed) zoomOut()
+      else if (!embedUrl && finePointer) close()
+    }}
     on:pointerdown={panStart}
     on:pointermove={panMove}
     on:pointerup={panEnd}
@@ -1340,16 +1366,16 @@
         {#if photo}
           {#key current?.id}
             <div class="photo-box" class:regional={!!large} bind:this={photoBox}
+              role="button" tabindex="0" aria-pressed={isZoomed} aria-label={title || '图片'}
+              on:keydown={photoKeydown}
+              on:click|stopPropagation={(e) => isZoomed ? zoomOut() : zoomIn(e)}
               style:--fit-width={large ? Math.min(viewW, viewH * large.width / large.height) + 'px' : undefined}>
               {#if photo.kind === 'browser'}
-                <!-- svelte-ignore a11y-click-events-have-key-events -->
-                <canvas class="overview" data-photo data-region-photo aria-label={title}
+                <canvas class="overview" data-photo data-region-photo aria-label={title || '图片'}
                   use:drawOverview={photo.overview} bind:this={imgEl}
                   class:visible={imgLoaded} class:fit={!isZoomed} on:load={() => imgLoaded = true}
-                  on:error={() => { if (photo?.kind === 'browser') photoDisplayError(url, photo.src) }}
-                  on:click|stopPropagation={(e) => isZoomed ? zoomOut() : zoomIn(e)}>{title}</canvas>
+                  on:error={() => { if (photo?.kind === 'browser') photoDisplayError(url, photo.src) }}>{title}</canvas>
               {:else}
-                <!-- svelte-ignore a11y-click-events-have-key-events -->
                 <img
                   use:releaseImage
                   src={photo.src}
@@ -1365,7 +1391,6 @@
                     imgLoaded = true
                     smallPhoto = !large && smallImage(intrinsicWidth(imgEl), intrinsicHeight(imgEl))
                   }}
-                  on:click|stopPropagation={(e) => isZoomed ? zoomOut() : zoomIn(e)}
                 />
               {/if}
               {#if large && imgLoaded && pageVisible && (isZoomed || large.width * large.height <= 32_000_000)}
@@ -1430,7 +1455,7 @@
     animation: enter 0.18s ease;
   }
 
-  .photo-box { display: contents; }
+  .photo-box { display: flex; flex: none; }
   .img-wrap .photo-box.regional {
     display: grid;
     position: relative;
@@ -1870,6 +1895,7 @@
     text-shadow: 0 1px 3px rgb(0 0 0 / 0.5);
     display: -webkit-box;
     -webkit-line-clamp: 2;
+    line-clamp: 2;
     -webkit-box-orient: vertical;
     overflow: hidden;
   }

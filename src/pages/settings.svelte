@@ -17,15 +17,16 @@
   }
 
   function setScheme(scheme: Scheme) {
-    $theme = { ...$theme, scheme }
+    theme.update(value => ({ ...value, scheme }))
   }
 
   function setAccent(accent: Accent) {
-    $theme = { ...$theme, accent, customAccent: '' }
+    theme.update(value => ({ ...value, accent, customAccent: '' }))
   }
 
   function setCustom(e: Event) {
-    $theme = { ...$theme, customAccent: (e.currentTarget as HTMLInputElement).value }
+    const customAccent = (e.currentTarget as HTMLInputElement).value
+    theme.update(value => ({ ...value, customAccent }))
   }
 
   function reset() {

@@ -13,21 +13,19 @@
   }
 
   export async function handleCopy(): Promise<{ copied: boolean; count: number }> {
-    const urls: string[] = []
-    get(cards).forEach((card) => {
-      if (get(card.checked)) {
-        urls.push(card.url)
-      }
-    })
-    let copied = false
+    const selected = get(cards).filter(card => get(card.checked))
+    const urls = selected.map(card => card.url).filter(Boolean)
+    if (!urls.length) return { copied: false, count: 0 }
     try {
       await navigator.clipboard.writeText(urls.join('\n'))
-      copied = true
     } catch {
-      copied = false
+      return { copied: false, count: urls.length }
     }
-    handleDiscard()
-    return { copied, count: urls.length }
+    // Clipboard permission can resolve after navigation or a new selection.
+    const current = get(cards).filter(card => get(card.checked))
+    if (get(mode) === 'selection' && selected.length === current.length &&
+        selected.every((card, i) => card === current[i])) handleDiscard()
+    return { copied: true, count: urls.length }
   }
 
   export const selectedCards = derived(cards, (cards) =>
@@ -39,7 +37,7 @@
 </script>
 
 <script lang="ts">
-  import { onMount, tick, createEventDispatcher } from 'svelte'
+  import { onMount, createEventDispatcher } from 'svelte'
   const dispatch = createEventDispatcher()
 
   import { longpress, releaseImage } from '@utils/actions'
@@ -145,18 +143,15 @@
     dispatch('load', { resized })
   }
 
-  async function handleSelection(click = false) {
-    if ($selectedCards > 1 && !click) {
-      return
-    }
+  function handleSelection() {
     $checked = !$checked
     $cards = $cards
-    await tick()
-    if ($cards.some((card) => get(card.checked))) {
-      $mode = 'selection'
-    } else {
-      $mode = 'idle'
-    }
+    $mode = $selectedCards ? 'selection' : 'idle'
+  }
+
+  function activate() {
+    if ($mode === 'selection') handleSelection()
+    else dispatch('view')
   }
 
   const record = { checked, url: '' }
@@ -188,17 +183,20 @@
   {/if}
   <div
     class="img"
+    role="button"
+    tabindex="0"
+    aria-label={title || '查看图片'}
+    aria-pressed={$mode === 'selection' ? $checked : undefined}
     class:dim={$checked}
     class:onscreen={priority >= PHOTO_PRIORITY.visible}
     class:pending={active && !loaded && !failedImage && photo?.kind !== 'error'}
     style="aspect-ratio: {ratioCss}"
     use:longpress={{ callback: handleSelection }}
-    on:click={() => {
-      if ($mode === 'selection') {
-        if ($selectedCards >= 1) handleSelection(true)
-      } else {
-        dispatch('view')
-      }
+    on:click={activate}
+    on:keydown|self={(event) => {
+      if (event.key !== 'Enter' && event.key !== ' ') return
+      event.preventDefault()
+      if (!event.repeat) activate()
     }}
   >
     <div class="backdrop" />
@@ -258,6 +256,7 @@
     }
   }
   div.check {
+    pointer-events: none;
     padding-block-start: 0.75rem;
     padding-inline-end: 0.75rem;
     z-index: 4;
@@ -391,6 +390,7 @@
     span {
       display: -webkit-box;
       -webkit-line-clamp: 2;
+      line-clamp: 2;
       -webkit-box-orient: vertical;
       overflow: hidden;
     }

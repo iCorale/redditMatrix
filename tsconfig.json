@@ -6,6 +6,7 @@
     "moduleResolution": "bundler",
     "verbatimModuleSyntax": true,
     "isolatedModules": true,
+    "noEmit": true,
     "sourceMap": true,
     "inlineSources": true,
     "esModuleInterop": true,
@@ -15,6 +16,7 @@
     "checkJs": false,
     "baseUrl": ".",
     "paths": {
+      "fuzzy_complete": ["./fuzzy_complete/pkg/fuzzy_complete.d.ts"],
       "@assets/*": ["./src/assets/*"],
       "@components/*": ["./src/components/*"],
       "@pages/*": ["./src/pages/*"],

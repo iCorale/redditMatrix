@@ -1,6 +1,4 @@
 <script lang="ts">
-  import { onMount } from 'svelte'
-
   // icons
   import ArrowBack from '~icons/mdi/arrow-left'
   import Search from '~icons/mdi/magnify'
@@ -13,25 +11,17 @@
   import { goto, params } from '@roxi/routify'
   import { searches } from '@store/user'
 
-  let input: HTMLInputElement
-
-  onMount(async () => {
-    Promise.resolve().then(() => input.focus())
-  })
-
   // methods
   function handleSearch(e: KeyboardEvent) {
+    if (e.isComposing || e.keyCode === 229) return
     if (e.key === 'Escape') {
       $mode = 'idle'
       return
     }
     if (e.key !== 'Enter') return
     const text = $query.trim()
-    if (text && !$searches.includes(text.toLowerCase())) {
-      $searches.push(text.toLowerCase())
-      $searches.sort()
-      $searches = $searches
-    }
+    const key = text.toLowerCase()
+    if (key) searches.update(items => items.includes(key) ? items : [...items, key].sort())
     const base = `/r/${$params.subreddit}`
     $goto(text ? `${base}?q=${encodeURIComponent(text)}` : base)
     $mode = 'idle'
@@ -54,7 +44,6 @@
   <label slot="title" class="field">
     <Search />
     <input
-      bind:this={input}
       id="searchbar"
       type="search"
       enterkeyhint="search"

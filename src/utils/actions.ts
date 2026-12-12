@@ -1,11 +1,3 @@
-function absorbEvent_(event: Event) {
-  var e = event || window.event
-  e.preventDefault && e.preventDefault()
-  e.stopPropagation && e.stopPropagation()
-  e.cancelBubble = true
-  return false
-}
-
 /**
  * A removed <img> keeps its picture in use until garbage collection, and
  * Safari cannot free the decoded bitmap before then.
@@ -25,45 +17,52 @@ export function dropSource(img: HTMLImageElement) {
 
 export function longpress(
   node: HTMLElement,
-  { callback, delay = 700 }: { callback: Function; delay?: number }
+  { callback, delay = 700 }: { callback: () => void; delay?: number }
 ) {
-  let isTouching = false
+  let pressed = false
   let timer: ReturnType<typeof setTimeout> | undefined
 
-  function handleTouchStart() {
-    isTouching = true
-    if (!timer) {
-      timer = setTimeout(callback, delay)
-    }
+  function cancelTimer() {
+    clearTimeout(timer)
+    timer = undefined
   }
 
-  function handleTouchEnd(_e: Event) {
-    isTouching = false
-    if (timer) {
-      clearTimeout(timer)
+  function start(event: TouchEvent) {
+    cancelTimer()
+    if (event.touches.length !== 1 || (event.target instanceof Element && event.target.closest('button'))) return
+    pressed = false
+    timer = setTimeout(() => {
       timer = undefined
-    }
+      pressed = true
+      callback()
+    }, delay)
   }
 
-  node.addEventListener('contextmenu', (e) => {
-    if (isTouching) {
-      absorbEvent_(e)
-    }
-  })
+  function end(event: TouchEvent) {
+    // A compatibility click on release would immediately undo the selection.
+    if (pressed && event.cancelable) event.preventDefault()
+    pressed = false
+    cancelTimer()
+  }
 
-  node.addEventListener('touchstart', handleTouchStart)
-  node.addEventListener('touchend', handleTouchEnd)
-  node.addEventListener('touchmove', handleTouchEnd)
-  // node.addEventListener('mousedown', handleTouchStart)
-  // node.addEventListener('mouseup', handleTouchEnd)
+  function contextMenu(event: MouseEvent) {
+    if (pressed || timer !== undefined) event.preventDefault()
+  }
+
+  node.addEventListener('contextmenu', contextMenu)
+  node.addEventListener('touchstart', start, { passive: true })
+  node.addEventListener('touchmove', cancelTimer, { passive: true })
+  node.addEventListener('touchend', end, { passive: false })
+  node.addEventListener('touchcancel', end)
 
   return {
     destroy() {
-      node.removeEventListener('touchstart', handleTouchStart)
-      node.removeEventListener('touchend', handleTouchEnd)
-      node.removeEventListener('touchmove', handleTouchEnd)
-      // node.removeEventListener('mousedown', handleTouchStart)
-      // node.removeEventListener('mouseup', handleTouchEnd)
+      cancelTimer()
+      node.removeEventListener('contextmenu', contextMenu)
+      node.removeEventListener('touchstart', start)
+      node.removeEventListener('touchmove', cancelTimer)
+      node.removeEventListener('touchend', end)
+      node.removeEventListener('touchcancel', end)
     }
   }
 }

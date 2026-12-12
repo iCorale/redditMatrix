@@ -1,0 +1,58 @@
+import assert from 'node:assert/strict'
+import { after, before, test } from 'node:test'
+import { createServer } from 'vite'
+
+let server, getPosts
+before(async () => {
+  server = await createServer({
+    configFile: false,
+    server: { middlewareMode: true, hmr: false },
+    appType: 'custom'
+  })
+  ;({ getPosts } = await server.ssrLoadModule('/src/utils/api.ts'))
+})
+after(() => server?.close())
+
+function mockPage(t, children) {
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ data: { children } }))
+  return getPosts('space', '', '')
+}
+
+test('one malformed child must not discard neighbouring images or produce an undefined cursor', async t => {
+  const photo = { name: 't3_a', title: 'Moon', url: 'https://images.example/moon.png' }
+  const posts = await mockPage(t, [null, {}, { data: photo }, { data: { url: photo.url } }])
+  assert.deepEqual(posts.map(p => p.postName), ['t3_a'])
+})
+
+test('a page with no readable children is a retryable failure', async t => {
+  assert.equal(await mockPage(t, [{ data: { name: 't3_b' } }]), false)
+})
+
+test('an actual empty listing is the end', async t => {
+  assert.deepEqual(await mockPage(t, []), [])
+})
+
+test('missing gallery metadata is not an empty page', async t => {
+  const result = await mockPage(t, [{ data: {
+    name: 't3_album', title: 'Moon', url: 'https://www.reddit.com/gallery/album',
+    is_gallery: true, gallery_data: { items: [{ media_id: 'moon' }] }, media_metadata: {}
+  } }])
+  assert.equal(result, false)
+})
+
+test('malformed gallery previews do not hide a valid original or change its post cursor', async t => {
+  const original = 'https://i.redd.it/moon.png'
+  const posts = await mockPage(t, [{ data: {
+    name: 't3_album', title: 'Moon', url: 'https://www.reddit.com/gallery/album',
+    is_gallery: true,
+    gallery_data: { items: [null, { media_id: 'moon' }] },
+    media_metadata: {
+      moon: { status: 'valid', e: 'Image', m: 'image/png', s: { u: original, x: 900, y: 600 }, p: [{}] }
+    }
+  } }])
+  assert.equal(posts.length, 1)
+  assert.equal(posts[0].postName, 't3_album')
+  assert.equal(posts[0].fullUrl, original)
+  assert.equal(posts[0].url, original)
+  assert.equal(posts[0].id, 't3_album_moon')
+})

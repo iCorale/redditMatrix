@@ -15,27 +15,26 @@
 
   // methods
   import { getPosts, sharpCover } from '@utils/api'
-  import { onDestroy, onMount, tick } from 'svelte'
+  import { readPreference, writePreference } from '@utils/preferences'
+  import { onDestroy } from 'svelte'
 
   let cursor = ''
   let repeated = false
-  let fetching = false
+  let request: AbortController | null = null
   let feedDone = false
   let failed = false
-  // Bumped when the feed identity changes so a late response cannot append
-  // onto the next subreddit, sort, or refresh.
-  const epoch = { n: 0 }
 
   // The listing cursor belongs to the returned page, even if its last
   // post was a duplicate. A page with no additions waits for another gesture.
   async function handleNeedMore() {
-    if (fetching || feedDone) return
-    fetching = true
+    if (request || feedDone) return
+    const controller = new AbortController()
+    request = controller
     failed = repeated = false
-    const gen = epoch.n
     try {
-      const data = await getPosts($params.subreddit, $params.q ?? '', cursor, $sort, $topRange)
-      if (gen !== epoch.n) return
+      const data = await getPosts($params.subreddit, $params.q ?? '', cursor, $sort, $topRange, controller.signal)
+      // A fetch interceptor may ignore cancellation and still resolve later.
+      if (request !== controller) return
       if (data === false) {
         failed = true
         return
@@ -54,43 +53,25 @@
       if (fresh.length) $posts = [...$posts, ...fresh]
       else repeated = true
     } catch {
-      if (gen === epoch.n) failed = true
+      if (request === controller) failed = true
     } finally {
-      fetching = false
+      if (request === controller) request = null
     }
   }
 
-  async function handleKeyPress(e: KeyboardEvent) {
-    let input
-    switch (e.key) {
-      case '/':
-        e.preventDefault()
-        input = document.getElementById('searchbar')
-        if (input) {
-          if (input !== document.activeElement) {
-            input.focus()
-          }
-        } else {
-          $mode = 'search'
-          await tick()
-          input = document.getElementById('searchbar')
-          input?.focus()
-        }
-        break
-      default:
-        break
-    }
+  function cancelRequest() {
+    request?.abort()
+    request = null
+    clearTimeout(hintTimer)
   }
-  const SORT_KEY = (sub: string) => `redditMatrix:sort:${sub}`
+
+  const SORT_KEY = (sub: string) => `redditMatrix:sort:${sub.toLowerCase()}`
   const HINT_KEY = 'redditMatrix:hint:longpress'
-
-  onMount(() => {
-    document.body.addEventListener('keypress', handleKeyPress)
-  })
+  let hintTimer: ReturnType<typeof setTimeout> | undefined
 
   onDestroy(() => {
-    epoch.n++
-    document.body.removeEventListener('keypress', handleKeyPress)
+    cancelRequest()
+    $mode = 'idle'
   })
 
   // ── Sort persistence ──────────────────────────────────────────────────────
@@ -106,14 +87,14 @@
   $: if ($params.subreddit && $params.subreddit !== _activeSub) {
     // Subreddit changed (or initial load): restore saved sort, then update tracker
     _activeSub = $params.subreddit
-    const saved = localStorage.getItem(SORT_KEY(_activeSub)) as SortType | null
-    $sort = saved ?? 'hot'
+    const saved = readPreference(SORT_KEY(_activeSub)) ?? readPreference(`redditMatrix:sort:${_activeSub}`)
+    $sort = saved && ['best', 'hot', 'new', 'top', 'rising'].includes(saved) ? saved as SortType : 'hot'
   }
 
   // Persist sort — always keyed to _activeSub so a mid-navigation $sort value
   // can never be written to the wrong subreddit
   $: if (_activeSub) {
-    localStorage.setItem(SORT_KEY(_activeSub), $sort)
+    writePreference(SORT_KEY(_activeSub), $sort)
   }
 
   // Change in sort, subreddit, query, or refreshSignal clears the feed and
@@ -123,8 +104,9 @@
   let seenIdentifier = ''
   let coverTaken = false
   $: if (identifier !== seenIdentifier) {
+    if (seenIdentifier) $mode = 'idle'
     seenIdentifier = identifier
-    epoch.n += 1
+    cancelRequest()
     cursor = ''
     repeated = false
     $posts = []
@@ -137,9 +119,12 @@
     coverTaken = true
     const first = $posts.find((p) => !p.embedUrl && sharpCover(p.url)) ?? $posts.find((p) => sharpCover(p.url))
     if (first) rememberCover($params.subreddit, first.url)
-    if (navigator.maxTouchPoints > 0 && !localStorage.getItem(HINT_KEY)) {
-      localStorage.setItem(HINT_KEY, '1')
-      setTimeout(() => showToast('长按图片可以多选，再一起复制链接', undefined, 4200), 1800)
+    if (navigator.maxTouchPoints > 0 && !readPreference(HINT_KEY)) {
+      hintTimer = setTimeout(() => {
+        if ($mode !== 'idle' || document.querySelector('[role="dialog"]')) return
+        writePreference(HINT_KEY, '1')
+        showToast('长按图片可以多选，再一起复制链接', undefined, 4200)
+      }, 1800)
     }
   }
 
@@ -149,7 +134,7 @@
 <svelte:head><title>r/{$params.subreddit} · RMatrix</title></svelte:head>
 
 <div class="feed">
-  <Grid posts={$posts} done={feedDone} {fetching} on:needMore={handleNeedMore} />
+  <Grid posts={$posts} done={feedDone} fetching={request !== null} on:needMore={handleNeedMore} />
 </div>
 
 {#if empty && feedDone}
@@ -171,7 +156,7 @@
       <div class="ghost" style="aspect-ratio: 1 / {ratio}" />
     {/each}
   </div>
-{:else if fetching && !feedDone}
+{:else if request && !feedDone}
   <div class="foot"><span class="rm-spinner" /></div>
 {:else if failed}
   <div class="foot note">加载失败，继续滑动重试</div>

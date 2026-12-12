@@ -8,6 +8,7 @@
 
 <script lang="ts">
   import { searches } from '@store/user'
+  import { onDestroy } from 'svelte'
   import { mode } from '@store/app'
   import { goto, params } from '@roxi/routify'
 
@@ -17,38 +18,45 @@
   // State
   export let input: string = ''
 
-  const worker = (sharedWorker ??= createWorker())
   let items: string[] = []
+  let revision = 0
 
   interface Match {
     value: string
     score: number
   }
 
-  $: if (searches && input.trim() !== '') {
-    ;(async function () {
-      const matches: Match[] = await worker.search($searches, input)
-      items = matches.map((match) => match.value)
-    })()
-  } else {
-    items = $searches ?? []
+  async function updateMatches(history: string[], pattern: string) {
+    const request = ++revision
+    if (!pattern || !history.length) {
+      items = history
+      return
+    }
+    try {
+      const worker = (sharedWorker ??= createWorker())
+      const matches: Match[] = await worker.search(history, pattern)
+      if (request === revision) items = matches.map(match => match.value)
+    } catch {
+      if (request === revision) items = history.filter(item => item.includes(pattern.toLowerCase()))
+    }
   }
+  $: updateMatches($searches, input.trim())
+  onDestroy(() => { revision++ })
 
   // Methods
   function pick(item: string) {
-    input = item
     $goto(`/r/${$params.subreddit}?q=${encodeURIComponent(item)}`)
     $mode = 'idle'
   }
 
   function removeItem(item: string) {
-    $searches = $searches.filter((i) => item !== i)
+    searches.update(items => items.filter(i => item !== i))
   }
 </script>
 
 <CList
   on:click={({ detail: item }) => pick(item)}
-  bind:items
+  {items}
   let:item
   {removeItem}
 >

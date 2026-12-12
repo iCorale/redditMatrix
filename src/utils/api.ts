@@ -11,9 +11,9 @@ export type Post = {
    */
   postName: string
   title: string
-  /** Thumbnail / preview URL shown in the grid */
+  /** Cover or the image URL when no separate original is available. */
   url: string
-  /** Full-quality original image URL used by the lightbox (image posts only) */
+  /** Original image shared by the grid and lightbox. */
   fullUrl?: string
   /** Video source link. The grid displays the cover in url. */
   embedUrl?: string
@@ -35,13 +35,14 @@ export type Post = {
  */
 async function redditGet(
   url: string,
-  params: Record<string, string>
+  params: Record<string, string>,
+  signal?: AbortSignal
 ): Promise<any[] | false> {
   const query = new URLSearchParams(params).toString()
   const apiUrl = query ? `${url}?${query}` : url
 
   try {
-    const res = await fetch(apiUrl)
+    const res = await fetch(apiUrl, { signal })
     if (!res.ok) return false
     const json = await res.json()
     const children = json?.data?.children
@@ -163,12 +164,12 @@ const SKIP_URL_PREFIXES = [
  * Convert a single raw Reddit post into zero, one, or many Post objects.
  * Gallery posts are expanded into individual images.
  */
-function extractPosts(raw: any, subreddit: string): Post[] {
-  const item = raw.data
+function extractPosts(raw: any, subreddit: string): Post[] | false {
+  const item = raw?.data
+  if (item?.is_self) return []
+  if (typeof item?.name !== 'string' || !item.name ||
+      typeof item.url !== 'string' || !item.url) return false
   const meta = postMeta(item)
-
-  // Skip text-only posts
-  if (item.is_self) return []
 
   // Skip links back to the same subreddit's comment threads
   if (item.url.startsWith(`https://www.reddit.com/r/${subreddit}/comments`))
@@ -179,27 +180,37 @@ function extractPosts(raw: any, subreddit: string): Post[] {
   if (item.url.endsWith('.gifv')) return []
 
   // ── Gallery post (multiple images) ────────────────────────────────────────
-  if (item.is_gallery && item.gallery_data?.items && item.media_metadata) {
+  if (item.is_gallery) {
+    if (!Array.isArray(item.gallery_data?.items) || !item.media_metadata) return false
     const images: Post[] = []
+    let malformed = false
 
-    for (const { media_id, is_deleted } of item.gallery_data.items) {
-      if (is_deleted) continue
+    for (const entry of item.gallery_data.items) {
+      if (entry?.is_deleted) continue
+      if (typeof entry?.media_id !== 'string' || !entry.media_id) {
+        malformed = true
+        continue
+      }
+      const { media_id } = entry
 
       const media = item.media_metadata[media_id]
-      if (!media || media.status !== 'valid' || media.e !== 'Image') continue
+      if (!media) {
+        malformed = true
+        continue
+      }
+      if (media.status !== 'valid' || media.e !== 'Image') continue
 
-      // Grid thumbnail: use the largest CDN preview (≤ 1080px) for fast loading
-      const previews: Array<{ x: number; u: string }> = media.p ?? []
-      const bestPreview = previews.at(-1)
-      const thumbnailUrl = bestPreview
-        ? bestPreview.u.replace(/&amp;/g, '&')
-        : media.s?.u?.replace(/&amp;/g, '&')
-      if (!thumbnailUrl) continue
+      const direct = typeof media.s?.u === 'string' ? media.s.u.replace(/&amp;/g, '&') : ''
+      const preview = Array.isArray(media.p) ? media.p.at(-1)?.u : undefined
+      const thumbnailUrl = typeof preview === 'string' && preview ? preview.replace(/&amp;/g, '&') : direct
+      if (!thumbnailUrl) {
+        malformed = true
+        continue
+      }
 
-      // Lightbox original: i.redd.it direct URL, no CDN compression
+      // Both views prefer the original. Keep the preview for the community cover.
       const ext = mimeToExt(media.m)
-      const direct = media.s?.u?.replace(/&amp;/g, '&')
-      const fullUrl = direct?.includes('://i.redd.it/')
+      const fullUrl = direct.startsWith('https://i.redd.it/')
         ? direct
         : `https://i.redd.it/${media_id}.${ext}`
 
@@ -214,7 +225,7 @@ function extractPosts(raw: any, subreddit: string): Post[] {
       })
     }
 
-    return images
+    return malformed && !images.length ? false : images
   }
 
   // ── Redgifs post ───────────────────────────────────────────────────────────
@@ -279,7 +290,8 @@ export const getPosts = async (
   query: string,
   after: string,
   sort: SortType = 'hot',
-  range = 'week'
+  range = 'week',
+  signal?: AbortSignal
 ) => {
   const params: Record<string, string> = {
     restrict_sr: '1',
@@ -300,14 +312,23 @@ export const getPosts = async (
     ? `https://www.reddit.com/r/${subreddit}/search.json`
     : `https://www.reddit.com/r/${subreddit}/${sort}.json`
 
-  const posts = await redditGet(url, params)
-  if (!Array.isArray(posts)) return false
+  const posts = await redditGet(url, params, signal)
+  if (signal?.aborted || !Array.isArray(posts)) return false
 
-  const extracted = posts.flatMap((post) => extractPosts(post, subreddit))
-
-  // Drop posts where we still have no thumbnail (card would be invisible anyway).
-  // Redgifs can still be opened from the play button when the cover is missing.
-  return extracted.filter((p) => p.url || p.embedUrl)
+  const extracted: Post[] = []
+  let malformed = false
+  for (const post of posts) {
+    const items = extractPosts(post, subreddit)
+    if (items === false) {
+      malformed = true
+      continue
+    }
+    for (const item of items) {
+      if (item.url || item.embedUrl) extracted.push(item)
+    }
+  }
+  // Keep valid neighbours. An unreadable response is not an end-of-feed signal.
+  return malformed && !extracted.length ? false : extracted
 }
 
 /** Related communities from the subreddit's community info. `false` when unread. */

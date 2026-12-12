@@ -18,7 +18,7 @@
   $: showJump = $feedBound || scrollY > SHOW_THRESHOLD
   $: related = $relatedSubreddits
   $: segments = (related.length ? 1 : 0) + (showJump ? 1 : 0)
-  $: goingUp = $feedPhase === 'ended' || direction === 'up'
+  $: goingUp = scrollY > 0 && ($feedPhase === 'ended' || direction === 'up')
   $: withinOneLeap =
     typeof window !== 'undefined' && scrollY <= window.innerHeight * 6
   $: label =
@@ -34,7 +34,11 @@
 
   // The leap animation scrolls past the direction threshold. Ignore it, or one
   // tap would flip the button before the user can tap again.
-  $: if ($feedLeaping || Math.abs(scrollY - prevScrollY) > (typeof window === 'undefined' ? 800 : window.innerHeight)) {
+  $: if (scrollY <= 0) {
+    direction = 'down'
+    prevScrollY = 0
+    accumulated = 0
+  } else if ($feedLeaping || Math.abs(scrollY - prevScrollY) > (typeof window === 'undefined' ? 800 : window.innerHeight)) {
     prevScrollY = scrollY
     accumulated = 0
   } else {
@@ -84,6 +88,8 @@
 
   // A tap outside only closes the row; it should not also hit what is underneath.
   function maybeClose(event: PointerEvent) {
+    // A previous outside press may have turned into a scroll without a click.
+    swallowClick = false
     if (!open) return
     const target = event.target
     if (!(target instanceof Element)) return

@@ -6,6 +6,7 @@
 
   // props/stores
   import type { Post } from '@utils/api'
+  import { mode } from '@store/app'
   import { cardsBetween, estimatePixels, measureLayout, planWindow, type Candidate, type Layout, type Placement } from '@utils/photo/window'
   import { PHOTO_PRIORITY } from '@utils/photo/grid'
   import { clearRecent } from '@utils/photo/browser'
@@ -47,6 +48,7 @@
   let tail: Promise<void> = Promise.resolve()
   let leapFocus: number | null = null
   let leaping = false
+  let cancelGlide: (() => void) | undefined
   let layoutAfterLeap = false
   let retryOnScroll = false
 
@@ -92,6 +94,7 @@
   }
 
   function resetLightbox() {
+    cancelGlide?.()
     viewVersion++
     openedIndex = -1
     lightboxIndex = null
@@ -138,6 +141,7 @@
       preparingClick = false
       askedForLen = -1
       pending = false
+      sawFetch = false
       retryOnScroll = false
       retriedAt = -Infinity
       layout = null
@@ -195,7 +199,7 @@
   }
 
   function releaseRetry() {
-    if (leaping || lightboxIndex !== null) return
+    if (leaping || lightboxIndex !== null || $mode === 'search') return
     if (landingY !== null) {
       landingY = null
       scheduleMaintain()
@@ -459,19 +463,21 @@
     )
     return new Promise<void>((resolve) => {
       let settled = false
-      const commit = (y: number) => {
+      const commit = (y?: number) => {
         if (settled) return
         settled = true
+        cancelGlide = undefined
         window.removeEventListener('touchstart', onStop)
         window.removeEventListener('wheel', onWheel)
-        const clamped = Math.max(0, y)
-        el.style.transform = `translate3d(0, ${from - clamped}px, 0)`
+        const clamped = y === undefined ? undefined : Math.max(0, y)
+        if (clamped !== undefined) el.style.transform = `translate3d(0, ${from - clamped}px, 0)`
         anim.cancel()
-        window.scrollTo(0, clamped)
+        if (clamped !== undefined) window.scrollTo(0, clamped)
         el.style.transform = ''
         el.style.willChange = ''
         resolve()
       }
+      cancelGlide = () => commit()
       const onStop = () => commit(from - visualOffset(el))
       const onWheel = (e: WheelEvent) => {
         e.preventDefault()
@@ -517,7 +523,7 @@
         if (version !== viewVersion || window.scrollY !== start) return
         window.scrollTo(0, target)
       }
-      landingY = window.scrollY
+      if (version === viewVersion) landingY = window.scrollY
     } finally {
       leaping = false
       leapFocus = null
@@ -534,40 +540,39 @@
     }
   }
 
-  async function prepareLeap(dir: JumpDir, available: number): Promise<'jumped' | 'wait'> {
+  async function prepareLeap(dir: JumpDir, available: number, version: number): Promise<'jumped' | 'end' | 'wait'> {
+    if (version !== viewVersion) return 'wait'
     const vh = window.innerHeight || 1
     const y = window.scrollY
     if (dir === 'up') {
       await runLeap((at) => Math.max(0, at - vh * LEAP_SCREENS))
-      ended = false
-      syncPhase()
       return 'jumped'
     }
     const bottom = await extendTo(y + vh * AHEAD_SCREENS, available)
-    if (destroyed || lightboxIndex !== null || posts.length !== available) return 'wait'
+    if (version !== viewVersion || posts.length !== available) return 'wait'
     if (bottom == null || bottom < y + vh * (LEAP_SCREENS + 1)) {
       if (!done) return 'wait'
       await runLeap(() => Math.max(0, document.documentElement.scrollHeight - window.innerHeight))
-      ended = true
-      syncPhase()
-      return 'jumped'
+      return 'end'
     }
     await runLeap((at) => at + vh * LEAP_SCREENS)
-    ended = false
-    syncPhase()
     return 'jumped'
   }
 
   async function onJump(dir: JumpDir) {
     if (!posts.length || leaping || lightboxIndex !== null || (preparingClick && dir === 'down')) return
+    const version = viewVersion
     const available = posts.length
-    const result = await enqueue(() => prepareLeap(dir, available))
+    const result = await enqueue(() => prepareLeap(dir, available, version))
+    if (version !== viewVersion) return
     if (result === 'wait') {
       // Only an existing feed request can satisfy this click. Never auto-jump.
       preparingClick = fetching
       syncPhase()
       return
     }
+    ended = result === 'end'
+    syncPhase()
     scheduleMaintain()
   }
 
@@ -634,6 +639,7 @@
   }
 
   async function openLightbox(index: number) {
+    cancelGlide?.()
     const version = ++viewVersion
     saveLightbox(posts[index].id)
     openedIndex = index
@@ -856,6 +862,7 @@
   onDestroy(() => {
     destroyed = true
     viewVersion++
+    cancelGlide?.()
     resetMotion()
     clearRecent()
     bindFeedJump(null)

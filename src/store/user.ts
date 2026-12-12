@@ -1,31 +1,54 @@
-import { writable } from 'svelte/store'
+import { writable, type Updater } from 'svelte/store'
 import { Storage } from '@capacitor/storage'
 
 const root = document.documentElement
 
-async function getInitialValue<T>(key: string, set: (value: T) => void) {
-  const { value } = await Storage.get({ key })
-  value && set(JSON.parse(value))
-}
+function nativeStorageStore<T>(key: string, fallback: T, restore: (raw: unknown) => T) {
+  const store = writable(fallback)
+  let pending: Updater<T>[] | null = []
+  let writes = Promise.resolve()
 
-function nativeStorageStore<T>(key: string, default_value: T) {
-  const { subscribe, set, update } = writable(default_value)
-
-  getInitialValue(key, set).catch((err) => console.error(err))
-
-  subscribe(async (value: T) => {
-    value !== default_value &&
-      (await Storage.set({ key, value: JSON.stringify(value) }))
-  })
-
-  return {
-    subscribe,
-    set,
-    update
+  function save(next: T) {
+    // Native writes may finish out of order. A denied write must not block the next one.
+    const value = JSON.stringify(next)
+    writes = writes.then(() => Storage.set({ key, value })).catch(() => {})
   }
+
+  async function load() {
+    let initial = fallback
+    try {
+      const { value } = await Storage.get({ key })
+      if (value) initial = restore(JSON.parse(value))
+    } catch {
+      // Missing permissions or invalid JSON: keep this session in memory.
+    }
+    // Replay edits made while Capacitor was reading the previous session.
+    const edits = pending!
+    pending = null
+    const current = edits.reduce((value, edit) => edit(value), initial)
+    if (edits.length) save(current)
+    store.set(current)
+  }
+
+  function update(edit: Updater<T>) {
+    pending?.push(edit)
+    store.update(value => {
+      const next = edit(value)
+      if (!pending && next !== value) save(next)
+      return next
+    })
+  }
+
+  void load()
+  return { subscribe: store.subscribe, set: (value: T) => update(() => value), update }
 }
 
-export const subreddits = nativeStorageStore<string[]>('subreddits', [])
+function stringList(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return []
+  return [...new Set(raw.filter((item): item is string => typeof item === 'string' && !!item.trim()))]
+}
+
+export const subreddits = nativeStorageStore<string[]>('subreddits', [], stringList)
 
 export function rememberSubreddit(name: string) {
   const key = name.trim().toLowerCase()
@@ -46,10 +69,14 @@ export function restoreSubreddit(name: string, index: number) {
   })
 }
 
-export const searches = nativeStorageStore<string[]>('searches', [])
+export const searches = nativeStorageStore<string[]>('searches', [], stringList)
 
 /** First picture last seen in each subreddit, keyed by lower-case name. */
-export const covers = nativeStorageStore<Record<string, string>>('covers', {})
+export const covers = nativeStorageStore<Record<string, string>>('covers', {}, raw =>
+  raw && typeof raw === 'object' && !Array.isArray(raw)
+    ? Object.fromEntries(Object.entries(raw).filter(([, value]) => typeof value === 'string'))
+    : {}
+)
 
 export function rememberCover(name: string, url: string) {
   const key = name.trim().toLowerCase()
@@ -70,10 +97,15 @@ export type Theme = {
 
 // The old `theme` key stored the colours read at first launch. Applying those
 // would pin the page to whichever scheme the system had back then.
-export const theme = nativeStorageStore<Theme>('theme.v2', {
-  scheme: 'system',
-  accent: 'rose',
-  customAccent: ''
+const defaultTheme: Theme = { scheme: 'system', accent: 'rose', customAccent: '' }
+export const theme = nativeStorageStore<Theme>('theme.v2', defaultTheme, raw => {
+  if (!raw || typeof raw !== 'object') return defaultTheme
+  const { scheme, accent, customAccent } = raw as Partial<Theme>
+  return {
+    scheme: scheme === 'light' || scheme === 'dark' ? scheme : 'system',
+    accent: accent && ACCENTS.includes(accent) ? accent : 'rose',
+    customAccent: typeof customAccent === 'string' && /^#[\da-f]{6}$/i.test(customAccent) ? customAccent : ''
+  }
 })
 
 const systemLight =
