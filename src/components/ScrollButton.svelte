@@ -3,11 +3,11 @@
   import ChevronDown from '~icons/mdi/chevron-down'
   import HubOutline from '~icons/mdi/hub-outline'
   import { reducedMotion } from '@utils/motion'
-  import { LEAP_SCREENS } from '@utils/feed/scroll'
+  import { LEAP_SCREENS } from '@store/jump'
   import { goto } from '@roxi/routify'
   import { feedControls } from '@store/feed'
 
-  const { hasPosts, feedBound, feedLeaping, feedPhase, requestFeedJump, relatedSubreddits } = feedControls()
+  const { hasPosts, jumpStatus, requestFeedJump, relatedSubreddits } = feedControls()
 
   const SHOW_THRESHOLD = 200   // off the feed, scrollY must exceed this before the button appears
   const DIR_THRESHOLD  = 150   // cumulative px in one direction to flip the icon
@@ -18,20 +18,21 @@
   let direction: 'down' | 'up' = 'down'
 
   // Until there are cards, a local jump has no destination.
-  $: showJump = $feedBound ? $hasPosts : scrollY > SHOW_THRESHOLD
+  $: feedBound = $jumpStatus !== 'unbound'
+  $: showJump = feedBound ? $hasPosts : scrollY > SHOW_THRESHOLD
   $: related = $relatedSubreddits
   $: segments = (related.length ? 1 : 0) + (showJump ? 1 : 0)
-  $: goingUp = scrollY > 0 && ($feedPhase === 'ended' || direction === 'up')
+  $: goingUp = scrollY > 0 && ($jumpStatus === 'ended' || direction === 'up')
   $: withinOneLeap =
     typeof window !== 'undefined' && scrollY <= window.innerHeight * LEAP_SCREENS
   $: label =
-    $feedPhase === 'preparing' && !goingUp
+    $jumpStatus === 'preparing' && !goingUp
       ? '正在准备下一段'
       : goingUp
-        ? !$feedBound || withinOneLeap
+        ? !feedBound || withinOneLeap
           ? '回到顶部'
           : '往上跳一段'
-        : $feedBound
+        : feedBound
           ? '往下跳一段'
           : '滚到底部'
 
@@ -41,7 +42,7 @@
     direction = 'down'
     prevScrollY = 0
     accumulated = 0
-  } else if ($feedLeaping || Math.abs(scrollY - prevScrollY) > (typeof window === 'undefined' ? 800 : window.innerHeight)) {
+  } else if ($jumpStatus === 'leaping' || Math.abs(scrollY - prevScrollY) > (typeof window === 'undefined' ? 800 : window.innerHeight)) {
     prevScrollY = scrollY
     accumulated = 0
   } else {
@@ -62,8 +63,8 @@
   }
 
   function handleClick() {
-    if ($feedPhase === 'preparing' && !goingUp) return
-    if (!$feedBound) {
+    if ($jumpStatus === 'preparing' && !goingUp) return
+    if (!feedBound) {
       const top = goingUp ? 0 : document.documentElement.scrollHeight
       window.scrollTo({ top, behavior: reducedMotion() ? 'instant' : 'smooth' })
       return
@@ -147,9 +148,9 @@
         on:click={handleClick}
         title={label}
         aria-label={label}
-        aria-busy={$feedPhase === 'preparing'}
+        aria-busy={$jumpStatus === 'preparing'}
       >
-        {#if $feedPhase === 'preparing' && !goingUp}
+        {#if $jumpStatus === 'preparing' && !goingUp}
           <span class="spin" aria-hidden="true" />
         {:else if goingUp}
           <ChevronUp />

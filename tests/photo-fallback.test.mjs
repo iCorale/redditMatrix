@@ -465,3 +465,43 @@ test('the live pixel budget keeps visible and landing cards, then the nearest fi
   assert.deepEqual([...normal.active.keys()], [6, 1, 3])
   assert.deepEqual(normal.primes, ['img4', 'img5'])
 })
+
+test('appending to a large grid reads only the new page and preserves earlier placements', async () => {
+  const { buildLayout, reflowLayout } = await server.ssrLoadModule('/src/utils/photo/window.ts')
+  const posts = Array.from({ length: 10000 }, (_, i) => ({ width: 800, height: 50 + (i * 71) % 1300 }))
+  const learned = new Map()
+  const layout = buildLayout(posts, 1800, learned)
+  const previous = layout.byIndex.slice()
+  let reads = 0
+  for (let index = 0; index < 25; index++) posts.push({ width: 800, height: 300 + index })
+  const observed = new Proxy(posts, {
+    get(target, key) {
+      if (typeof key === 'string' && /^\d+$/.test(key)) reads++
+      return target[key]
+    }
+  })
+  reflowLayout(layout, observed, learned)
+  assert.equal(reads, 25)
+  assert.ok(previous.every((cell, i) => cell === layout.byIndex[i]))
+  assert.deepEqual(layout, buildLayout(posts, 1800, learned))
+})
+
+test('size corrections reflow the affected suffix across uneven columns', async () => {
+  const { buildLayout, reflowLayout } = await server.ssrLoadModule('/src/utils/photo/window.ts')
+  for (const width of [390, 900, 1800]) {
+    const posts = Array.from({ length: 125 }, () => ({}))
+    const learned = new Map()
+    const layout = buildLayout([], width, learned)
+    reflowLayout(layout, posts, learned)
+    for (const index of [124, 98, 65, 1, 0]) {
+      const previous = layout.byIndex.slice(0, index)
+      learned.set(index, { width: 800, height: index % 2 ? 1200 : 20 })
+      reflowLayout(layout, posts, learned, index)
+      assert.ok(previous.every((cell, i) => cell === layout.byIndex[i]))
+      assert.deepEqual(layout, buildLayout(posts, width, learned))
+    }
+    posts.length = 1
+    reflowLayout(layout, posts, learned)
+    assert.deepEqual(layout, buildLayout(posts, width, learned))
+  }
+})

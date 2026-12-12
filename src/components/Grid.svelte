@@ -1,7 +1,8 @@
 <script lang="ts">
   import { createEventDispatcher, onDestroy, onMount, tick } from 'svelte'
-  import { feedControls, type JumpDir } from '@store/feed'
-  import type { Listing, PageIntent } from '@store/listing'
+  import { feedControls } from '@store/feed'
+  import { createJump, jumpTarget, type JumpDir } from '@store/jump'
+  import { canLoadPage, nearViewerEnd, needsPage, type PageIntent, type PagePhase, type RequestKind } from '@utils/feed/paging'
   import Card from '@components/Card.svelte'
   import Lightbox from '@components/Lightbox.svelte'
 
@@ -11,31 +12,32 @@
   import { canMorph, morphPhoto } from '@utils/viewer/transition'
   import { createReturnAnchor, focusCard, preserveCardFocus, scrollToCard } from '@utils/feed/return'
   import { captureGrid, restoredTop, viewerHistory, type GridPosition } from '@store/feedHistory'
-  import { cardsBetween, buildLayout, mountedCards, GAP, MIN_CARD_HEIGHT, type Dimensions, type Layout, type Placement } from '@utils/photo/window'
+  import { buildLayout, reflowLayout, mountedCards, GAP, MIN_CARD_HEIGHT, type Dimensions, type Layout, type Placement } from '@utils/photo/window'
   import { createRetryGate } from '@utils/feed/retry'
   import { planPictures } from '@utils/feed/visibility'
-  import { glide, holdWheelUntilQuiet, jumpTarget } from '@utils/feed/scroll'
+  import { frame, moveGrid, waitForScreen } from '@utils/feed/landing'
+  import { holdWheelUntilQuiet } from '@utils/feed/scroll'
   import { clearRecent } from '@utils/photo/browser'
   import { clearIdlePhotos, primePhoto, releasePrime } from '@utils/photo/photos'
 
   export let posts: Post[]
   export let position: GridPosition | undefined = undefined
-  export let phase: Listing['phase']
-  $: failed = phase === 'failed'
-  $: repeated = phase === 'repeated'
-  $: done = phase === 'ended'
-  export let refreshing = false
-  /** Parent listing request is in flight. */
-  export let fetching = false
+  export let phase: PagePhase
+  export let busy: RequestKind
   let masonry: HTMLDivElement
 
-  const { bindFeedJump, feedLeaping, feedPhase } = feedControls()
+  const { bindFeedJump } = feedControls()
+  const jump = createJump((distance, signal) => {
+    resetMotion()
+    return moveGrid(masonry, distance, signal, currentLayout, target => {
+      leapFocus = target
+      refreshActive()
+    })
+  })
   const dispatch = createEventDispatcher<{
     needMore: Exclude<PageIntent, 'refresh'>
     cover: { rank: number; url: string }
   }>()
-
-  const AHEAD_SCREENS = 8
 
   const sizes = new Map<number, Dimensions>(position?.sizes)
   let mounted: Placement[] = []
@@ -47,19 +49,12 @@
   let targetWidth = 0
   let layout: Layout | null = null
   let destroyed = false
-  let maintainAgain = false
-  let jumpPaused = false
   let returningTo: number | null = null
   const returnAnchor = createReturnAnchor()
-  let preparingClick = false
-  let ended = false
   let sawFetch = false
   let scheduled = false
-  let tail: Promise<void> = Promise.resolve()
   let leapFocus: number | null = null
-  let leaping = false
-  let motionController: AbortController | undefined
-  let layoutAfterLeap = false
+  let changedFrom = Infinity
   let retryGesture = false
 
   const retries = createRetryGate()
@@ -83,7 +78,7 @@
     else dropMissingLightbox()
   }
 
-  $: if (restoreId && !posts.length && (done || failed)) {
+  $: if (restoreId && !posts.length && (phase === 'ended' || phase === 'failed')) {
     restoreId = undefined
     dropMissingLightbox()
   }
@@ -97,7 +92,7 @@
   }
 
   function resetLightbox() {
-    motionController?.abort()
+    jump.cancel()
     viewVersion++
     openedIndex = -1
     lightboxIndex = null
@@ -115,47 +110,29 @@
     if (!restoreId && openedIndex !== -1) void closeLightbox()
   }
 
-  const PRELOAD_THRESHOLD = 3
-  $: if (lightboxIndex !== null && posts.length && lightboxIndex >= posts.length - PRELOAD_THRESHOLD && !done) {
-    ask()
+  $: if (nearViewerEnd(lightboxIndex, posts.length) && canLoadPage(phase, busy, 'auto')) {
+    dispatch('needMore', 'auto')
   }
 
-  /** Swiping past the last picture is the user asking again after a failed page. */
   function retryFromLightbox() {
-    if (fetching || done) return
-    if (retries.take('edge', performance.now())) dispatch('needMore', 'edge')
+    if (canLoadPage(phase, busy, 'edge') && retries.take('edge', performance.now())) {
+      dispatch('needMore', 'edge')
+    }
   }
-
-  $: loadingMore = lightboxIndex !== null && !refreshing && fetching && !done && lightboxIndex === posts.length - 1
 
   // The page remounts this grid for a new data source or a successful refresh.
   // Only the visible window and a small margin have mounted cards.
   $: if (posts) scheduleMaintain()
 
   $: {
-    if (fetching) sawFetch = true
+    if (busy) sawFetch = true
     else if (sawFetch) {
       sawFetch = false
       retryGesture = false
       retries.finish()
-      if (preparingClick) preparingClick = false
-      syncPhase()
+      jump.finishRequest()
       scheduleMaintain()
     }
-  }
-
-  function syncPhase() {
-    if (typeof window === 'undefined') return
-    feedPhase.set(preparingClick ? 'preparing' : ended ? 'ended' : 'idle')
-  }
-
-  function enqueue<T>(task: () => Promise<T>): Promise<T> {
-    const run = tail.then(task, task)
-    tail = run.then(
-      () => undefined,
-      () => undefined
-    )
-    return run
   }
 
   function onWheelGesture(event: WheelEvent) {
@@ -166,8 +143,8 @@
   // A layout change can clamp scrollY after a jump. Only input from the
   // reader resumes automatic paging, never a scroll or resize notification.
   function resumeAfterJump() {
-    if (!jumpPaused || leaping || lightboxIndex !== null || $mode === 'search') return
-    jumpPaused = false
+    if (!jump.paused || jump.moving || lightboxIndex !== null || $mode === 'search') return
+    jump.resume()
     scheduleMaintain()
   }
 
@@ -188,28 +165,20 @@
 
   function releaseRetry() {
     returnAnchor.release()
-    if (leaping || lightboxIndex !== null || $mode === 'search') return
+    if (jump.moving || lightboxIndex !== null || $mode === 'search') return
     resumeAfterJump()
-    if (fetching || phase === 'ready' || done) return
+    if (phase === 'ready' || !canLoadPage(phase, busy, 'gesture')) return
     retryGesture = true
     scheduleMaintain()
   }
 
   // Merge scroll, resize and card measurements within the same frame.
   function scheduleMaintain() {
-    if (destroyed || restoringPosition || leaping || typeof window === 'undefined') return
-    if (scheduled) {
-      maintainAgain = true
-      return
-    }
+    if (scheduled || destroyed || restoringPosition || jump.moving || typeof window === 'undefined') return
     scheduled = true
     requestAnimationFrame(() => {
-      if (destroyed) return
-      maintainAgain = false
-      void enqueue(maintain).finally(() => {
-        scheduled = false
-        if (maintainAgain) scheduleMaintain()
-      })
+      scheduled = false
+      maintain()
     })
   }
 
@@ -228,7 +197,7 @@
   }
 
   function onScroll() {
-    if (leaping || lightboxIndex !== null) return
+    if (jump.moving || lightboxIndex !== null) return
     const now = performance.now()
     const y = window.scrollY
     const dt = now - previousTime
@@ -241,26 +210,27 @@
     clearTimeout(settle)
     settle = setTimeout(() => {
       resetMotion()
-      if (!leaping) refreshActive()
+      if (!jump.moving) refreshActive()
     }, 100)
     if (layout) refreshActive()
     scheduleMaintain()
-  }
-
-  function frame() {
-    return new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
   }
 
   function currentLayout() {
     if (!masonry || destroyed || !posts.length) return null
     const width = masonry.clientWidth
     if (!width) return null
-    if (!layout || layout.container !== width || layout.byIndex.length !== posts.length) {
+    if (!layout || layout.container !== width) {
       layout = buildLayout(posts, width, sizes)
-      gridHeight = layout.height
-      // Wait until the new absolute card positions are in the DOM.
-      void tick().then(returnAnchor.align)
+    } else {
+      // Keep the landing coordinates fixed until the jump settles.
+      if (jump.moving || (layout.byIndex.length === posts.length && changedFrom === Infinity)) return layout
+      reflowLayout(layout, posts, sizes, changedFrom)
     }
+    changedFrom = Infinity
+    gridHeight = layout.height
+    // Wait until the new absolute card positions are in the DOM.
+    void tick().then(returnAnchor.align)
     return layout
   }
 
@@ -280,37 +250,24 @@
     scheduleMaintain()
   }
 
-  function placedBottom() {
+  function gridBottom() {
     const measured = currentLayout()
-    return measured ? measured.height + masonry.getBoundingClientRect().top + window.scrollY : null
+    return measured ? measured.height + masonry.getBoundingClientRect().top : null
   }
 
-  function ask(fromGesture = false) {
-    if (destroyed || done || fetching) return
-    if (phase === 'ready') dispatch('needMore', 'auto')
-    else if (fromGesture && retries.take('gesture', performance.now())) dispatch('needMore', 'gesture')
-  }
-
-  async function maintain() {
+  function maintain() {
     const fromGesture = retryGesture
     retryGesture = false
-    if (destroyed || leaping || document.hidden || lightboxIndex !== null) return
+    if (destroyed || jump.moving || document.hidden || lightboxIndex !== null) return
     const vh = window.innerHeight || 1
-    if (posts.length === 0) {
-      ask(fromGesture)
-      refreshActive()
-      return
-    }
-    const target = window.scrollY + vh * AHEAD_SCREENS
-    const bottom = placedBottom()
-    if (bottom != null && bottom < target && !jumpPaused) ask(fromGesture)
-    if (ended) {
-      const gap = (bottom ?? 0) - window.scrollY - vh
-      if (gap > vh) {
-        ended = false
-        syncPhase()
+    const remaining = gridBottom()
+    if (!jump.paused && needsPage(remaining, vh, posts.length)) {
+      if (canLoadPage(phase, busy, 'auto')) dispatch('needMore', 'auto')
+      else if (fromGesture && canLoadPage(phase, busy, 'gesture') && retries.take('gesture', performance.now())) {
+        dispatch('needMore', 'gesture')
       }
     }
+    if (remaining !== null && remaining > 2 * vh) jump.leaveEnd()
     refreshActive()
   }
 
@@ -361,7 +318,7 @@
       mounted = next
     }
     targetWidth = Math.ceil((measured.columns.length === 1 ? innerWidth : measured.width) * devicePixelRatio)
-    const plan = planPictures(measured, posts, top, vh, focus, restoring, restoring || leaping ? 0 : forecast, targetWidth)
+    const plan = planPictures(measured, posts, top, vh, focus, restoring, restoring || jump.moving ? 0 : forecast, targetWidth)
     if (!sameActivity(active, plan.active)) active = plan.active
     syncPrimes(plan.primes)
   }
@@ -375,103 +332,20 @@
     if (document.hidden) { clearIdlePhotos(); clearRecent() }
   }
 
-  async function runLeap(targetFor: (y: number) => number) {
-    const version = viewVersion
-    motionController = new AbortController()
-    const root = document.documentElement
-    const prevAnchor = root.style.overflowAnchor
-    root.style.overflowAnchor = 'none'
-    resetMotion()
-    leaping = true
-    leapFocus = targetFor(window.scrollY)
-    feedLeaping.set(true)
-    if (masonry) masonry.style.willChange = 'transform'
-    try {
-      refreshActive()
-      await tick()
-      await frame()
-      if (destroyed || version !== viewVersion || !masonry) return
-      const target = targetFor(window.scrollY)
-      if (target !== leapFocus) {
-        leapFocus = target
-        refreshActive()
-        await tick()
-      }
-      const measured = currentLayout()
-      const top = -masonry.getBoundingClientRect().top
-      const destination = top + target - window.scrollY
-      const path = measured && [...cardsBetween(measured, Math.min(top, destination), Math.max(top, destination) + innerHeight)]
-      // A compositor animation cannot fill in cards that have no mounted image.
-      if (path?.every(card => cardReady(card.index))) await glide(masonry, target, motionController.signal)
-      else {
-        const start = window.scrollY
-        await waitForScreen(destination, 200)
-        if (version !== viewVersion || window.scrollY !== start) return
-        window.scrollTo(0, target)
-      }
-      if (version === viewVersion) jumpPaused = true
-    } finally {
-      leaping = false
-      leapFocus = null
-      feedLeaping.set(false)
-      await tick()
-      if (layoutAfterLeap) {
-        layoutAfterLeap = false
-        layout = null
-        await frame()
-      }
-      refreshActive()
-      if (masonry) masonry.style.willChange = ''
-      root.style.overflowAnchor = prevAnchor
-    }
-  }
-
-  async function prepareLeap(dir: JumpDir, available: number, version: number): Promise<'jumped' | 'end' | 'wait'> {
-    if (version !== viewVersion) return 'wait'
-    if (posts.length !== available) return 'wait'
-    const destination = jumpTarget(dir, window.scrollY, innerHeight, placedBottom(), done)
-    if (destination === 'wait') return 'wait'
-    if (destination === 'end') {
-      await runLeap(() => Math.max(0, document.documentElement.scrollHeight - innerHeight))
-      return 'end'
-    }
-    await runLeap(at => Math.max(0, at + destination))
-    return 'jumped'
-  }
-
   async function onJump(dir: JumpDir) {
-    if (!posts.length || leaping || lightboxIndex !== null || (preparingClick && dir === 'down')) return
+    if (!posts.length || jump.moving || lightboxIndex !== null) return
     returnAnchor.release()
-    const version = viewVersion
-    const available = posts.length
-    const result = await enqueue(() => prepareLeap(dir, available, version))
-    if (version !== viewVersion) return
-    if (result === 'wait') {
-      // Only an existing feed request can satisfy this click. Never auto-jump.
-      preparingClick = fetching
-      if (!fetching) showToast(failed ? '加载失败，继续滑动重试' : '可跳过的图片不足，继续滑动浏览')
-      syncPhase()
+    const target = jumpTarget(dir, gridBottom(), innerHeight, phase === 'ended')
+    const result = await jump.run(target, busy !== null)
+    if (destroyed) return
+    if (target === 'wait') {
+      if (result === 'short') showToast(phase === 'failed' ? '加载失败，继续滑动重试' : '可跳过的图片不足，继续滑动浏览')
       return
     }
-    ended = result === 'end'
-    if (ended) showToast('已经到底了')
-    syncPhase()
+    leapFocus = null
+    if (result === 'end') showToast('已经到底了')
+    refreshActive()
     scheduleMaintain()
-  }
-
-  function cardReady(index: number) {
-    return !!document.getElementById(`card-${index}`)?.querySelector('.shown, .image-error')
-  }
-
-  async function waitForScreen(top: number, ms: number) {
-    const measured = currentLayout()
-    if (!measured) return
-    const cards = [...cardsBetween(measured, top, top + innerHeight)]
-    const deadline = performance.now() + ms
-    const version = viewVersion
-    while (version === viewVersion && performance.now() < deadline && cards.some(card => !cardReady(card.index))) {
-      await frame()
-    }
   }
 
   function handleCardLoad(i: number, e: CustomEvent<{ url: string; width: number; height: number }>) {
@@ -481,14 +355,14 @@
     const { width, height } = e.detail
     if ((!post.width || !post.height) && !sizes.has(i) && width > 0 && height > 0) {
       sizes.set(i, { width, height })
-      if (leaping) layoutAfterLeap = true
-      else invalidateLayout()
-    } else if (!leaping) refreshActive()
+      changedFrom = Math.min(changedFrom, i)
+      scheduleMaintain()
+    } else if (!jump.moving) refreshActive()
   }
 
   async function openLightbox(index: number) {
     returnAnchor.release()
-    motionController?.abort()
+    jump.cancel()
     const version = ++viewVersion
     viewer.open(posts[index].id)
     openedIndex = index
@@ -555,7 +429,8 @@
     refreshActive(idx, true, returningTo)
     await tick()
     const offset = moved ? destination.top + (destination.height - innerHeight) / 2 : 0
-    await waitForScreen(offset - masonry.getBoundingClientRect().top, 120)
+    if (version !== viewVersion) return
+    await waitForScreen(currentLayout(), offset - masonry.getBoundingClientRect().top, 120, () => version === viewVersion)
     if (version !== viewVersion) return
     if (e?.detail?.gesture !== 'drag' && (await morphBack(idx, initial, version))) {
       if (version === viewVersion) scheduleMaintain()
@@ -583,9 +458,7 @@
       if (layout?.container !== masonry.clientWidth) invalidateLayout()
     })
     observer.observe(masonry)
-    const unbind = bindFeedJump((dir) => {
-      void onJump(dir)
-    })
+    const unbind = bindFeedJump(onJump, jump.status)
     if (position) void restorePosition(position)
     else scheduleMaintain()
     return () => {
@@ -598,7 +471,7 @@
     destroyed = true
     returnAnchor.release()
     viewVersion++
-    motionController?.abort()
+    jump.cancel()
     resetMotion()
     clearRecent()
     syncPrimes([])
@@ -647,11 +520,9 @@
   <Lightbox
     {posts}
     bind:currentIndex={lightboxIndex}
-    {loadingMore}
-    {failed}
-    {repeated}
+    {phase}
+    {busy}
     bind:revealingGrid
-    {done}
     on:close={closeLightbox}
     on:edge={retryFromLightbox}
   />

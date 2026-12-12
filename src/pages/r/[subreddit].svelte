@@ -5,7 +5,8 @@
   import { beforeUrlChange, goto, params } from '@roxi/routify'
   import { mode, savedSort } from '@store/app'
   import { feedControls } from '@store/feed'
-  import { createListing, type FeedSource, type PageIntent } from '@store/listing'
+  import { createListing, type FeedSource } from '@store/listing'
+  import type { PageIntent } from '@utils/feed/paging'
   import { feedEntry, readVisit, saveVisit, type GridPosition } from '@store/feedHistory'
   import { rememberCover, rememberSubreddit } from '@store/user'
   import { showToast } from '@store/toast'
@@ -137,8 +138,7 @@
 
 <div class="feed">
   {#key revision}
-    <Grid bind:this={grid} posts={list.posts} phase={list.phase} {position} {refreshing}
-      fetching={busy !== null}
+    <Grid bind:this={grid} posts={list.posts} phase={list.phase} {position} {busy}
       on:cover={loadedCover} on:needMore={e => loadPage(e.detail)} />
   {/key}
   {#if refreshing && !empty}

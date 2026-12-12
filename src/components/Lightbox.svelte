@@ -21,6 +21,7 @@
   import { releaseImage } from '@utils/actions'
   import { readPreference, writePreference } from '@utils/preferences'
   import VideoPlayer from './VideoPlayer.svelte'
+  import { viewerEdge, type PagePhase, type RequestKind } from '@utils/feed/paging'
   import { createWheel } from '@utils/viewer/wheel'
   import { viewerShortcut } from '@utils/viewer/keyboard'
   import { beginZoom, isDoubleTap, swipe, touchPair } from '@utils/viewer/gestures'
@@ -37,13 +38,12 @@
   export let posts: Post[] = []
   export let currentIndex: number = 0
   export let revealingGrid = false
-  /** True while the parent is fetching the next batch in the background */
-  export let loadingMore: boolean = false
-  /** The listing has no more posts. */
-  export let done: boolean = false
-  export let failed = false
-  export let repeated = false
+  export let phase: PagePhase
+  export let busy: RequestKind
 
+  $: done = phase === 'ended'
+  $: edge = viewerEdge(phase, busy, currentIndex, posts.length)
+  $: atEnd = edge !== 'away'
   $: current   = posts[currentIndex]
   let draggingTimeline = false
   let player: VideoPlayer
@@ -132,7 +132,7 @@
       flashHint('已经是第一张')
       return
     }
-    if (loadingMore) return
+    if (busy) return
     showEdgeNotice(edgeNotice)
     if (!done) dispatch('edge')
   }
@@ -680,11 +680,10 @@
   $: useZones = finePointer && !embedUrl
   $: arrowsHidden = !finePointer && swipedOnce
   $: atStart = currentIndex <= 0
-  $: atEnd = currentIndex >= posts.length - 1
-  $: edgeNotice = !atEnd || isZoomed || loadingMore ? ''
-    : done ? '已经是最后一张'
-    : failed ? '下一页未能载入，再向后翻重试'
-    : repeated ? '本页没有新增图片，再向后翻继续'
+  $: edgeNotice = isZoomed ? ''
+    : edge === 'ended' ? '已经是最后一张'
+    : edge === 'failed' ? '下一页未能载入，再向后翻重试'
+    : edge === 'repeated' ? '本页没有新增图片，再向后翻继续'
     : ''
   // Show the outcome in the viewer, then uncover the picture again. A retry
   // or moving away clears the previous message as soon as its state changes.
@@ -800,7 +799,7 @@
     <button class="nav-zone left chrome" class:end={atStart} on:click={prev} title="上一张" aria-label="上一张">
       <span class="nav-face"><ChevronLeft /></span>
     </button>
-    {#if atEnd && loadingMore}
+    {#if edge === 'loading'}
       <div class="nav-zone right loading" role="status" aria-label="正在加载更多">
         <span class="nav-face"><span class="btn-spinner" /></span>
       </div>
@@ -813,7 +812,7 @@
     <button class="nav-btn left chrome" class:end={atStart} on:click={prev} title="上一张" aria-label="上一张">
       <ChevronLeft />
     </button>
-    {#if atEnd && loadingMore}
+    {#if edge === 'loading'}
       <button class="nav-btn right" disabled title="正在加载更多" aria-label="正在加载更多">
         <span class="btn-spinner" />
       </button>

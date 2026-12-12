@@ -1,6 +1,6 @@
 <script lang="ts">
   import { feedControls } from '@store/feed'
-  const { feedLeaping } = feedControls()
+  const { jumpStatus } = feedControls()
 
   /** Keep the bar on screen, e.g. while typing or selecting. */
   export let pinned = false
@@ -21,7 +21,7 @@
       travel = 0
       return
     }
-    if ($feedLeaping) return
+    if ($jumpStatus === 'leaping') return
     if (Math.sign(delta) !== Math.sign(travel)) travel = 0
     travel += delta
     if (travel > TRAVEL) hidden = true

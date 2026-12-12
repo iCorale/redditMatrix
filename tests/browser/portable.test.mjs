@@ -230,3 +230,24 @@ test('repeated long scrolls keep the grid and live image URLs bounded', async t 
   assert.ok(stats.peak <= 96)
   assert.equal(await page.locator('#card-1920').count(), 0)
 })
+
+test('switching sort while preparing a jump leaves the new grid in control', async t => {
+  const { page, calls, open } = await fixture(t, (_, url) =>
+    rows(80, url.pathname.endsWith('/new.json') ? 'new' : 'sky'))
+  await open()
+  await page.waitForSelector('#card-0 img.shown[alt="sky0"]')
+  const jump = page.locator('.scroll-btn')
+  await jump.waitFor()
+  // Switch within the same task, before the landing frame of the old grid.
+  await page.getByRole('tab', { name: '新', exact: true }).evaluate(tab => {
+    document.querySelector('.scroll-btn').click()
+    tab.click()
+  })
+  await page.waitForSelector('#card-0 img.shown[alt="new0"]')
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+  assert.equal(await page.evaluate(() => scrollY), 0)
+  assert.notEqual(await page.evaluate(() => document.documentElement.style.overflowAnchor), 'none')
+  await jump.click()
+  await page.waitForFunction(() => scrollY === innerHeight * 6)
+  assert.deepEqual(calls.map(url => url.pathname), ['/r/space/best.json', '/r/space/new.json'])
+})

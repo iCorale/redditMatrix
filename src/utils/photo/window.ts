@@ -22,13 +22,29 @@ export function buildLayout(
   const count = Math.max(1, Math.ceil(container / 720))
   const width = (container - GAP * (count - 1)) / count
   const columns: Placement[][] = Array.from({ length: count }, () => [])
-  const byIndex: Placement[] = []
-  const heights = Array<number>(count).fill(0)
-  for (let index = 0; index < posts.length; index++) {
+  const layout: Layout = { columns, byIndex: [], height: 0, width, container }
+  reflowLayout(layout, posts, learned)
+  return layout
+}
+
+// A grid owns its layout until the source or column width changes. Appending
+// a page starts at the old tail. A learned size can only affect its suffix.
+export function reflowLayout(
+  layout: Layout, posts: readonly Dimensions[], learned: ReadonlyMap<number, Dimensions>,
+  changedFrom = layout.byIndex.length
+) {
+  const { columns, byIndex, width } = layout
+  const start = Math.min(changedFrom, byIndex.length, posts.length)
+  byIndex.length = start
+  const heights = columns.map(column => {
+    while (column.length && column[column.length - 1].index >= start) column.pop()
+    return column.length ? column[column.length - 1].bottom + GAP : 0
+  })
+  for (let index = start; index < posts.length; index++) {
     const size = learned.get(index) ?? posts[index]
     const ratio = size.width && size.height ? size.height / size.width : 1
     let column = 0
-    for (let c = 1; c < count; c++) if (heights[c] < heights[column]) column = c
+    for (let c = 1; c < columns.length; c++) if (heights[c] < heights[column]) column = c
     const top = heights[column]
     const bottom = top + Math.max(MIN_CARD_HEIGHT, width * ratio)
     const placement = { index, column, row: columns[column].length, top, bottom }
@@ -36,7 +52,7 @@ export function buildLayout(
     byIndex.push(placement)
     heights[column] = bottom + GAP
   }
-  return { columns, byIndex, height: Math.max(...heights), width, container }
+  layout.height = Math.max(...heights)
 }
 
 // Keep the current and destination windows separate on long jumps. Grouping

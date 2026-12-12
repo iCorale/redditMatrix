@@ -1,13 +1,4 @@
-import type { JumpDir } from '@store/feed'
 import { reducedMotion } from '../motion'
-
-export const LEAP_SCREENS = 6
-
-export function jumpTarget(dir: JumpDir, y: number, vh: number, bottom: number | null, done: boolean) {
-  if (dir === 'up') return -vh * LEAP_SCREENS
-  if (bottom === null || bottom < y + vh * (LEAP_SCREENS + 1)) return done ? 'end' : 'wait'
-  return vh * LEAP_SCREENS
-}
 
 function visualOffset(el: HTMLElement) {
   const raw = getComputedStyle(el).transform
@@ -20,6 +11,7 @@ function visualOffset(el: HTMLElement) {
  * Per-frame scrollTo runs on the main thread and drops frames once images are heavy.
  */
 export function glide(el: HTMLElement, to: number, signal: AbortSignal) {
+  if (signal.aborted) return Promise.resolve()
   const from = window.scrollY
   const delta = to - from
   if (!el || Math.abs(delta) < 2 || reducedMotion()) {

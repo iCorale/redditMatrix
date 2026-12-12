@@ -1,4 +1,5 @@
 import { writable } from 'svelte/store'
+import { canLoadPage, type PageIntent, type PagePhase, type RequestKind } from '../utils/feed/paging'
 import type { Post, SortType, TopRange } from '@utils/api'
 
 export type FeedSource = {
@@ -8,14 +9,12 @@ export type FeedSource = {
   range?: TopRange
 }
 
-export type PageIntent = 'auto' | 'gesture' | 'edge' | 'refresh'
 export type Listing = {
   posts: Post[]
   cursor: string
   // A failed refresh can leave a valid list, but must not start another fetch.
-  phase: 'ready' | 'failed' | 'repeated' | 'ended' | 'paused'
+  phase: PagePhase
 }
-type RequestKind = 'next' | 'refresh' | null
 type ReadPage = (source: FeedSource, cursor: string, signal: AbortSignal) => Promise<Post[] | false>
 
 export function createListing(readPage: ReadPage, onRefresh?: () => void) {
@@ -41,14 +40,9 @@ export function createListing(readPage: ReadPage, onRefresh?: () => void) {
   }
 
   async function load(intent: PageIntent) {
-    if (!source) return
+    if (!source || !canLoadPage(list.phase, busy, intent)) return
     const refresh = intent === 'refresh'
-    if (refresh) {
-      if (busy === 'refresh') return
-      abort()
-    } else if (busy || list.phase === 'ended' || (intent === 'auto' && list.phase !== 'ready')) {
-      return
-    }
+    if (refresh) abort()
 
     const after = refresh ? '' : list.cursor
     const controller = new AbortController()
