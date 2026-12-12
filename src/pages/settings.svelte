@@ -89,9 +89,9 @@
   <section class="preview">
     <h2>预览</h2>
     <div class="sample">
-      <span class="pill on">热门</span>
-      <span class="pill">最新</span>
-      <span class="pill">排行</span>
+      <span class="pill on">最佳</span>
+      <span class="pill">热门</span>
+      <span class="pill">新</span>
       <span class="spinner rm-spinner" />
     </div>
   </section>

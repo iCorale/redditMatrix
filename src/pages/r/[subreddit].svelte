@@ -8,10 +8,9 @@
 
   // props/stores
   import { goto, params } from '@roxi/routify'
-  import { mode, posts, sort, refreshSignal, topRange } from '@store/app'
+  import { mode, posts, savedSort, sort, refreshSignal, topRange } from '@store/app'
   import { rememberCover, rememberSubreddit } from '@store/user'
   import { showToast } from '@store/toast'
-  import type { SortType } from '@utils/api'
 
   // methods
   import { getPosts, getRedgifsMedia, redgifsSlug, sharpCover } from '@utils/api'
@@ -72,7 +71,6 @@
     clearTimeout(hintTimer)
   }
 
-  const SORT_KEY = (sub: string) => `redditMatrix:sort:${sub.toLowerCase()}`
   const HINT_KEY = 'redditMatrix:hint:longpress'
   let hintTimer: ReturnType<typeof setTimeout> | undefined
 
@@ -81,28 +79,9 @@
     $mode = 'idle'
   })
 
-  // ── Sort persistence ──────────────────────────────────────────────────────
-  // Problem: routify reuses the same component instance when navigating between
-  // subreddits (only $params changes). A naive "$: save $sort" would write the
-  // *previous* subreddit's sort into the *new* subreddit's key before the
-  // restore runs, corrupting stored preferences.
-  //
-  // Fix: track which subreddit is "active". When it changes, restore first,
-  // then let subsequent $sort changes save to the correct key.
-  let _activeSub = ''
-
-  $: if ($params.subreddit && $params.subreddit !== _activeSub) {
-    // Subreddit changed (or initial load): restore saved sort, then update tracker
-    _activeSub = $params.subreddit
-    const saved = readPreference(SORT_KEY(_activeSub)) ?? readPreference(`redditMatrix:sort:${_activeSub}`)
-    $sort = saved && ['best', 'hot', 'new', 'top', 'rising'].includes(saved) ? saved as SortType : 'hot'
-  }
-
-  // Persist sort — always keyed to _activeSub so a mid-navigation $sort value
-  // can never be written to the wrong subreddit
-  $: if (_activeSub) {
-    writePreference(SORT_KEY(_activeSub), $sort)
-  }
+  // Routify reuses this page when navigating between communities.
+  $: subreddit = $params.subreddit
+  $: if (subreddit) $sort = savedSort(subreddit)
 
   // Change in sort, subreddit, query, or refreshSignal clears the feed and
   // starts again from the first page.

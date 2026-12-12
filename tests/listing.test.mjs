@@ -18,6 +18,25 @@ function mockPage(t, children) {
   return getPosts('space', '', '')
 }
 
+test('Best omits time and Top keeps its time range on later pages', async t => {
+  const requests = []
+  t.mock.method(globalThis, 'fetch', async input => {
+    const { pathname, searchParams } = new URL(input)
+    requests.push([pathname, searchParams.get('t'), searchParams.get('after')])
+    return Response.json({ data: { children: [] } })
+  })
+  await getPosts('space', '', '')
+  await getPosts('space', '', '', 'top')
+  await getPosts('space', '', 't3_moon', 'top', 'hour')
+  await getPosts('space', '', '', 'best', 'hour')
+  assert.deepEqual(requests, [
+    ['/r/space/best.json', null, null],
+    ['/r/space/top.json', 'day', null],
+    ['/r/space/top.json', 'hour', 't3_moon'],
+    ['/r/space/best.json', null, null]
+  ])
+})
+
 test('one malformed child must not discard neighbouring images or produce an undefined cursor', async t => {
   const photo = { name: 't3_a', title: 'Moon', url: 'https://images.example/moon.png' }
   const posts = await mockPage(t, [null, {}, { data: photo }, { data: { url: photo.url } }])

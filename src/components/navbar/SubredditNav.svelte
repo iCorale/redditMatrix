@@ -20,11 +20,11 @@
   import AppBar from './AppBar.svelte'
 
   // props/stores
-  import { mode, sort, refreshSignal, topRange, TOP_RANGES, type TopRange } from '@store/app'
+  import { mode, sort, refreshSignal, topRange, chooseSort, chooseTopRange } from '@store/app'
   import { relatedSubreddits } from '@store/feed'
   import { showToast } from '@store/toast'
   import { goto, params } from '@roxi/routify'
-  import { getRelated, type SortType } from '@utils/api'
+  import { getRelated, SORTS, TOP_RANGES, type SortType, type TopRange } from '@utils/api'
 
   let relatedFor = ''
 
@@ -57,20 +57,21 @@
     relatedSubreddits.set([])
   })
 
-  const sortOptions: { value: SortType; label: string; icon: typeof StarOutline }[] = [
-    { value: 'hot', label: '热门', icon: Fire },
-    { value: 'new', label: '最新', icon: ClockOutline },
-    { value: 'top', label: '排行', icon: TrophyOutline },
-    { value: 'rising', label: '上升', icon: TrendingUp },
-    { value: 'best', label: '推荐', icon: StarOutline }
-  ]
+  const sortOptions: Record<SortType, { label: string; icon: typeof StarOutline }> = {
+    best: { label: '最佳', icon: StarOutline },
+    hot: { label: '热门', icon: Fire },
+    new: { label: '新', icon: ClockOutline },
+    top: { label: '最受欢迎', icon: TrophyOutline },
+    rising: { label: '热度增加', icon: TrendingUp }
+  }
 
   const rangeLabels: Record<TopRange, string> = {
+    hour: '现在',
     day: '今天',
     week: '本周',
     month: '本月',
     year: '今年',
-    all: '全部'
+    all: '所有时间'
   }
 
   function pickSort(value: SortType) {
@@ -79,14 +80,14 @@
       window.scrollTo(0, 0)
       showToast('已刷新')
     } else {
-      $sort = value
+      chooseSort($params.subreddit, value)
       window.scrollTo(0, 0)
     }
   }
 
   function pickRange(value: TopRange) {
     if ($topRange === value) return
-    $topRange = value
+    chooseTopRange(value)
     window.scrollTo(0, 0)
   }
 
@@ -133,15 +134,16 @@
 
   <div slot="below" class="below">
     <div class="sorts" role="tablist">
-      {#each sortOptions as option (option.value)}
+      {#each SORTS as value (value)}
+        {@const option = sortOptions[value]}
         <button
           type="button"
           role="tab"
           class="sort"
-          class:active={$sort === option.value}
-          aria-selected={$sort === option.value}
-          title={$sort === option.value ? '再点一次刷新' : option.label}
-          on:click={() => pickSort(option.value)}
+          class:active={$sort === value}
+          aria-selected={$sort === value}
+          title={$sort === value ? '再点一次刷新' : option.label}
+          on:click={() => pickSort(value)}
         >
           <svelte:component this={option.icon} />
           {option.label}
@@ -155,6 +157,8 @@
             type="button"
             class="range"
             class:active={$topRange === range}
+            aria-pressed={$topRange === range}
+            title={range === 'hour' ? '过去一小时' : undefined}
             on:click={() => pickRange(range)}>{rangeLabels[range]}</button
           >
         {/each}
@@ -276,6 +280,21 @@
       border-color: var(--accent-color);
       color: var(--accent-color);
       background: var(--accent-soft);
+    }
+  }
+  @media (max-width: 32rem) {
+    .sort,
+    .range {
+      flex: 1 0 auto;
+      justify-content: center;
+      min-width: 2.25rem;
+      padding: 0 0.25rem;
+      gap: 0.2rem;
+    }
+  }
+  @media (max-width: 24rem) {
+    .sort :global(svg) {
+      display: none;
     }
   }
 </style>

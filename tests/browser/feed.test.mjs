@@ -152,6 +152,78 @@ test('failure and repeated pages wait for a gesture, only an empty page ends the
   assert.equal(calls.length, 4)
 })
 
+test('community sorts follow Reddit and only Top has a time filter', async t => {
+  const { page, calls, open } = await fixture(t, () => [])
+  await open()
+  const empty = page.getByText('这里没有可以显示的图片')
+  await empty.waitFor()
+  const labels = selector => page.locator(selector).evaluateAll(items => items.map(el => el.innerText.trim()))
+  assert.deepEqual(await labels('.sort'), ['最佳', '热门', '新', '最受欢迎', '热度增加'])
+  assert.deepEqual(await labels('.sort.active'), ['最佳'])
+  assert.equal(calls[0].pathname, '/r/space/best.json')
+  assert.equal(calls[0].searchParams.has('t'), false)
+  assert.equal(await page.locator('.ranges').count(), 0)
+
+  await page.getByRole('tab', { name: '最受欢迎' }).click()
+  await empty.waitFor()
+  assert.deepEqual(await labels('.range'), ['现在', '今天', '本周', '本月', '今年', '所有时间'])
+  assert.deepEqual(await labels('.range.active'), ['今天'])
+  assert.equal(calls[1].pathname, '/r/space/top.json')
+  assert.equal(calls[1].searchParams.get('t'), 'day')
+  for (const width of [320, 360, 375, 390, 414]) {
+    await page.setViewportSize({ width, height: 720 })
+    const overflow = await page.locator('.sorts, .ranges').evaluateAll(rows =>
+      rows.map(row => row.scrollWidth - row.clientWidth))
+    assert.deepEqual(overflow, [0, 0], 'overflow at ' + width + 'px')
+  }
+
+  const ranges = { 现在: 'hour', 本周: 'week', 本月: 'month', 今年: 'year', 所有时间: 'all' }
+  for (const [name, range] of Object.entries(ranges)) {
+    await page.getByRole('button', { name, exact: true }).click()
+    await empty.waitFor()
+    assert.equal(calls.at(-1).searchParams.get('t'), range)
+  }
+  const sorts = { 热度增加: 'rising', 热门: 'hot', 新: 'new', 最佳: 'best' }
+  for (const [name, sort] of Object.entries(sorts)) {
+    await page.getByRole('tab', { name, exact: true }).click()
+    await empty.waitFor()
+    assert.equal(calls.at(-1).pathname, '/r/space/' + sort + '.json')
+    assert.equal(calls.at(-1).searchParams.has('t'), false)
+    assert.equal(await page.locator('.ranges').count(), 0)
+  }
+})
+
+test('old automatic defaults give way to Best and Today while manual choices survive reload', async t => {
+  const { page, calls, open } = await fixture(t, () => [])
+  await page.addInitScript(() => {
+    localStorage.setItem('redditMatrix:sort:space', 'hot')
+    localStorage.setItem('redditMatrix:sort:moon', 'new')
+    localStorage.setItem('redditMatrix:top-range', 'week')
+  })
+  const empty = page.getByText('这里没有可以显示的图片')
+  await open()
+  await empty.waitFor()
+  assert.equal(calls[0].pathname, '/r/space/best.json')
+  await page.getByRole('tab', { name: '最受欢迎' }).click()
+  await empty.waitFor()
+  assert.equal(calls.at(-1).searchParams.get('t'), 'day')
+  await page.getByRole('button', { name: '本周' }).click()
+  await empty.waitFor()
+  await page.reload()
+  await empty.waitFor()
+  assert.equal(calls.at(-1).pathname, '/r/space/top.json')
+  assert.equal(calls.at(-1).searchParams.get('t'), 'week')
+  await page.getByRole('tab', { name: '热门' }).click()
+  await empty.waitFor()
+  await page.goto(origin + '/redditMatrix/r/moon')
+  await empty.waitFor()
+  assert.equal(calls.at(-1).pathname, '/r/moon/new.json')
+  await open()
+  await empty.waitFor()
+  assert.equal(calls.at(-1).pathname, '/r/space/hot.json')
+  assert.equal(calls.length, 7)
+})
+
 test('switching sort starts a new page even if an interceptor ignores cancellation', async t => {
   let finish
   const slow = new Promise(resolve => { finish = resolve })
@@ -161,15 +233,15 @@ test('switching sort starts a new page even if an interceptor ignores cancellati
   })
   await page.addInitScript(() => {
     const original = window.fetch.bind(window)
-    window.fetch = (input, options) => String(input).includes('/hot.json')
+    window.fetch = (input, options) => String(input).includes('/best.json')
       ? original(input) : original(input, options)
   })
-  const initial = page.waitForRequest(request => request.url().includes('/hot.json'))
-  const late = page.waitForResponse(response => response.url().includes('/hot.json'))
+  const initial = page.waitForRequest(request => request.url().includes('/best.json'))
+  const late = page.waitForResponse(response => response.url().includes('/best.json'))
   await open()
   await initial
   try {
-    await page.getByRole('tab', { name: '最新' }).click()
+    await page.getByRole('tab', { name: '新', exact: true }).click()
     await page.waitForSelector('#card-0 img[alt="new0"]')
   } finally {
     finish(rows(60, 'old'))
@@ -182,7 +254,7 @@ test('switching sort starts a new page even if an interceptor ignores cancellati
 
 test('blocked storage does not cause a blank page or prevent changing sort', async t => {
   const { page, calls, open } = await fixture(t, (_, url) =>
-    rows(60, url.pathname.endsWith('/new.json') ? 'new' : 'hot'))
+    rows(60, url.pathname.endsWith('/new.json') ? 'new' : 'best'))
   await page.addInitScript(() => {
     Object.defineProperty(window, 'localStorage', {
       get() { throw new DOMException('Storage is disabled', 'SecurityError') }
@@ -190,7 +262,7 @@ test('blocked storage does not cause a blank page or prevent changing sort', asy
   })
   await open()
   await page.waitForSelector('#card-0 .shown')
-  await page.getByRole('tab', { name: '最新' }).click()
+  await page.getByRole('tab', { name: '新', exact: true }).click()
   await page.waitForSelector('#card-0 img.shown[alt="new0"]')
   assert.equal(calls.at(-1).pathname, '/r/space/new.json')
 })
@@ -205,7 +277,7 @@ test('invalid saved preferences recover, IME confirmation does not submit twice'
   })
   await open()
   await page.waitForSelector('#card-0 .shown')
-  assert.equal(calls[0].pathname, '/r/space/hot.json')
+  assert.equal(calls[0].pathname, '/r/space/best.json')
   await page.keyboard.press('/')
   await page.fill('#searchbar', '月球 / moon & sun')
   await page.dispatchEvent('#searchbar', 'keydown', { key: 'Enter', isComposing: true })
@@ -215,6 +287,9 @@ test('invalid saved preferences recover, IME confirmation does not submit twice'
   await page.waitForSelector('#card-0 img.shown[alt="result0"]')
   assert.equal(calls.length, 2)
   assert.equal(calls[1].searchParams.get('q'), '月球 / moon & sun')
+  assert.equal(calls[1].searchParams.get('sort'), 'best')
+  assert.equal(calls[1].searchParams.has('t'), false)
+  assert.equal(await page.locator('.ranges').count(), 0)
 })
 
 test('a pending page shows the lightbox spinner only at the edge, then stops on failure', async t => {

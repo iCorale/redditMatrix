@@ -1,6 +1,11 @@
 import { videoSource } from './videoSource'
 
-export type SortType = 'best' | 'hot' | 'new' | 'top' | 'rising'
+export const SORTS = ['best', 'hot', 'new', 'top', 'rising'] as const
+export type SortType = (typeof SORTS)[number]
+export const DEFAULT_SORT: SortType = 'best'
+export const TOP_RANGES = ['hour', 'day', 'week', 'month', 'year', 'all'] as const
+export type TopRange = (typeof TOP_RANGES)[number]
+export const DEFAULT_TOP_RANGE: TopRange = 'day'
 
 export type Post = {
   id: string
@@ -289,8 +294,8 @@ export const getPosts = async (
   subreddit: string,
   query: string,
   after: string,
-  sort: SortType = 'hot',
-  range = 'week',
+  sort: SortType = DEFAULT_SORT,
+  range: TopRange = DEFAULT_TOP_RANGE,
   signal?: AbortSignal
 ) => {
   const params: Record<string, string> = {
