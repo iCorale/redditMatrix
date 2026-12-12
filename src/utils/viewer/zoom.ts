@@ -1,0 +1,39 @@
+export const DETAIL_ZOOM_FACTOR = 2.5
+
+export function zoomLevels(
+  sourceWidth: number, sourceHeight: number, viewW: number, viewH: number, pixelRatio: number,
+  zoomWidth: number, imgLoaded: boolean, large: boolean, pixelBudget: number
+) {
+  const fittedWidth = sourceHeight ? Math.min(sourceWidth, viewW, viewH * sourceWidth / sourceHeight) : 0
+  const nativeWidth = sourceWidth / pixelRatio
+  const isZoomed = zoomWidth > 0
+  // CSS layout rounds fractional widths. Treat less than half a physical pixel as equal.
+  const originalSize = imgLoaded && Math.abs((zoomWidth || fittedWidth) - nativeWidth) * pixelRatio < 0.5
+  const zoomReturnsToFit = isZoomed && (originalSize || zoomWidth > nativeWidth)
+  const canStepZoom = imgLoaded && (isZoomed || (nativeWidth - fittedWidth) * pixelRatio >= 0.5)
+  const nextZoomWidth = Math.min(nativeWidth, isZoomed ? zoomWidth * 2 : fittedWidth * DETAIL_ZOOM_FACTOR)
+  const zoomTitle = zoomReturnsToFit ? '返回适屏大小 (Z)'
+    : !imgLoaded ? '放大 (Z)'
+    : !canStepZoom ? '适屏已达到原始清晰度'
+    : nextZoomWidth === nativeWidth ? '放大至 1:1 (Z)'
+    : `放大至适屏的 ${Math.round(nextZoomWidth / fittedWidth * 10) / 10} 倍 (Z)`
+
+  /** Keep free zoom within the decode budget when the browser draws the full image. */
+  function widestZoom() {
+    if (!(sourceWidth > 0 && sourceHeight > 0)) return 0
+    if (large) return Math.max(fittedWidth, sourceWidth)
+    return Math.min(8 * fittedWidth, nativeWidth * Math.sqrt(pixelBudget / (sourceWidth * sourceHeight)))
+  }
+
+  const maxWidth = widestZoom()
+  return { fittedWidth, nativeWidth, isZoomed, originalSize, zoomReturnsToFit, canStepZoom, nextZoomWidth, zoomTitle, maxWidth }
+}
+
+// Keep the point under the gesture fixed. Recompute margins on both axes
+// after a rotation, even when the new margin is zero.
+export function zoomAxis(viewport: number, image: number, fraction: number, target: number) {
+  const margin = Math.max(0, Math.floor((viewport - image) / 2))
+  const wanted = margin + image * fraction - target
+  const offset = Math.max(0, Math.min(margin * 2 + image - viewport, wanted))
+  return { margin: margin ? margin + 'px' : '', offset }
+}

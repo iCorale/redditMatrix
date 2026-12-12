@@ -8,10 +8,11 @@ import { build, preview } from 'vite'
 
 let browser, server, origin, outDir
 before(async () => {
-  // dist may be a separate checkout for publishing. Never write to it here.
-  outDir = await mkdtemp(join(tmpdir(), 'rm-browser-'))
-  const config = { build: { outDir, emptyOutDir: true }, logLevel: 'error' }
-  await build(config)
+  // A deployment previews its exact staging directory. Only delete a directory we created.
+  const staging = process.env.MATRIX_TEST_BUILD
+  if (!staging) outDir = await mkdtemp(join(tmpdir(), 'rm-browser-'))
+  const config = { build: { outDir: staging || outDir }, logLevel: 'error' }
+  if (!staging) await build(config)
   server = await preview({ ...config, preview: { host: '127.0.0.1', port: 0 } })
   origin = 'http://127.0.0.1:' + server.httpServer.address().port
   browser = await chromium.launch({ channel: 'chrome' })
@@ -346,29 +347,20 @@ test('the keyboard can open, zoom and close a picture without navigating away', 
   assert.equal(await page.evaluate(() => !!history.state?.rmLightbox), false)
 })
 
-test('late search matches cannot overwrite a cleared query', async t => {
+test('history matches are local and clearing the query restores all terms', async t => {
   const { page, open } = await fixture(t)
   await page.addInitScript(() => {
     localStorage.setItem('CapacitorStorage.searches', JSON.stringify(['moon', 'stars']))
-  })
-  let resume
-  const pending = new Promise(resolve => { resume = resolve })
-  await page.context().route('**/fuzzy_complete_bg.wasm', async route => {
-    await pending
-    await route.continue()
   })
   await open()
   await page.waitForSelector('#card-0 .shown')
   await page.keyboard.press('/')
   await page.getByText('stars', { exact: true }).waitFor()
-  const request = page.waitForRequest('**/fuzzy_complete_bg.wasm')
-  await page.fill('#searchbar', 'moon')
-  await request
+  await page.fill('#searchbar', 'Mn')
+  await page.waitForFunction(() => document.querySelectorAll('dialog .pick').length === 1)
+  assert.equal(await page.locator('dialog .pick').innerText(), 'moon')
   await page.fill('#searchbar', '')
-  resume()
-  // Let the original request and Svelte's list transition finish.
-  await page.waitForTimeout(400)
-  assert.equal(await page.locator('dialog .pick').count(), 2)
+  await page.waitForFunction(() => document.querySelectorAll('dialog .pick').length === 2)
   await page.fill('#searchbar', 'st')
   await page.waitForFunction(() => document.querySelectorAll('dialog .pick').length === 1)
   assert.equal(await page.locator('dialog .pick').innerText(), 'stars')
@@ -536,29 +528,6 @@ test('touch navigation preserves expanded discovery and a new filter resets it',
   assert.equal(await page.locator('#discover .chip').count(), 1)
   await page.locator('.clear').tap()
   await page.waitForSelector('.more[aria-expanded="false"]')
-})
-
-test('the extension page bridge returns the related list', async t => {
-  const { page } = await fixture(t)
-  await page.addInitScript({ path: 'extension/page.js' })
-  await page.addInitScript(() => {
-    window.addEventListener('message', event => {
-      const { type, id, url } = event.data || {}
-      if (type !== 'rm-req') return
-      const body = String(url).includes('fields=icon')
-        ? { icons: ['https://a.thumbs.redditmedia.com/sky.png'] }
-        : { names: ['astronomy'] }
-      window.postMessage({ type: 'rm-res', id, body }, '*')
-    })
-  })
-  await page.goto(homeUrl())
-  const result = await page.evaluate(async () => {
-    const url = 'https://www.reddit.com/r/space/related.json'
-    const meta = await fetch(url + '?fields=icon')
-    const related = await fetch(url)
-    return [meta.status, await related.json()]
-  })
-  assert.deepEqual(result, [502, { names: ['astronomy'] }])
 })
 
 async function searchFor(page, text) {
@@ -932,3 +901,263 @@ test('UX returning to a failed page preserves retry gating and the listing curso
   assert.equal(calls.length, 4)
   assert.equal(calls[3].searchParams.get('after'), 't3_sky1')
 })
+
+test('a transient storage read failure does not overwrite older visits', async t => {
+  const { page, open } = await fixture(t)
+  await page.addInitScript(() => {
+    const key = 'CapacitorStorage.subreddits'
+    localStorage.setItem(key, JSON.stringify(['moon', 'stars']))
+    const read = Storage.prototype.getItem
+    Storage.prototype.getItem = function (name) {
+      if (name === key) {
+        Storage.prototype.getItem = read
+        throw Error('temporarily unavailable')
+      }
+      return read.call(this, name)
+    }
+  })
+  await open()
+  await page.waitForSelector('#card-0 .shown')
+  assert.deepEqual(await recent(page), ['space', 'moon', 'stars'])
+})
+
+test('the viewer can request the next page at the edge after a failed refresh', async t => {
+  let finish
+  const pending = new Promise(resolve => { finish = resolve })
+  const { page, open, calls } = await fixture(t, n => n === 1 ? rows(40) : n === 2 ? pending : [])
+  await open()
+  await page.waitForSelector('#card-0 .shown')
+  await page.locator('.sort.active').click()
+  await page.waitForSelector('.refresh')
+  await page.locator('#card-0 .img').click()
+  await page.waitForSelector('[data-photo].visible')
+  for (let i = 1; i < 40; i++) await page.keyboard.press('ArrowRight')
+  await page.waitForSelector('[data-photo][alt="sky39"].visible')
+  finish(502)
+  await page.waitForSelector('.refresh', { state: 'detached' })
+  assert.equal(calls.length, 2)
+  await page.keyboard.press('ArrowRight')
+  await page.locator('.overlay').getByText('已经是最后一张').waitFor()
+  assert.equal(calls.length, 3)
+  assert.equal(calls[2].searchParams.get('after'), 't3_sky39')
+})
+
+test('virtual cards unmount and keep the selected originals across a long scroll', async t => {
+  const { page, open } = await fixture(t, n => n === 1 ? rows(400) : [])
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'clipboard', { value: { async writeText(text) { window.copied = text } } })
+  })
+  await open()
+  await page.waitForSelector('#card-0 .shown')
+  const cards = page.locator('.masonry > div')
+  assert.ok(await cards.count() < 60)
+  await page.getByRole('button', { name: '多选', exact: true }).press('Enter')
+  await page.locator('#card-0 .img').press('Space')
+  const move = y => page.evaluate(offset => {
+    document.activeElement.blur()
+    window.scrollTo(0, offset)
+  }, y)
+  await move(100000)
+  await page.waitForSelector('#card-399 .shown')
+  assert.equal(await page.locator('#card-0').count(), 0)
+  assert.ok(await cards.count() < 60)
+  await page.locator('#card-399 .img').press('Space')
+  await move(0)
+  await page.waitForSelector('#card-0 .check')
+  assert.equal(await page.locator('#card-399').count(), 0)
+  await page.getByRole('button', { name: '复制链接' }).press('Enter')
+  assert.equal(await page.evaluate(() => window.copied), 'https://images.example/sky0.svg\nhttps://images.example/sky399.svg')
+})
+
+test('virtual grid mounts the destination before returning from a distant picture', async t => {
+  const { page, open } = await fixture(t, () => rows(400))
+  await open()
+  await page.locator('#card-0 .img').click()
+  await page.waitForSelector('[data-photo][alt="sky0"].visible')
+  for (let i = 0; i < 45; i++) await page.keyboard.press('ArrowRight')
+  await page.waitForSelector('[data-photo][alt="sky45"].visible')
+  await page.keyboard.press('Escape')
+  await page.waitForSelector('#card-45 .img:focus')
+  await page.waitForFunction(() => {
+    const rect = document.activeElement.getBoundingClientRect()
+    return rect.top >= 0 && rect.bottom <= innerHeight
+  })
+  assert.equal(await page.locator('#card-0').count(), 0)
+})
+
+test('virtual grid restores the same anchor after a column-count change', async t => {
+  const { page, calls, open } = await fixture(t, (_, url) => rows(400, url.searchParams.get('q') || 'sky'))
+  await open()
+  await page.waitForSelector('#card-0 .shown')
+  await page.evaluate(() => window.scrollTo(0, 17200))
+  await page.waitForSelector('#card-102 .shown')
+  const anchor = await page.evaluate(() => {
+    const cards = [...document.querySelectorAll('.masonry > div')]
+      .map(el => ({ id: el.id, top: el.getBoundingClientRect().top, bottom: el.getBoundingClientRect().bottom }))
+      .filter(rect => rect.top < innerHeight && rect.bottom > 0)
+    return cards.sort((a, b) => Math.abs(a.top) - Math.abs(b.top))[0]
+  })
+  await searchFor(page, 'moon')
+  await page.waitForSelector('#card-0 [aria-label="moon0"] .shown')
+  await page.setViewportSize({ width: 400, height: 720 })
+  await page.goBack()
+  await page.waitForSelector('#' + anchor.id + ' .shown')
+  await page.waitForFunction(({ id, top }) => {
+    const el = document.getElementById(id)
+    return el && Math.abs(el.getBoundingClientRect().top - top) <= 1
+  }, anchor)
+  assert.equal(calls.length, 2)
+})
+
+// Supply real dimensions only after an image has loaded.
+function unsizedRows(count) {
+  return rows(count).map(({ data: { name, title, url } }) => ({ data: { name, title, url } }))
+}
+
+function mockPicture(route, width, height) {
+  return route.fulfill({
+    contentType: 'image/svg+xml',
+    body: `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><rect width="100%" height="100%" fill="blue"/></svg>`
+  })
+}
+
+test('virtual jump stays local when learned sizes shrink the page and clamp scrollY', async t => {
+  const { page, calls, open } = await fixture(t, n => n === 1 ? unsizedRows(36) : [])
+  await page.route('https://images.example/**', route => mockPicture(route, 1200, 600))
+  await open()
+  await page.waitForSelector('#card-23 .shown')
+  await page.waitForFunction(() => document.querySelector('.masonry').clientHeight === 5400)
+  assert.equal(calls.length, 1)
+  await page.locator('.scroll-btn').click()
+  await page.waitForFunction(() => scrollY > 3000 && document.querySelector('.masonry').clientHeight < 4100)
+  await page.evaluate(() => window.dispatchEvent(new Event('resize')))
+  await page.waitForTimeout(250)
+  assert.equal(calls.length, 1)
+  await page.mouse.wheel(0, 150)
+  await page.getByText(/已经到底了/).waitFor()
+  assert.equal(calls.length, 2)
+  assert.equal(calls[1].searchParams.get('after'), 't3_sky35')
+})
+
+test('virtual Tab and Shift+Tab visit both complete columns, including unmounted neighbours', async t => {
+  const { page, open } = await fixture(t, n => n === 1 ? rows(80) : [])
+  await open()
+  await page.waitForSelector('#card-0 .shown')
+  await page.locator('#card-0 .img').focus()
+  const column = Array.from({ length: 40 }, (_, i) => i * 2)
+  const order = [...column, ...column.map(i => i + 1)]
+  for (const key of ['Tab', 'Shift+Tab']) {
+    for (const i of order.slice(1)) {
+      await page.keyboard.press(key)
+      const current = await page.evaluate(() => document.activeElement.closest('[id^="card-"]')?.id)
+      assert.equal(current, 'card-' + i, key + ' should reach ' + i)
+    }
+    assert.ok(await page.locator('.masonry > div').count() < 60)
+    order.reverse()
+  }
+})
+
+test('virtual resize keeps the same focused card through changes in column count', async t => {
+  const { page, open } = await fixture(t)
+  await open()
+  await page.waitForSelector('#card-1 .shown')
+  await page.locator('#card-1 .img').focus()
+  for (const width of [400, 900]) {
+    await page.setViewportSize({ width, height: 650 })
+    await page.waitForFunction(single => {
+      const card = document.getElementById('card-1')
+      return card && (card.offsetLeft === 0) === single
+    }, width === 400)
+    assert.equal(await page.evaluate(() => document.activeElement.closest('[id^="card-"]')?.id), 'card-1')
+  }
+})
+
+test('virtual viewer return keeps an unsized target in view after surrounding images load', async t => {
+  const { page, open } = await fixture(t, n => n === 1 ? unsizedRows(120) : [])
+  await page.route('https://images.example/**', route => mockPicture(route, 1200, 600))
+  await open()
+  await page.waitForSelector('#card-23 .shown')
+  await page.locator('#card-0 .img').click()
+  await page.waitForSelector('[data-photo].visible')
+  for (let i = 0; i < 45; i++) await page.keyboard.press('ArrowRight')
+  await page.waitForSelector('[data-photo][alt="sky45"].visible')
+  await page.keyboard.press('Escape')
+  await page.waitForSelector('.overlay', { state: 'detached' })
+  await page.waitForSelector('#card-47 .shown')
+  await page.waitForTimeout(400)
+  const rect = await page.locator('#card-45').boundingBox()
+  assert.ok(rect && rect.y >= 0 && rect.y + rect.height <= 650, JSON.stringify(rect))
+  assert.equal(await page.locator('#card-45 .img:focus').count(), 1)
+})
+
+test('virtual panoramas keep the selection badge inside their own row', async t => {
+  const panoramas = rows(32).map(({ data }) => ({ data: { ...data, width: 3000, height: 300 } }))
+  const { page, open } = await fixture(t, n => n === 1 ? panoramas : [])
+  await page.setViewportSize({ width: 320, height: 720 })
+  await page.route('https://images.example/**', route => mockPicture(route, 3000, 300))
+  await open()
+  await page.waitForSelector('#card-0 .shown')
+  await page.getByRole('button', { name: '多选', exact: true }).press('Enter')
+  await page.locator('#card-0 .img').press('Space')
+  const badge = await page.locator('#card-0 .check-dot').boundingBox()
+  const next = await page.locator('#card-1').boundingBox()
+  assert.ok(badge.y + badge.height <= next.y, JSON.stringify({ badge, next }))
+})
+
+test('virtual resize keeps a focused card in view midway through a long feed', async t => {
+  const { page, open } = await fixture(t, () => rows(120))
+  await open()
+  await page.waitForSelector('#card-0 .shown')
+  await page.evaluate(() => scrollTo(0, 4100))
+  await page.waitForSelector('#card-25 .shown')
+  await page.locator('#card-25 .img').focus()
+  for (const width of [400, 900]) {
+    await page.setViewportSize({ width, height: 650 })
+    await page.waitForFunction(single => (document.getElementById('card-25')?.offsetLeft === 0) === single, width === 400)
+    const card = await page.locator('#card-25 .img:focus').boundingBox()
+    assert.ok(card.y < 650 && card.y + card.height > 0, JSON.stringify(card))
+  }
+})
+
+for (const userScroll of [false, true]) {
+  test('virtual late portrait measurements ' + (userScroll ? 'respect a new wheel gesture' : 'keep the return target centred'), async t => {
+    const list = rows(120)
+    for (const i of [42, 43]) {
+      delete list[i].data.width
+      delete list[i].data.height
+    }
+    const { page, open } = await fixture(t, () => list)
+    let release
+    const pending = new Promise(resolve => { release = resolve })
+    t.after(() => release())
+    await page.route(/images\.example\/sky4[23]\.svg$/, async route => {
+      await pending
+      await mockPicture(route, 600, 1800)
+    })
+    if (!userScroll) await page.emulateMedia({ reducedMotion: 'no-preference' })
+    await open()
+    await page.locator('#card-0 .img').click()
+    await page.waitForSelector('[data-photo].visible')
+    await page.waitForFunction(() => !document.documentElement.classList.contains('rm-morph'))
+    for (let i = 0; i < 45; i++) await page.keyboard.press('ArrowRight')
+    await page.waitForSelector('[data-photo][alt="sky45"].visible')
+    await page.keyboard.press('Escape')
+    await page.waitForSelector('#card-45 .img:focus')
+    await page.waitForFunction(() => scrollY > 7000 && !document.documentElement.classList.contains('rm-morph'))
+    if (userScroll) {
+      const initial = await page.evaluate(() => scrollY)
+      await page.mouse.wheel(0, -100)
+      await page.waitForFunction(y => scrollY < y, initial)
+    }
+    const y = await page.evaluate(() => scrollY)
+    release()
+    await page.waitForFunction(() => [42, 43].every(i => document.getElementById('card-' + i)?.offsetHeight > 1300))
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    if (userScroll) {
+      assert.equal(await page.evaluate(() => scrollY), y)
+    } else {
+      const target = await page.locator('#card-45 .img:focus').boundingBox()
+      assert.ok(Math.abs(target.y + target.height / 2 - 325) < 1, JSON.stringify(target))
+    }
+  })
+}

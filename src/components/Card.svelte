@@ -1,48 +1,9 @@
-<script lang="ts" context="module">
-  import { mode } from '@store/app'
-  import { feedLeaping } from '@store/feed'
-  import { get, writable, derived, type Writable } from 'svelte/store'
-  const cards = writable<{ checked: Writable<boolean>; url: string; rank: number }[]>([])
-
-  export function handleDiscard() {
-    get(cards).forEach((card) => {
-      card.checked.set(false)
-    })
-    cards.set(get(cards))
-    mode.set('idle')
-  }
-
-  function selection() {
-    // Svelte can mount each batch in reverse order. Copy in feed order.
-    return get(cards).filter(card => get(card.checked)).sort((a, b) => a.rank - b.rank)
-  }
-
-  export async function handleCopy(): Promise<{ copied: boolean; count: number }> {
-    const selected = selection()
-    const urls = selected.map(card => card.url).filter(Boolean)
-    if (!urls.length || urls.length !== selected.length) return { copied: false, count: 0 }
-    try {
-      await navigator.clipboard.writeText(urls.join('\n'))
-    } catch {
-      return { copied: false, count: urls.length }
-    }
-    // Clipboard permission can resolve after navigation or a new selection.
-    const current = selection()
-    if (get(mode) === 'selection' && selected.length === current.length &&
-        selected.every((card, i) => card === current[i])) handleDiscard()
-    return { copied: true, count: urls.length }
-  }
-
-  export const selectedCards = derived(cards, (cards) =>
-    cards.reduce((count, card) => {
-      get(card.checked) && count++
-      return count
-    }, 0)
-  )
-</script>
-
 <script lang="ts">
-  import { onMount, createEventDispatcher } from 'svelte'
+  import { createEventDispatcher } from 'svelte'
+  import { mode } from '@store/app'
+  import { feedControls } from '@store/feed'
+
+  const { selection } = feedControls()
   const dispatch = createEventDispatcher()
 
   import { showToast } from '@store/toast'
@@ -55,7 +16,8 @@
   import { spinup } from '@utils/transition'
 
   // State
-  export let checked = writable<boolean>(false)
+  export let postId: string
+  $: checked = $selection.has(postId)
   export let title: string, url: string
   export let embedUrl = ''
   export let isEmbed: boolean = false
@@ -64,8 +26,7 @@
   export let rank = 0
   export let targetWidth = 0
   $: active = priority > 0
-  export let width = 0
-  export let height = 0
+  export let panorama = false
   let fetched = ''
   let posterState: 'idle' | 'pending' | 'none' | 'failed' | 'done' = 'idle'
   let failedImage = false
@@ -101,30 +62,12 @@
     }
   }
   let loaded = false
-  let learnedW = 0
-  let learnedH = 0
-  let heldW = 0
-  let heldH = 0
-
   let surface: PhotoSurface | undefined
   $: if (!active && loaded) {
     if (surface && !document.hidden) rememberSurface(cover, surface)
     surface = undefined
     loaded = false
   }
-  // Learning a ratio mid-leap resizes the column and makes the glide hitch.
-  $: if (!$feedLeaping && heldW > 0) {
-    learnedW = heldW
-    learnedH = heldH
-    heldW = 0
-    heldH = 0
-  }
-  $: ratioCss =
-    learnedW > 0 && learnedH > 0
-      ? `${learnedW} / ${learnedH}`
-      : width > 0 && height > 0
-        ? `${width} / ${height}`
-        : '1 / 1'
 
   // Icons
   import Check from '~icons/mdi/check-circle'
@@ -136,28 +79,16 @@
     surface = img
     const w = intrinsicWidth(img), h = intrinsicHeight(img)
     loaded = true
-    const resized = !(width > 0 && height > 0) && w > 0 && h > 0 &&
-      (!learnedW || w * learnedH !== h * learnedW)
-    if (resized) {
-      if (get(feedLeaping)) {
-        heldW = w
-        heldH = h
-      } else {
-        learnedW = w
-        learnedH = h
-      }
-    }
-    dispatch('load', { resized, url: cover, width: w, height: h })
+    dispatch('load', { url: cover, width: w, height: h })
   }
 
   function handleSelection() {
-    if (!$checked && !record.url) {
+    const link = isEmbed ? videoSource(embedUrl) : url
+    if (!link) {
       showToast('此项没有可复制的直链')
       return
     }
-    $checked = !$checked
-    $cards = $cards
-    $mode = $selectedCards ? 'selection' : 'idle'
+    $mode = selection.toggle(postId, { rank, url: link }) ? 'selection' : 'idle'
   }
 
   function activate() {
@@ -165,22 +96,12 @@
     else dispatch('view')
   }
 
-  const record = { checked, rank, url: '' }
-  $: record.url = isEmbed ? videoSource(embedUrl) ?? '' : url
   $: missingPoster = isEmbed && !cover && (posterState === 'none' || posterState === 'done' || posterState === 'failed')
   $: pending = active && !loaded && !failedImage && !missingPoster && photo?.kind !== 'error'
-  onMount(() => {
-    $cards.push(record)
-    return () => {
-      const index = $cards.indexOf(record)
-      if (index >= 0) $cards.splice(index, 1)
-      if (get(checked)) $cards = $cards
-    }
-  })
 </script>
 
-<section class:checked={$checked}>
-  {#if $checked}
+<section class:checked={checked}>
+  {#if checked}
     <div class="check">
       <div class="check-dot" transition:spinup|local>
         <Check />
@@ -199,11 +120,11 @@
     role="button"
     tabindex="0"
     aria-label={title || '查看图片'}
-    aria-pressed={$mode === 'selection' ? $checked : undefined}
-    class:dim={$checked}
+    aria-pressed={$mode === 'selection' ? checked : undefined}
+    class:dim={checked}
     class:onscreen={priority >= PHOTO_PRIORITY.visible}
     class:pending
-    style="aspect-ratio: {ratioCss}"
+    class:panorama
     use:longpress={{ callback: handleSelection }}
     on:click={activate}
     on:keydown|self={(event) => {
@@ -257,7 +178,9 @@
 
 <style lang="scss">
   section {
+    height: 100%;
     display: grid;
+    grid-template-rows: minmax(0, 1fr);
     justify-items: end;
     border-radius: var(--radius-s);
     overflow: hidden;
@@ -310,6 +233,7 @@
     }
   }
   div.img {
+    height: 100%;
     position: relative;
     display: grid;
     width: 100%;
@@ -367,6 +291,9 @@
     &.shown {
       opacity: 1;
     }
+  }
+  .panorama img, .panorama .overview :global(canvas) {
+    object-fit: contain;
   }
   .image-error {
     align-self: center;

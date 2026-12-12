@@ -20,9 +20,14 @@
   import { reducedMotion } from '@utils/motion'
   import { releaseImage } from '@utils/actions'
   import { readPreference, writePreference } from '@utils/preferences'
-  import { watchSeekFrame } from '@utils/seekFrame'
+  import VideoPlayer from './VideoPlayer.svelte'
+  import { createWheel } from '@utils/viewer/wheel'
+  import { viewerShortcut } from '@utils/viewer/keyboard'
+  import { beginZoom, isDoubleTap, swipe, touchPair } from '@utils/viewer/gestures'
+  import { lockViewer } from '@utils/viewer/modal'
+  import { DETAIL_ZOOM_FACTOR, zoomLevels, zoomAxis } from '@utils/viewer/zoom'
+  import { galleryAt, compact, ago } from '@utils/viewer/caption'
   import { videoSource } from '@utils/videoSource'
-  import VideoTimeline from './VideoTimeline.svelte'
   import { drawOverview, intrinsicWidth, intrinsicHeight, type PhotoSurface } from '@utils/photo/browser'
   import { PHOTO_PRIORITY } from '@utils/photo/grid'
   import { watchPhoto, retryPhoto, photoDisplayError } from '@utils/photo/photos'
@@ -41,7 +46,7 @@
 
   $: current   = posts[currentIndex]
   let draggingTimeline = false
-  let timeline: VideoTimeline
+  let player: VideoPlayer
   let videoError = false
   $: url       = current?.fullUrl ?? current?.url ?? ''
   $: title     = current?.title ?? ''
@@ -63,15 +68,6 @@
   let playbackSlug = ''
   let videoUrl = ''
   let posterUrl = ''
-  let videoEl: HTMLVideoElement | undefined
-  let followTarget: number | null = null
-  let followIssued = -1
-  let scrubFrom = 0
-  let resumeAfterSeek = false
-  let seekAttempts = 0
-  // Playing a looping clip from its exact end restarts it at the first frame.
-  const END_GAP = 0.1
-
   const SOUND_KEY = 'redditMatrix:sound'
   const SWIPED_KEY = 'redditMatrix:lightbox:swiped'
   const KEYS_HINT_KEY = 'redditMatrix:hint:lightbox-keys'
@@ -87,34 +83,6 @@
   let soundOn = readFlag(SOUND_KEY)
   /** After the first swipe the touch arrows give way to the gesture. */
   let swipedOnce = readFlag(SWIPED_KEY)
-
-  /** Position inside a gallery post, which the listing splits into neighbours. */
-  function galleryAt(list: Post[], index: number) {
-    const name = list[index]?.postName
-    if (!name) return null
-    let start = index
-    let end = index
-    while (start > 0 && list[start - 1].postName === name) start--
-    while (end < list.length - 1 && list[end + 1].postName === name) end++
-    return end > start ? { at: index - start + 1, count: end - start + 1 } : null
-  }
-
-  function compact(n: number) {
-    if (Math.abs(n) >= 10000) return `${(n / 10000).toFixed(1).replace(/\.0$/, '')}万`
-    return String(n)
-  }
-
-  function ago(ms: number) {
-    const minutes = Math.max(0, Math.floor((Date.now() - ms) / 60000))
-    if (minutes < 1) return '刚刚'
-    if (minutes < 60) return `${minutes} 分钟前`
-    const hours = Math.floor(minutes / 60)
-    if (hours < 24) return `${hours} 小时前`
-    const days = Math.floor(hours / 24)
-    if (days < 30) return `${days} 天前`
-    if (days < 365) return `${Math.floor(days / 30)} 个月前`
-    return `${Math.floor(days / 365)} 年前`
-  }
 
   // ── Share / copy ──────────────────────────────────────────────────────────
   async function copyLink() {
@@ -169,35 +137,7 @@
     if (!done) dispatch('edge')
   }
 
-  let swipeX = 0
-  let swipeY = 0
-  let swipeAt = 0
-  let swipeBlocked = false
-  let ignoreClickUntil = 0
-  let wheelDx = 0
-  let wheelDy = 0
-  let wheelReady = true
-  let wheelTimer: ReturnType<typeof setTimeout> | undefined
-  let wheelPeak = 0
-  let wheelTrough = Infinity
-  let wheelFalling = false
-  let wheelKind: 'mouse' | 'pad' | null = null
-  let mouseStepAt = -Infinity
-  let paused = true
-  let started = false
-  let currentTime = 0
-  let duration = 0
-  let resumeOnRelease = false
-  let seekTarget: number | null = null
-  let seekDelayed = false
-  let cancelSeekWatch: (() => void) | undefined
-  $: timelineActive = draggingTimeline || seekTarget !== null
-  $: displayTime = seekTarget ?? currentTime
-
   function syncPlayback(slug: string) {
-    started = false
-    currentTime = 0
-    duration = 0
     const known = peekRedgifsMedia(slug)
     const still = known?.poster || sharpCover(url)
     if (known?.video) {
@@ -232,216 +172,14 @@
     })
   }
 
-  function applySound(node: HTMLVideoElement) {
-    const muted = !soundOn
-    node.defaultMuted = muted
-    node.muted = muted
-    if (muted) node.setAttribute('muted', '')
-    else node.removeAttribute('muted')
-  }
-
-  function toggleSound() {
-    soundOn = !soundOn
-    writeFlag(SOUND_KEY, soundOn)
-    if (!videoEl) return
-    applySound(videoEl)
-    if (!videoEl.paused) videoEl.play().catch(() => {})
-  }
-
-  /** Without a recent tap the browser refuses sound; play muted rather than not at all. */
-  function start(node: HTMLVideoElement) {
-    node.play().catch((err) => {
-      if ((err as DOMException)?.name !== 'NotAllowedError' || node.muted) return
-      soundOn = false
-      applySound(node)
-      node.play().catch(() => {})
-    })
-  }
-
-  function togglePlay() {
-    const video = videoEl
-    if (!video) return
-    // Play now would start from whatever seek is still decoding.
-    if (seekTarget !== null) {
-      resumeAfterSeek = !resumeAfterSeek
-      return
-    }
-    if (video.paused) {
-      video.play().catch(() => {})
-    } else {
-      video.pause()
-    }
-  }
-
-  function onPlay() { paused = false; started = true }
-  function onPause() { paused = true }
-
-  function onTime() {
-    const video = videoEl
-    if (!video) return
-    currentTime = video.currentTime
-    if (isFinite(video.duration)) duration = video.duration
-  }
-
-  function clearSeekFeedback() {
-    cancelSeekWatch?.()
-    cancelSeekWatch = undefined
-    seekTarget = null
-    seekDelayed = false
-  }
-
-  function mediaTime(seconds: number) {
-    const video = videoEl
-    const duration = video?.duration ?? 0
-    const safe = Math.max(0, seconds)
-    // A paused loop can sit on the last frame. Starting playback there wraps to 0.
-    if (!video?.loop || video.paused || !(duration > END_GAP)) return safe
-    return Math.min(safe, duration - END_GAP)
-  }
-
-  function atMediaTime(video: HTMLVideoElement, time: number) {
-    return !video.seeking && Math.abs(video.currentTime - time) < 0.08
-  }
-
-  function armSeek(video: HTMLVideoElement, time: number) {
-    if (videoEl !== video) return
-    seekTarget = time
-    // One committed seek. Leave an in-flight seek alone when it is already this time.
-    if (!(video.seeking && Math.abs(video.currentTime - time) < 0.08)) video.currentTime = time
-    cancelSeekWatch?.()
-    cancelSeekWatch = watchSeekFrame(video, time, () => { seekDelayed = true }, () => {
-      if (videoEl !== video) return
-      cancelSeekWatch = undefined
-      if (!atMediaTime(video, time) && seekAttempts < 2 && !video.seeking) {
-        seekAttempts += 1
-        armSeek(video, time)
-        return
-      }
-      currentTime = video.currentTime
-      seekTarget = null
-      seekDelayed = false
-      if (resumeAfterSeek && atMediaTime(video, time)) start(video)
-      resumeAfterSeek = false
-    })
-  }
-
-  // Commit once, so decoding a new keyframe is never interrupted by a pointermove.
-  // Playback waits until that frame is the one on screen.
-  function seekTo(target: number, resume = false) {
-    const video = videoEl
-    if (!video || !Number.isFinite(target)) return
-    const time = mediaTime(target)
-    const duration = video.duration
-    clearSeekFeedback()
-    resumeAfterSeek = resume && !(video.loop && duration > END_GAP && target >= duration - END_GAP)
-    seekAttempts = 0
-    if (atMediaTime(video, time)) {
-      currentTime = video.currentTime
-      const play = resumeAfterSeek
-      resumeAfterSeek = false
-      if (play) start(video)
-      return
-    }
-    armSeek(video, time)
-  }
-
-  function beginTimelineDrag() {
-    if (!videoEl) return
-    draggingTimeline = true
-    followTarget = null
-    followIssued = -1
-    resumeOnRelease = resumeAfterSeek || !videoEl.paused
-    resumeAfterSeek = false
-    scrubFrom = videoEl.currentTime
-    videoEl.pause()
-    clearSeekFeedback()
-    clearTimeout(idleTimer)
-  }
-
-  // Keep the frame already on screen until this seek ends, then catch the finger.
-  function followFrame(seconds: number) {
-    const video = videoEl
-    if (!video || !draggingTimeline || !Number.isFinite(seconds)) return
-    const time = mediaTime(seconds)
-    followTarget = time
-    if (video.seeking) return
-    if (followIssued >= 0 && Math.abs(time - followIssued) < 0.08) return
-    if (Math.abs(video.currentTime - time) < 0.08) {
-      followIssued = time
-      return
-    }
-    followIssued = time
-    video.currentTime = time
-  }
-
-  function onFollowSettled() {
-    const video = videoEl
-    if (!video || followTarget === null || !draggingTimeline || video.seeking) return
-    if (Math.abs(followTarget - followIssued) >= 0.08) followFrame(followTarget)
-  }
-
-  function onVideoError() {
-    resumeOnRelease = false
-    resumeAfterSeek = false
-    videoError = true
-    timeline?.cancel()
-    clearSeekFeedback()
-  }
-
-  function retryVideo() {
-    if (!videoEl) return
-    videoError = false
-    videoEl.load()
-    start(videoEl)
-  }
-
-  function finishScrub(target: number | null) {
-    const resume = resumeOnRelease
-    resumeOnRelease = false
-    followTarget = null
-    followIssued = -1
-    if (draggingTimeline) {
-      draggingTimeline = false
-      chromeHidden = false
-      wake()
-    }
-    if (!videoEl || videoError) return
-    // Esc and a cancelled drag put the clip back where the gesture started.
-    seekTo(target === null ? scrubFrom : target, resume)
-  }
-
-  function enterFullscreen() {
-    const video = videoEl as (HTMLVideoElement & { webkitEnterFullscreen?: () => void }) | undefined
-    if (!video) return
-    if (typeof video.webkitEnterFullscreen === 'function') {
-      video.webkitEnterFullscreen()
-      return
-    }
-    video.requestFullscreen?.().catch(() => {})
-  }
-
-  function onFullscreenChange() {
-    const video = videoEl
-    if (!video) return
-    video.controls = document.fullscreenElement === video
-  }
-
-  function fitVideoBox() {
-    const video = videoEl
-    if (!video) return
-    const vw = video.videoWidth || current?.width || 0
-    const vh = video.videoHeight || current?.height || 0
-    if (!(vw > 0 && vh > 0)) return
-    const scale = Math.min(window.innerWidth / vw, window.innerHeight / vh)
-    const height = Math.floor(vh * scale)
-    video.style.width = `${Math.floor(vw * scale)}px`
-    video.style.height = `${height}px`
-    if (video.duration > 0) duration = video.duration
-  }
-
   // ── Touch: the picture follows the finger ────────────────────────────────
   // Clips are never moved or faded: on iPhone a transformed video goes black.
   $: followable = !embedUrl
+  let swipeX = 0
+  let swipeY = 0
+  let swipeAt = 0
+  let swipeBlocked = false
+  let ignoreClickUntil = 0
   let dragX = 0
   let dragY = 0
   let dragAxis: 'x' | 'y' | null = null
@@ -525,30 +263,17 @@
 
   // ── Pinch ─────────────────────────────────────────────────────────────────
   let pinching = false
-  let pinchD0 = 0
-  let pinchMid0 = { x: 0, y: 0 }
-  let pinchMid = { x: 0, y: 0 }
-  let pinchScale = 1
-  let pinchRect: DOMRect | null = null
-
-  function touchPair(event: TouchEvent) {
-    const [a, b] = [event.touches[0], event.touches[1]]
-    return {
-      distance: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY),
-      mid: { x: (a.clientX + b.clientX) / 2, y: (a.clientY + b.clientY) / 2 }
-    }
-  }
+  let gesture: ReturnType<typeof beginZoom> | undefined
 
   function startPinch(event: TouchEvent) {
     if (!imgEl) return
     const { distance, mid } = touchPair(event)
     pinching = true
     tapZoom = null
-    pinchD0 = distance || 1
-    beginScale(mid)
+    beginScale(mid, distance)
   }
 
-  function beginScale(mid: { x: number; y: number }) {
+  function beginScale(mid: { x: number; y: number }, distance = 1) {
     if (!imgEl) return
     clearTimeout(tapTimer)
     swipeBlocked = true
@@ -556,13 +281,7 @@
     dragX = 0
     dragY = 0
     dragAxis = null
-    pinchMid0 = mid
-    pinchMid = mid
-    pinchScale = 1
-    pinchRect = imgEl.getBoundingClientRect()
-    const surface = large ? photoBox : imgEl
-    surface.style.transition = 'none'
-    surface.style.transformOrigin = `${mid.x - pinchRect.left}px ${mid.y - pinchRect.top}px`
+    gesture = beginZoom(large ? photoBox : imgEl, imgEl.getBoundingClientRect(), mid, distance)
   }
 
   // ── One thumb: tap, then hold the second tap and slide down to zoom in ────
@@ -577,29 +296,15 @@
       beginScale({ x: swipeX, y: swipeY })
       return
     }
-    const least = pinchRect ? Math.min(0.6, (0.6 * fittedWidth) / pinchRect.width) : 0.6
-    pinchScale = Math.min(gestureCap(), Math.max(least, Math.exp(dy / 140)))
-    const surface = large ? photoBox : imgEl
-    surface.style.transform = `scale(${pinchScale})`
-  }
-
-  function movePinch(event: TouchEvent) {
-    if (!imgEl || event.touches.length < 2) return
-    const { distance, mid } = touchPair(event)
-    pinchScale = Math.min(gestureCap(), Math.max(0.6, distance / pinchD0))
-    pinchMid = mid
-    const surface = large ? photoBox : imgEl
-    surface.style.transform = `translate(${mid.x - pinchMid0.x}px, ${mid.y - pinchMid0.y}px) scale(${pinchScale})`
+    gesture?.slide(dy, fittedWidth, maxWidth)
   }
 
   async function endPinch() {
     pinching = false
     const img = large ? photoBox : imgEl
-    const rect = pinchRect
-    if (!img || !rect) return
-    const width = rect.width * pinchScale
-    const fracX = (pinchMid0.x - rect.left) / rect.width
-    const fracY = (pinchMid0.y - rect.top) / rect.height
+    if (!img || !gesture) return
+    const { width, fracX, fracY, mid } = gesture.position()
+    gesture = undefined
     markGesture()
     if (width <= fittedWidth * 1.08) {
       img.style.transition = reducedMotion() ? 'none' : 'transform 0.26s var(--ease-out)'
@@ -614,12 +319,12 @@
     img.style.transform = ''
     img.style.transformOrigin = ''
     img.style.transition = ''
-    await zoomAt(fracX, fracY, pinchMid.x, pinchMid.y, Math.min(width, widestZoom()))
+    await zoomAt(fracX, fracY, mid.x, mid.y, Math.min(width, maxWidth))
   }
 
   // ── Taps: one toggles the controls, two zoom ──────────────────────────────
   function handleTap(x: number, y: number, at: number) {
-    if (at - lastTap.at < 320 && Math.hypot(x - lastTap.x, y - lastTap.y) < 40) {
+    if (isDoubleTap(lastTap, x, y, at)) {
       clearTimeout(tapTimer)
       lastTap.at = 0
       if (embedUrl) return
@@ -627,7 +332,7 @@
       else if (imgEl && imgLoaded) {
         const r = imgEl.getBoundingClientRect()
         const clamp = (v: number) => Math.min(1, Math.max(0, v))
-        const width = Math.min(fittedWidth * DETAIL_ZOOM_FACTOR, widestZoom())
+        const width = Math.min(fittedWidth * DETAIL_ZOOM_FACTOR, maxWidth)
         zoomAt(clamp((x - r.left) / r.width), clamp((y - r.top) / r.height), x, y, width)
       }
       return
@@ -661,8 +366,7 @@
     tapBlocked = control || (target instanceof Element && !!target.closest('.player, .embed-frame'))
     const secondTap =
       !embedUrl && imgLoaded && !tapBlocked &&
-      event.timeStamp - lastTap.at < 320 &&
-      Math.hypot(touch.clientX - lastTap.x, touch.clientY - lastTap.y) < 40
+      isDoubleTap(lastTap, touch.clientX, touch.clientY, event.timeStamp)
     tapZoom = secondTap ? { y: touch.clientY, on: false } : null
     if (secondTap) clearTimeout(tapTimer)
   }
@@ -670,7 +374,7 @@
   function swipeMove(event: TouchEvent) {
     if (pinching) {
       event.preventDefault()
-      movePinch(event)
+      if (event.touches.length >= 2) gesture?.pinch(event, maxWidth)
       return
     }
     if (tapZoom && event.touches.length === 1) {
@@ -696,16 +400,9 @@
   }
 
   function cancelTouch() {
-    if (pinching || tapZoom?.on) {
-      const surface = large ? photoBox : imgEl
-      if (surface) {
-        surface.style.transform = ''
-        surface.style.transformOrigin = ''
-        surface.style.transition = ''
-      }
-    }
+    gesture?.clear()
+    gesture = undefined
     pinching = false
-    pinchRect = null
     tapZoom = null
     lastTap.at = 0
     clearTimeout(tapTimer)
@@ -713,100 +410,7 @@
     if (dragAxis && !settling) springBack()
   }
 
-  function onWheel(event: WheelEvent) {
-    if (isZoomed || event.ctrlKey) return
-    event.preventDefault()
-    if (draggingTimeline) return
-    const target = event.target
-    if (target instanceof Element && target.closest('button:not(.nav-zone), a, .scrub')) return
-
-    if (!wheelKind) wheelKind = isMouseWheel(event) ? 'mouse' : 'pad'
-    clearTimeout(wheelTimer)
-    wheelTimer = setTimeout(() => {
-      wheelDx = 0
-      wheelDy = 0
-      wheelReady = true
-      wheelKind = null
-    }, 280)
-
-    // A mouse wheel turns pages, one notch at a time. Only a trackpad swipe closes.
-    if (wheelKind === 'mouse') {
-      if (Math.abs(event.deltaY) < Math.abs(event.deltaX)) return
-      if (event.timeStamp - mouseStepAt < 180) return
-      mouseStepAt = event.timeStamp
-      markGesture()
-      if (event.deltaY > 0) next()
-      else prev()
-      return
-    }
-
-    if (!wheelReady && isNewSwipe(Math.hypot(event.deltaX, event.deltaY))) {
-      wheelReady = true
-      wheelDx = 0
-      wheelDy = 0
-    }
-    if (!wheelReady) return
-
-    // 先转回手指方向：向右、向下为正。和手机一样，向左是下一张，上下滑都关闭。
-    // 只有 Safari 报告是否自然滚动；Chrome 报不出来，按 macOS 默认的自然滚动算。
-    const natural = (event as WheelEvent & { webkitDirectionInvertedFromDevice?: boolean }).webkitDirectionInvertedFromDevice ?? true
-    const sign = natural ? -1 : 1
-    wheelDx += sign * event.deltaX
-    wheelDy += sign * event.deltaY
-    const absX = Math.abs(wheelDx)
-    const absY = Math.abs(wheelDy)
-    // 轻拨就能过。48 以下是手指搭上去的抖动，不算滑动。
-    if (absX < 48 && absY < 48) return
-    const dx = wheelDx
-    const dy = wheelDy
-    wheelDx = 0
-    wheelDy = 0
-    wheelReady = false
-    wheelPeak = 0
-    wheelTrough = Infinity
-    wheelFalling = false
-    if (absX >= absY) {
-      markGesture()
-      if (dx < 0) next()
-      else prev()
-      return
-    }
-    if (Math.abs(dy) >= 48) {
-      markGesture()
-      close('wheel')
-    }
-  }
-
-  /**
-   * Decided on the first event of a gesture: a trackpad starts with small
-   * deltas, a mouse notch is a whole 120 in `wheelDelta` (or lines in Firefox).
-   */
-  function isMouseWheel(event: WheelEvent) {
-    if (event.deltaMode !== 0) return true
-    const notch = (event as WheelEvent & { wheelDeltaY?: number }).wheelDeltaY
-    return event.deltaX === 0 && typeof notch === 'number' && notch !== 0 && notch % 120 === 0
-  }
-
-  /**
-   * Trackpad momentum only decays. Once it has fallen below half its peak, a
-   * clear rise again means the finger started a new swipe.
-   */
-  function isNewSwipe(magnitude: number) {
-    if (!wheelFalling) {
-      if (magnitude >= wheelPeak) wheelPeak = magnitude
-      else if (magnitude < wheelPeak * 0.5) {
-        wheelFalling = true
-        wheelTrough = magnitude
-      }
-      return false
-    }
-    if (magnitude < wheelTrough) {
-      wheelTrough = magnitude
-      return false
-    }
-    return magnitude >= wheelTrough * 2 && magnitude >= wheelTrough + 6
-  }
-
+  const wheel = createWheel({ markGesture, next, prev, close })
   function markGesture() {
     ignoreClickUntil = performance.now() + 400
   }
@@ -833,13 +437,7 @@
     if (swipeBlocked || isZoomed) return
     const dx = touch.clientX - swipeX
     const dy = touch.clientY - swipeY
-    const absX = Math.abs(dx)
-    const absY = Math.abs(dy)
-    const travel = Math.max(absX, absY)
-    const speed = travel / Math.max(16, event.timeStamp - swipeAt)
-    // 慢滑要过一个指头宽（64px）。很快的轻扫 32px 也算，点按时带偏的小距离不算。
-    const passed = travel >= 64 || (travel >= 32 && speed >= 0.5)
-    const axis = dragAxis ?? (absX >= absY ? 'x' : 'y')
+    const { passed, axis } = swipe(dx, dy, event.timeStamp - swipeAt, dragAxis)
     if (axis === 'x') {
       const target = dx < 0 ? currentIndex + 1 : currentIndex - 1
       if (passed && target >= 0 && target < posts.length) {
@@ -868,42 +466,10 @@
     event.stopPropagation()
   }
 
-  function mountVideo(node: HTMLVideoElement) {
-    applySound(node)
-    node.playsInline = true
-    node.setAttribute('playsinline', '')
-    fitVideoBox()
-    start(node)
-    // Keep the playhead in step with short clips between timeupdate events.
-    let frameId: number | undefined
-    function trackFrame() {
-      if (node !== videoEl) return
-      if (!node.paused && !node.seeking && !draggingTimeline) currentTime = node.currentTime
-      frameId = node.requestVideoFrameCallback(trackFrame)
-    }
-    if (typeof node.requestVideoFrameCallback === 'function') {
-      frameId = node.requestVideoFrameCallback(trackFrame)
-    }
-    return {
-      destroy() {
-        if (frameId !== undefined) node.cancelVideoFrameCallback(frameId)
-        node.pause()
-        node.removeAttribute('src')
-        node.removeAttribute('poster')
-        node.load()
-      }
-    }
-  }
-
   $: {
     const slug = embedUrl && !directVideo ? redgifsSlug(embedUrl) : ''
     if (directVideo) {
       playbackSlug = ''
-      videoError = false
-      started = false
-      paused = true
-      currentTime = 0
-      duration = 0
       posterUrl = url
       videoUrl = directVideo
       playback = 'video'
@@ -935,12 +501,7 @@
   let imgLoaded = false
   $: if (currentIndex !== undefined) {
     draggingTimeline = false
-    followTarget = null
-    followIssued = -1
     videoError = false
-    resumeOnRelease = false
-    resumeAfterSeek = false
-    clearSeekFeedback()
     imgLoaded = false
     detailFailed = false
     smallPhoto = false
@@ -951,45 +512,21 @@
   // ── Zoom (Reddit-style: natural resolution + scroll clamp) ────────────────
   // iPhone and iPad tabs are killed far sooner than desktop ones.
   const ZOOM_DEVICE_PIXELS = navigator.maxTouchPoints > 0 ? 32_000_000 : 64_000_000
-  const DETAIL_ZOOM_FACTOR = 2.5
   let zoomWidth = 0
   let pixelRatio = 1
   let scrollContainer: HTMLDivElement
   let imgEl: PhotoSurface
   $: sourceWidth = imgLoaded ? large?.width ?? intrinsicWidth(imgEl) : 0
   $: sourceHeight = imgLoaded ? large?.height ?? intrinsicHeight(imgEl) : 0
-  $: fittedWidth = sourceHeight ? Math.min(sourceWidth, viewW, viewH * sourceWidth / sourceHeight) : 0
-  $: nativeWidth = sourceWidth / pixelRatio
-  $: isZoomed = zoomWidth > 0
-  // CSS layout rounds fractional widths. Treat less than half a physical pixel as equal.
-  $: originalSize = imgLoaded && Math.abs((zoomWidth || fittedWidth) - nativeWidth) * pixelRatio < 0.5
-  $: zoomReturnsToFit = isZoomed && (originalSize || zoomWidth > nativeWidth)
-  $: canStepZoom = imgLoaded && (isZoomed || (nativeWidth - fittedWidth) * pixelRatio >= 0.5)
-  $: nextZoomWidth = Math.min(nativeWidth, isZoomed ? zoomWidth * 2 : fittedWidth * DETAIL_ZOOM_FACTOR)
-  $: zoomTitle = zoomReturnsToFit ? '返回适屏大小 (Z)'
-    : !imgLoaded ? '放大 (Z)'
-    : !canStepZoom ? '适屏已达到原始清晰度'
-    : nextZoomWidth === nativeWidth ? '放大至 1:1 (Z)'
-    : `放大至适屏的 ${Math.round(nextZoomWidth / fittedWidth * 10) / 10} 倍 (Z)`
-
-  /** Keep free zoom within the decode budget when the browser draws the full image. */
-  function widestZoom() {
-    if (!(sourceWidth > 0 && sourceHeight > 0)) return 0
-    if (large) return Math.max(fittedWidth, sourceWidth)
-    return Math.min(8 * fittedWidth, nativeWidth * Math.sqrt(ZOOM_DEVICE_PIXELS / (sourceWidth * sourceHeight)))
-  }
-
-  /** Gesture scale limit. While a finger is down the picture grows by transform, and Safari decodes for that size too. */
-  function gestureCap() {
-    return pinchRect ? Math.max(1, widestZoom() / pinchRect.width) : 1
-  }
+  $: ({ fittedWidth, nativeWidth, isZoomed, originalSize, zoomReturnsToFit, canStepZoom, nextZoomWidth, zoomTitle, maxWidth } =
+    zoomLevels(sourceWidth, sourceHeight, viewW, viewH, pixelRatio, zoomWidth, imgLoaded, !!large, ZOOM_DEVICE_PIXELS))
 
   function zoomIn(e: MouseEvent) {
     if (!imgLoaded || !imgEl) return
     const rect = imgEl.getBoundingClientRect()
     const fracX = (e.clientX - rect.left) / rect.width
     const fracY = (e.clientY - rect.top) / rect.height
-    const width = Math.min(widestZoom(), Math.max(nativeWidth, fittedWidth * 2))
+    const width = Math.min(maxWidth, Math.max(nativeWidth, fittedWidth * 2))
     zoomAt(fracX, fracY, window.innerWidth / 2, window.innerHeight / 2, width)
   }
 
@@ -1027,27 +564,13 @@
     zoomWidth = width
     await tick()
     if (img !== imgEl || !isZoomed) return
-    const cw = scrollContainer.clientWidth
-    const ch = scrollContainer.clientHeight
-
-    // If the image is smaller than the viewport in either dimension,
-    // add margin to keep it centred in the scroll space.
-    // (Using justify/align: flex-start so scroll coords start at 0.)
-    const ml = Math.max(0, Math.floor((cw - dw) / 2))
-    const mt = Math.max(0, Math.floor((ch - dh) / 2))
+    const x = zoomAxis(scrollContainer.clientWidth, dw, fracX, viewX)
+    const y = zoomAxis(scrollContainer.clientHeight, dh, fracY, viewY)
     const box = large ? photoBox : img
-    box.style.marginLeft = ml ? `${ml}px` : ''
-    box.style.marginTop  = mt ? `${mt}px` : ''
-
-    // Target scroll: bring the chosen point under (viewX, viewY), offset by margin
-    const wantX = ml + dw * fracX - viewX
-    const wantY = mt + dh * fracY - viewY
-
-    // Clamp: never expose non-image area beyond the image edges
-    const maxX = Math.max(0, ml * 2 + dw - cw)
-    const maxY = Math.max(0, mt * 2 + dh - ch)
-    scrollContainer.scrollLeft = Math.max(0, Math.min(maxX, wantX))
-    scrollContainer.scrollTop  = Math.max(0, Math.min(maxY, wantY))
+    box.style.marginLeft = x.margin
+    box.style.marginTop = y.margin
+    scrollContainer.scrollLeft = x.offset
+    scrollContainer.scrollTop = y.offset
     rememberCenter()
   }
 
@@ -1071,7 +594,6 @@
   }
 
   async function resizeMedia() {
-    fitVideoBox()
     const image = imgEl
     await tick()
     if (!isZoomed || !image || imgEl !== image || !scrollContainer) return
@@ -1130,7 +652,7 @@
     panning = false
   }
   function close(gesture?: 'wheel' | 'drag') {
-    videoEl?.pause()
+    player?.pause()
     dispatch('close', { gesture })
   }
 
@@ -1187,78 +709,42 @@
     else hitEdge(1)
   }
 
-  let lockedScroll = 0
   let overlayEl: HTMLDivElement
-  let inerted: Element[] = []
 
   onMount(() => {
-    // Lifted out of the page so the page itself can be made inert.
-    document.body.appendChild(overlayEl)
-    inerted = [...document.body.children].filter((el) => el !== overlayEl && !el.hasAttribute('inert'))
-    inerted.forEach((el) => el.setAttribute('inert', ''))
-    overlayEl.focus({ preventScroll: true })
-
-    lockedScroll = window.scrollY
-    const body = document.body
-    body.style.position = 'fixed'
-    body.style.top = `-${lockedScroll}px`
-    body.style.left = '0'
-    body.style.right = '0'
-    body.style.width = '100%'
+    const unlock = lockViewer(overlayEl)
     wake()
     if (!edgeNotice && finePointer && !embedUrl && !readFlag(KEYS_HINT_KEY)) {
       writeFlag(KEYS_HINT_KEY, true)
       flashHint('← → 或滚轮翻页 · Z 放大 · C 复制链接 · O 原帖 · Esc 关闭', 4200)
     }
+    return unlock
   })
 
   onDestroy(() => {
-    clearSeekFeedback()
-    clearTimeout(wheelTimer)
+    wheel.destroy()
     clearTimeout(tapTimer)
     clearTimeout(dismissTimer)
     clearTimeout(idleTimer)
     clearTimeout(hintTimer)
-    videoEl?.pause()
-    // Routify can detach the entire page. The overlay lives outside that subtree.
-    overlayEl?.remove()
-    inerted.forEach((el) => el.removeAttribute('inert'))
-    const body = document.body
-    body.style.position = ''
-    body.style.top = ''
-    body.style.left = ''
-    body.style.right = ''
-    body.style.width = ''
-    window.scrollTo(0, lockedScroll)
   })
 
-  function handleKeydown(e: KeyboardEvent) {
-    // Leave browser navigation shortcuts (Alt+Arrow, Cmd+Arrow) to the browser.
-    if (e.metaKey || e.ctrlKey || e.altKey) return
-    if (draggingTimeline) {
-      e.preventDefault()
-      if (e.key === 'Escape') timeline.cancel()
-      return
-    }
-    wake()
-    if (e.key === 'Escape')     { isZoomed ? zoomOut() : close() }
-    if (!e.repeat) {
-      const key = e.key.toLowerCase()
-      if (key === 'z' && !embedUrl) toggleZoom()
-      if (key === 'c') copyLink()
-      if (key === 'o') openPost()
-      if (key === 'm' && playback === 'video') toggleSound()
-      if (key === 'f' && playback === 'video') enterFullscreen()
-    }
-    if (!isZoomed) {
-      if (e.key === 'ArrowLeft')  prev()
-      if (e.key === 'ArrowRight') next()
-      if (e.key === ' ' && playback === 'video') {
-        const target = e.target
-        if (target instanceof Element && target.closest('button, a')) return
-        e.preventDefault()
-        togglePlay()
-      }
+  function handleKeydown(event: KeyboardEvent) {
+    const action = viewerShortcut(event, { draggingTimeline, isZoomed, photo: !embedUrl, video: playback === 'video' })
+    if (!action) return
+    if (!draggingTimeline) wake()
+    switch (action) {
+      case 'cancel': player?.cancelDrag(); break
+      case 'fit': zoomOut(); break
+      case 'close': close(); break
+      case 'zoom': toggleZoom(); break
+      case 'copy': void copyLink(); break
+      case 'post': openPost(); break
+      case 'mute': player?.toggleSound(); break
+      case 'fullscreen': player?.enterFullscreen(); break
+      case 'play': player?.togglePlay(); break
+      case 'prev': prev(); break
+      case 'next': next(); break
     }
   }
 </script>
@@ -1270,7 +756,6 @@
   bind:devicePixelRatio={pixelRatio}
   on:keydown={handleKeydown}
   on:resize={resizeMedia}
-  on:fullscreenchange={onFullscreenChange}
 />
 
 <!-- svelte-ignore a11y-click-events-have-key-events -->
@@ -1293,7 +778,7 @@
   on:touchmove|nonpassive={swipeMove}
   on:touchend={swipeEnd}
   on:touchcancel={cancelTouch}
-  on:wheel|nonpassive={onWheel}
+  on:wheel|nonpassive={e => wheel.handle(e, isZoomed, draggingTimeline)}
   on:mousemove={wake}
 >
 
@@ -1341,10 +826,10 @@
 
   <div class="top-actions chrome">
     {#if playback === 'video'}
-      <button class="icon-btn" on:click={toggleSound} title={soundOn ? '静音 (M)' : '打开声音 (M)'} aria-label={soundOn ? '静音' : '打开声音'}>
+      <button class="icon-btn" on:click={() => player?.toggleSound()} title={soundOn ? '静音 (M)' : '打开声音 (M)'} aria-label={soundOn ? '静音' : '打开声音'}>
         {#if soundOn}<VolumeHigh />{:else}<VolumeOff />{/if}
       </button>
-      <button class="icon-btn" on:click={enterFullscreen} title="全屏 (F)" aria-label="全屏">
+      <button class="icon-btn" on:click={() => player?.enterFullscreen()} title="全屏 (F)" aria-label="全屏">
         <Fullscreen />
       </button>
     {:else if !embedUrl}
@@ -1411,49 +896,14 @@
     on:pointercancel={panEnd}
   >
     {#if embedUrl && playback === 'video'}
-      <div class="player">
-        {#key current.id}
-          <!-- svelte-ignore a11y-click-events-have-key-events -->
-          <video
-            class="rg-player"
-            bind:this={videoEl}
-            src={videoUrl}
-            poster={posterUrl || undefined}
-            loop
-            preload="auto"
-            use:mountVideo
-            on:loadedmetadata={fitVideoBox}
-            on:play={onPlay}
-            on:pause={onPause}
-            on:error={onVideoError}
-            on:timeupdate={onTime}
-            on:seeked={onFollowSettled}
-            on:click={() => {
-              if (!finePointer && chromeHidden) chromeHidden = false
-              else togglePlay()
-            }}
-          ></video>
-        {/key}
-        {#if started && paused && !timelineActive}
-          <div class="paused-mark" aria-hidden="true">
-            <svg viewBox="0 0 24 24"><path d="M8 5.14v14l11-7-11-7z" /></svg>
-          </div>
-        {/if}
-      </div>
-      {#if videoError}
-        <div class="detail-error" role="alert">视频加载失败
-          <button type="button" on:click={retryVideo}>重新加载</button>
-        </div>
-      {:else}
-        {#key current.id}
-          <VideoTimeline bind:this={timeline} {title} author={current.author}
-            index={currentIndex} count={posts.length} {done} time={displayTime} {duration} {paused}
-            hidden={chromeOff} seeking={seekTarget !== null} waiting={seekDelayed}
-            on:begin={beginTimelineDrag} on:follow={(e) => followFrame(e.detail)}
-            on:end={(e) => finishScrub(e.detail)}
-            on:seek={(e) => seekTo(e.detail)} on:toggle={togglePlay} on:wake={() => wake()} />
-        {/key}
-      {/if}
+      {#key current.id}
+        <VideoPlayer bind:this={player} bind:soundOn bind:draggingTimeline bind:videoError
+          {videoUrl} {posterUrl} {current} {currentIndex} count={posts.length} {done}
+          {finePointer} hidden={chromeOff}
+          on:sound={e => writeFlag(SOUND_KEY, e.detail)}
+          on:begin={() => clearTimeout(idleTimer)}
+          on:wake={() => wake()} on:reveal={() => { chromeHidden = false; wake() }} />
+      {/key}
     {:else if embedUrl && playback === 'iframe'}
       <iframe
         src={embedUrl}
@@ -1644,49 +1094,6 @@
 
     &.panning img:not(.fit) {
       cursor: grabbing;
-    }
-
-    .player {
-      position: relative;
-      flex: none;
-      max-width: 100%;
-      max-height: 100%;
-      line-height: 0;
-    }
-
-    .rg-player {
-      display: block;
-      flex: none;
-      max-width: 100%;
-      max-height: 100%;
-      width: auto;
-      height: auto;
-      min-width: 0;
-      min-height: 0;
-      object-fit: contain;
-      cursor: pointer;
-    }
-
-    .paused-mark {
-      position: absolute;
-      left: 50%;
-      top: 50%;
-      width: 3.25rem;
-      height: 3.25rem;
-      transform: translate(-50%, -50%);
-      border-radius: 50%;
-      background: rgba(0, 0, 0, 0.45);
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      pointer-events: none;
-
-      svg {
-        width: 1.4rem;
-        height: 1.4rem;
-        margin-left: 0.15rem;
-        fill: #fff;
-      }
     }
 
     .embed-frame {

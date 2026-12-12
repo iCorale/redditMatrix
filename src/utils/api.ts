@@ -34,10 +34,7 @@ export type Post = {
   permalink?: string
 }
 
-/**
- * The Chrome extension intercepts listing fetches and reads Reddit in this
- * browser. Without the extension the request cannot be read.
- */
+/** Read the JSON listing returned by the proxy. An empty array is a valid response. */
 async function redditGet(
   url: string,
   params: Record<string, string>,

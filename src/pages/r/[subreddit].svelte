@@ -3,8 +3,10 @@
   import ImageOff from '~icons/mdi/image-off-outline'
   import CloudOff from '~icons/mdi/cloud-off-outline'
   import { beforeUrlChange, goto, params } from '@roxi/routify'
-  import { mode, posts, savedSort, sort, refreshSignal, topRange } from '@store/app'
-  import { feedEntry, readVisit, saveVisit, type FeedSource, type GridPosition } from '@store/feedHistory'
+  import { mode, savedSort } from '@store/app'
+  import { feedControls } from '@store/feed'
+  import { createListing, type FeedSource, type PageIntent } from '@store/listing'
+  import { feedEntry, readVisit, saveVisit, type GridPosition } from '@store/feedHistory'
   import { rememberCover, rememberSubreddit } from '@store/user'
   import { showToast } from '@store/toast'
   import { getPosts, type SortType, type TopRange } from '@utils/api'
@@ -17,29 +19,20 @@
   let source: FeedSource | undefined
   let activeUrl = location.href
   let revision = 0
-  let cursor = ''
-  let repeated = false
-  let request: AbortController | null = null
-  let refreshing = false
-  let feedDone = false
-  let failed = false
+  const { selection, hasPosts, bindRefresh, sort, topRange } = feedControls()
+  const listing = createListing(
+    ({ subreddit, query, sort, range }, after, signal) => getPosts(subreddit, query, after, sort, range, signal),
+    resetAfterRefresh
+  )
   let coverRank = Infinity
-  let seenRefresh = $refreshSignal
   const HINT_KEY = 'redditMatrix:hint:longpress'
   let hintTimer: ReturnType<typeof setTimeout> | undefined
 
-  function cancelRequest() {
-    request?.abort()
-    request = null
-    refreshing = false
-    clearTimeout(hintTimer)
-  }
-
   // Capture before Routify changes the header height or destroys the grid.
   $beforeUrlChange((_event: Event, _route: unknown, { url }: { url: string }) => {
-    if (grid && source && $posts.length && new URL(url, location.href).href !== activeUrl) {
+    if (grid && source && list.posts.length && new URL(url, location.href).href !== activeUrl) {
       saveVisit(entry, {
-        source, posts: $posts, cursor, coverRank, done: feedDone, failed, repeated,
+        source, list, coverRank,
         position: grid.capturePosition()
       })
     }
@@ -65,80 +58,43 @@
     if (!navigating && source?.sort === order && source.range === range) return
     if (source) $mode = 'idle'
     source = { subreddit, query, sort: order, range }
-    cancelRequest()
+    clearTimeout(hintTimer)
+    selection.clear()
     revision++
-    cursor = saved?.cursor ?? ''
-    repeated = saved?.repeated ?? false
-    failed = saved?.failed ?? false
-    feedDone = saved?.done ?? false
+    listing.reset(source, saved?.list)
     position = saved?.position
     coverRank = saved?.coverRank ?? Infinity
-    $posts = saved?.posts ?? []
     window.scrollTo(0, 0)
   }
 
   $: if ($params.subreddit) switchFeed($params.subreddit, $params.q ?? '', $sort, $topRange)
-  $: if (seenRefresh !== $refreshSignal) {
-    seenRefresh = $refreshSignal
-    void loadPage(true)
+  $: ({ list, busy } = $listing)
+  $: refreshing = busy === 'refresh'
+  $: feedDone = list.phase === 'ended'
+  $: failed = list.phase === 'failed'
+  $: repeated = list.phase === 'repeated'
+  $: empty = list.posts.length === 0
+  $: $hasPosts = !empty
+
+  function resetAfterRefresh() {
+    selection.clear()
+    $mode = 'idle'
+    position = undefined
+    revision++
+    coverRank = Infinity
+    window.scrollTo(0, 0)
   }
 
-  async function loadPage(refresh = false) {
-    if (refresh) {
-      if (refreshing) return
-      cancelRequest()
-    } else if (request || feedDone) return
-    const controller = new AbortController()
-    request = controller
-    refreshing = refresh
-    if (!refresh || !$posts.length) {
-      failed = repeated = false
-      feedDone = false
-    }
-    const after = refresh ? '' : cursor
-    try {
-      const data = await getPosts($params.subreddit, $params.q ?? '', after, $sort, $topRange, controller.signal)
-      if (request !== controller) return
-      if (data === false) throw new Error('listing')
-      const previous = refresh ? [] : $posts
-      const ids = new Set(previous.map(post => post.id))
-      const fresh = data.filter(post => {
-        if (ids.has(post.id)) return false
-        ids.add(post.id)
-        return true
-      })
-      if (refresh) {
-        // Replace the old grid only after the first page has actually succeeded.
-        $mode = 'idle'
-        position = undefined
-        revision++
-        cursor = ''
-        coverRank = Infinity
-        window.scrollTo(0, 0)
-        showToast('已刷新')
-      }
-      feedDone = !data.length
-      failed = false
-      repeated = !!data.length && !fresh.length
-      // Even when the last post was a duplicate, its name is the next cursor.
-      if (data.length) cursor = data[data.length - 1].postName
-      if (fresh.length || refresh) $posts = [...previous, ...fresh]
-      if (!after && fresh.length) {
-        rememberSubreddit($params.subreddit)
-        if (!$params.q) scheduleHint()
-      }
-    } catch {
-      if (request !== controller) return
-      if (refresh && $posts.length) showToast('刷新失败，已保留原列表')
-      else {
-        failed = true
-        feedDone = false
-      }
-    } finally {
-      if (request === controller) {
-        request = null
-        refreshing = false
-      }
+  async function loadPage(intent: PageIntent) {
+    const active = source
+    if (intent === 'refresh') clearTimeout(hintTimer)
+    const result = await listing.load(intent)
+    if (!result || active !== source) return
+    if (result.kept) showToast('刷新失败，已保留原列表')
+    if (result.refreshed) showToast('已刷新')
+    if (result.first) {
+      rememberSubreddit($params.subreddit)
+      if (!$params.q) scheduleHint()
     }
   }
 
@@ -150,11 +106,19 @@
 
   onMount(() => {
     document.body.dataset.routify = 'scroll-lock'
-    return () => { delete document.body.dataset.routify }
+    const unbind = bindRefresh(() => void loadPage('refresh'))
+    return () => {
+      unbind()
+      delete document.body.dataset.routify
+    }
   })
 
   onDestroy(() => {
-    cancelRequest()
+    source = undefined
+    listing.cancel()
+    clearTimeout(hintTimer)
+    selection.clear()
+    $hasPosts = false
     $mode = 'idle'
   })
 
@@ -167,17 +131,15 @@
       }, 1800)
     }
   }
-
-  $: empty = $posts.length === 0
 </script>
 
 <svelte:head><title>r/{$params.subreddit} · RMatrix</title></svelte:head>
 
 <div class="feed">
   {#key revision}
-    <Grid bind:this={grid} posts={$posts} done={feedDone} {position} {refreshing}
-      fetching={request !== null} {failed} {repeated}
-      on:cover={loadedCover} on:needMore={() => loadPage()} />
+    <Grid bind:this={grid} posts={list.posts} phase={list.phase} {position} {refreshing}
+      fetching={busy !== null}
+      on:cover={loadedCover} on:needMore={e => loadPage(e.detail)} />
   {/key}
   {#if refreshing && !empty}
     <span class="refresh" role="status">正在刷新…</span>
@@ -195,7 +157,7 @@
   <div class="state">
     <span class="icon"><CloudOff /></span>
     <h2>没有读到列表</h2>
-    <p>版块可能不存在，或者扩展、代理没有在运行。滑动一下重试。</p>
+    <p>版块可能不存在，或列表暂时不可用。滑动一下重试。</p>
   </div>
 {:else if empty}
   <div class="skeleton" aria-busy="true" aria-label="正在加载">
@@ -203,14 +165,14 @@
       <div class="ghost" style="aspect-ratio: 1 / {ratio}" />
     {/each}
   </div>
-{:else if request && !refreshing && !feedDone}
+{:else if busy === 'next' && !feedDone}
   <div class="foot"><span class="rm-spinner" /></div>
 {:else if failed}
   <div class="foot note">加载失败，继续滑动重试</div>
 {:else if repeated}
   <div class="foot note">这一页没有新图片，继续滑动查看更多</div>
 {:else if feedDone}
-  <div class="foot note">已经到底了 · 共 {$posts.length} 张</div>
+  <div class="foot note">已经到底了 · 共 {list.posts.length} 张</div>
 {/if}
 
 <style lang="scss">

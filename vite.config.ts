@@ -2,21 +2,13 @@ import { defineConfig } from 'vite'
 import { resolve, dirname } from 'path'
 import { fileURLToPath } from 'url'
 import { svelte } from '@sveltejs/vite-plugin-svelte'
-import wasmPack from 'vite-plugin-wasm-pack'
 import Icons from 'unplugin-icons/vite'
-import comlink from 'vite-plugin-comlink'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 
-const BASE_URL = process.env.NODE_ENV === 'production' ? '/redditMatrix/' : '/'
-
-export default defineConfig({
-  base: BASE_URL,
-  worker: {
-    plugins: () => [comlink()]
-  },
+export default defineConfig(({ mode }) => ({
+  base: mode === 'production' ? '/redditMatrix/' : '/',
   plugins: [
-    comlink(),
     svelte({
       onwarn: (warning, handler) => {
         if (warning.code.startsWith('a11y-')) return
@@ -24,7 +16,6 @@ export default defineConfig({
       }
     }),
     Icons({ compiler: 'svelte' }),
-    wasmPack(['./fuzzy_complete']),
   ],
   css: {
     preprocessorOptions: {
@@ -35,13 +26,11 @@ export default defineConfig({
   },
   publicDir: './assets/',
   build: {
-    outDir: './dist/'
+    outDir: mode === 'native' ? 'dist-native' : 'dist-pages'
   },
   resolve: {
     alias: {
-      '@assets': resolve(__dirname, 'src/assets'),
       '@components': resolve(__dirname, 'src/components'),
-      '@pages': resolve(__dirname, 'src/pages'),
       '@store': resolve(__dirname, 'src/store'),
       '@utils': resolve(__dirname, 'src/utils')
     }
@@ -50,4 +39,4 @@ export default defineConfig({
   optimizeDeps: {
     exclude: ['@roxi/routify', 'fsevents']
   }
-})
+}))

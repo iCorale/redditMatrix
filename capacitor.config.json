@@ -3,7 +3,7 @@
   "appName": "Reddit Matrix",
   "bundledWebRuntime": false,
   "npmClient": "pnpm",
-  "webDir": "dist",
+  "webDir": "dist-native",
   "backgroundColor": "#000000",
   "plugins": {
     "SplashScreen": {

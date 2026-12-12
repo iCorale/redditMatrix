@@ -7,9 +7,11 @@
   import AppBar from './AppBar.svelte'
 
   // props/stores
-  import { query, mode } from '@store/app'
+  import { mode } from '@store/app'
   import { goto, params } from '@roxi/routify'
   import { searches } from '@store/user'
+
+  export let query: string
 
   // methods
   function handleSearch(e: KeyboardEvent) {
@@ -19,7 +21,7 @@
       return
     }
     if (e.key !== 'Enter') return
-    const text = $query.trim()
+    const text = query.trim()
     const key = text.toLowerCase()
     if (key) searches.update(items => items.includes(key) ? items : [...items, key].sort())
     const base = `/r/${$params.subreddit}`
@@ -49,7 +51,7 @@
       enterkeyhint="search"
       autocomplete="off"
       on:keydown={handleSearch}
-      bind:value={$query}
+      bind:value={query}
       placeholder={`在 r/${$params.subreddit} 中搜索`}
     />
   </label>

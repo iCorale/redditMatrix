@@ -2,10 +2,12 @@
   import ChevronUp from '~icons/mdi/chevron-up'
   import ChevronDown from '~icons/mdi/chevron-down'
   import HubOutline from '~icons/mdi/hub-outline'
-  import { posts } from '@store/app'
   import { reducedMotion } from '@utils/motion'
+  import { LEAP_SCREENS } from '@utils/feed/scroll'
   import { goto } from '@roxi/routify'
-  import { feedBound, feedLeaping, feedPhase, requestFeedJump, relatedSubreddits } from '@store/feed'
+  import { feedControls } from '@store/feed'
+
+  const { hasPosts, feedBound, feedLeaping, feedPhase, requestFeedJump, relatedSubreddits } = feedControls()
 
   const SHOW_THRESHOLD = 200   // off the feed, scrollY must exceed this before the button appears
   const DIR_THRESHOLD  = 150   // cumulative px in one direction to flip the icon
@@ -16,12 +18,12 @@
   let direction: 'down' | 'up' = 'down'
 
   // Until there are cards, a local jump has no destination.
-  $: showJump = $feedBound ? $posts.length > 0 : scrollY > SHOW_THRESHOLD
+  $: showJump = $feedBound ? $hasPosts : scrollY > SHOW_THRESHOLD
   $: related = $relatedSubreddits
   $: segments = (related.length ? 1 : 0) + (showJump ? 1 : 0)
   $: goingUp = scrollY > 0 && ($feedPhase === 'ended' || direction === 'up')
   $: withinOneLeap =
-    typeof window !== 'undefined' && scrollY <= window.innerHeight * 6
+    typeof window !== 'undefined' && scrollY <= window.innerHeight * LEAP_SCREENS
   $: label =
     $feedPhase === 'preparing' && !goingUp
       ? '正在准备下一段'

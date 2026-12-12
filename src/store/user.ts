@@ -1,59 +1,20 @@
-import { get, writable, type Updater } from 'svelte/store'
+import { get } from 'svelte/store'
+import { storedValue } from './persistence'
 import { Storage } from '@capacitor/storage'
 
 const root = document.documentElement
-
-function nativeStorageStore<T>(key: string, fallback: T, restore: (raw: unknown) => T) {
-  const store = writable(fallback)
-  let pending: Updater<T>[] | null = []
-  let writes = Promise.resolve()
-
-  function save(next: T) {
-    // Native writes may finish out of order. A denied write must not block the next one.
-    const value = JSON.stringify(next)
-    writes = writes.then(() => Storage.set({ key, value })).catch(() => {})
-  }
-
-  async function load() {
-    let initial = fallback
-    try {
-      const { value } = await Storage.get({ key })
-      if (value) initial = restore(JSON.parse(value))
-    } catch {
-      // Missing permissions or invalid JSON: keep this session in memory.
-    }
-    // Replay edits made while Capacitor was reading the previous session.
-    const edits = pending!
-    pending = null
-    const current = edits.reduce((value, edit) => edit(value), initial)
-    if (edits.length) save(current)
-    store.set(current)
-  }
-
-  function update(edit: Updater<T>) {
-    pending?.push(edit)
-    store.update(value => {
-      const next = edit(value)
-      if (!pending && next !== value) save(next)
-      return next
-    })
-  }
-
-  const ready = load()
-  return { ready, subscribe: store.subscribe, set: (value: T) => update(() => value), update }
-}
 
 function stringList(raw: unknown): string[] {
   if (!Array.isArray(raw)) return []
   return [...new Set(raw.filter((item): item is string => typeof item === 'string' && !!item.trim()))]
 }
 
-export const subreddits = nativeStorageStore<string[]>('subreddits', [], raw =>
+export const subreddits = storedValue<string[]>(Storage, 'subreddits', [], raw =>
   [...new Set(stringList(raw).map(item => item.trim().toLowerCase()).filter(name => /^[a-z0-9_]{2,21}$/.test(name)))]
 )
 
 /** First picture last seen in each subreddit, keyed by lower-case name. */
-export const covers = nativeStorageStore<Record<string, string>>('covers', {}, raw =>
+export const covers = storedValue<Record<string, string>>(Storage, 'covers', {}, raw =>
   raw && typeof raw === 'object' && !Array.isArray(raw)
     ? Object.fromEntries(Object.entries(raw).filter(([, value]) => typeof value === 'string' && value.startsWith('https://')))
     : {}
@@ -88,7 +49,7 @@ export function restoreSubreddit(name: string, index: number) {
   })
 }
 
-export const searches = nativeStorageStore<string[]>('searches', [], stringList)
+export const searches = storedValue<string[]>(Storage, 'searches', [], stringList)
 
 export type Scheme = 'system' | 'dark' | 'light'
 export const ACCENTS = ['rose', 'violet', 'sky', 'lime', 'amber'] as const
@@ -104,7 +65,7 @@ export type Theme = {
 // The old `theme` key stored the colours read at first launch. Applying those
 // would pin the page to whichever scheme the system had back then.
 const defaultTheme: Theme = { scheme: 'system', accent: 'rose', customAccent: '' }
-export const theme = nativeStorageStore<Theme>('theme.v2', defaultTheme, raw => {
+export const theme = storedValue<Theme>(Storage, 'theme.v2', defaultTheme, raw => {
   if (!raw || typeof raw !== 'object') return defaultTheme
   const { scheme, accent, customAccent } = raw as Partial<Theme>
   return {

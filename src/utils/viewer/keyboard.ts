@@ -1,0 +1,29 @@
+type Context = { draggingTimeline: boolean; isZoomed: boolean; photo: boolean; video: boolean }
+
+export function viewerShortcut(e: KeyboardEvent, { draggingTimeline, isZoomed, photo, video }: Context) {
+  if (e.metaKey || e.ctrlKey || e.altKey) return
+  if (draggingTimeline) {
+    e.preventDefault()
+    if (e.key === 'Escape') return 'cancel'
+    return
+  }
+  if (e.key === 'Escape') return isZoomed ? 'fit' : 'close'
+  if (!e.repeat) {
+    const key = e.key.toLowerCase()
+    if (key === 'z' && photo) return 'zoom'
+    if (key === 'c') return 'copy'
+    if (key === 'o') return 'post'
+    if (key === 'm' && video) return 'mute'
+    if (key === 'f' && video) return 'fullscreen'
+  }
+  if (!isZoomed) {
+    if (e.key === 'ArrowLeft') return 'prev'
+    if (e.key === 'ArrowRight') return 'next'
+    if (e.key === ' ' && video) {
+      if (e.target instanceof Element && e.target.closest('button, a')) return 'wake'
+      e.preventDefault()
+      return 'play'
+    }
+  }
+  return 'wake'
+}

@@ -165,7 +165,7 @@
           {/if}
         </div>
       {:else}
-        <p class="empty">{directoryFailed ? '列表没有读到，检查扩展或代理是否在运行。' : '没有匹配的版块'}</p>
+        <p class="empty">{directoryFailed ? '暂时无法读取列表。' : '没有匹配的版块'}</p>
       {/if}
     </section>
   {/if}

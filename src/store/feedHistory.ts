@@ -1,14 +1,9 @@
-import type { Post, SortType, TopRange } from '@utils/api'
-
-export type FeedSource = {
-  subreddit: string
-  query: string
-  sort: SortType
-  range?: TopRange
-}
+import type { FeedSource, Listing } from './listing'
+import { cardsBetween, type Dimensions, type Layout } from '../utils/photo/window'
+import type { Post } from '@utils/api'
 
 export type GridPosition = {
-  shown: number
+  sizes: ReadonlyMap<number, Dimensions>
   y: number
   anchor?: string
   offset?: number
@@ -16,12 +11,8 @@ export type GridPosition = {
 
 type Snapshot = {
   source: FeedSource
-  posts: Post[]
-  cursor: string
+  list: Listing
   coverRank: number
-  done: boolean
-  failed: boolean
-  repeated: boolean
   position: GridPosition
 }
 
@@ -53,4 +44,45 @@ export function readVisit(entry: string, subreddit: string, query: string, clear
   if (visit && matches(visit)) return visit
   // Clearing the query pushes a new entry rather than popping the original.
   if (!visit && clearingSearch) return [...visits.values()].reverse().find(matches)
+}
+
+// Routify wraps pushState/replaceState. A viewer entry belongs to the current
+// feed URL, so it must not cause a route change.
+export function viewerHistory() {
+  const url = location.href
+  function current(): string | undefined {
+    return history.state?.rmLightbox
+  }
+  function open(id: string) {
+    if (current() === id) return
+    const write = current() ? History.prototype.replaceState : History.prototype.pushState
+    try {
+      write.call(history, { ...history.state, rmLightbox: id }, '')
+      history.scrollRestoration = 'manual'
+    } catch {
+      // A throttled history write should not prevent opening a picture.
+    }
+  }
+  return {
+    current, open,
+    sameFeed: () => location.href === url,
+    close() { if (current() && location.href === url) history.back() }
+  }
+}
+
+export function captureGrid(
+  layout: Layout | null, top: number, posts: Post[], sizes: ReadonlyMap<number, Dimensions>
+): GridPosition {
+  const y = window.scrollY
+  const anchor = layout && y > 0
+    ? [...cardsBetween(layout, top, top + innerHeight)]
+        .sort((a, b) => Math.abs(a.top - top) - Math.abs(b.top - top))[0]
+    : undefined
+  return { y, sizes: new Map(sizes), anchor: anchor && posts[anchor.index]?.id, offset: anchor && anchor.top - top }
+}
+
+export function restoredTop(saved: GridPosition, layout: Layout | null, posts: Post[], origin: number) {
+  const index = posts.findIndex(post => post.id === saved.anchor)
+  const card = layout?.byIndex[index]
+  return card && saved.offset != null ? origin + card.top - saved.offset : saved.y
 }

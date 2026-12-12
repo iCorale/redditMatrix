@@ -21,11 +21,12 @@
   import AppBar from './AppBar.svelte'
 
   // props/stores
-  import { mode, posts, sort, refreshSignal, topRange, chooseSort, chooseTopRange } from '@store/app'
-  import { relatedSubreddits } from '@store/feed'
+  import { mode } from '@store/app'
+  import { feedControls } from '@store/feed'
   import { goto, params } from '@roxi/routify'
   import { getRelated, SORTS, TOP_RANGES, type SortType, type TopRange } from '@utils/api'
 
+  const { relatedSubreddits, requestRefresh, hasPosts, sort, topRange, chooseSort, chooseTopRange } = feedControls()
   let relatedFor = ''
 
   async function loadRelated(name: string) {
@@ -76,17 +77,15 @@
 
   function pickSort(value: SortType) {
     if ($sort === value) {
-      $refreshSignal++
+      requestRefresh()
     } else {
       chooseSort($params.subreddit, value)
-      window.scrollTo(0, 0)
     }
   }
 
   function pickRange(value: TopRange) {
     if ($topRange === value) return
     chooseTopRange(value)
-    window.scrollTo(0, 0)
   }
 
   $: searching = !!$params.q
@@ -121,7 +120,7 @@
     {/if}
   </div>
   <svelte:fragment slot="actions">
-    {#if $posts.length}
+    {#if $hasPosts}
       <button
         type="button"
         class="bar-btn"

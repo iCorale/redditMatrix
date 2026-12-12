@@ -12,3 +12,8 @@ package-lock.json
 .dev.vars
 .wrangler/
 .DS_Store
+/dist-pages/
+/dist-native/
+.pnpm-debug.log
+/fuzzy_complete/target/
+/fuzzy_complete/pkg/

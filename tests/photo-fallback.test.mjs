@@ -373,24 +373,24 @@ test('the progressive decode closes its temporary bitmap and keeps just the scal
 })
 
 test('viewport lookup handles uneven columns and ignores cards touching the outer edges', async () => {
-  const { measureLayout, cardsBetween } = await server.ssrLoadModule('/src/utils/photo/window.ts')
-  let reads = 0
-  const card = (slot, top, bottom) => ({
-    slot, getBoundingClientRect() {
-      reads++
-      return { top, bottom, height: bottom - top, width: 300 }
-    }
-  })
-  const root = {
-    getBoundingClientRect: () => ({ top: -100 }),
-    children: [card('0', -100, 0), card('1', -100, 150), card('0', 3, 80), card('0', 83, 220)]
-  }
-  const layout = measureLayout(root, 4)
-  assert.equal(layout.height, 320)
+  const { buildLayout, cardsBetween } = await server.ssrLoadModule('/src/utils/photo/window.ts')
+  const posts = [100, 250, 77, 137].map(height => ({ width: 400, height }))
+  const layout = buildLayout(posts, 803, new Map())
+  assert.equal(layout.height, 323)
   assert.deepEqual([...cardsBetween(layout, 100, 183)].map(c => c.index), [2, 1])
   assert.deepEqual([...cardsBetween(layout, 250, 330)].map(c => c.index), [3])
-  assert.equal(reads, 4)
-  assert.equal(measureLayout(root, 5), null)
+})
+
+test('a long jump mounts two small windows, retaining focus, without the intervening cards', async () => {
+  const { buildLayout, mountedCards } = await server.ssrLoadModule('/src/utils/photo/window.ts')
+  const posts = Array.from({ length: 5000 }, () => ({}))
+  const layout = buildLayout(posts, 803, new Map([[0, { width: 400, height: 250 }]]))
+  assert.equal(layout.byIndex[2].top, 253)
+  const mounted = mountedCards(layout, 0, 650, layout.byIndex[4000].top, 250)
+  assert.ok(mounted.length < 50)
+  assert.ok(mounted.some(card => card.index === 250))
+  assert.ok(mounted.some(card => card.index === 4000))
+  assert.ok(!mounted.some(card => card.index === 2000))
 })
 
 test('the live pixel budget keeps visible and landing cards, then the nearest files', async () => {

@@ -10,11 +10,12 @@
   import Results from './Results.svelte'
 
   // props/stores
-  import { query, mode } from '@store/app'
+  import { mode } from '@store/app'
   import { isActive, params } from '@roxi/routify'
 
   let activeComponent: ComponentType
   let pageTitle: string
+  let query = ''
 
   $: onSubreddit = !!$params.subreddit
   $: {
@@ -31,7 +32,7 @@
   $: pageTitle = $isActive('/settings') ? '外观' : ''
 
   function handleSearch() {
-    $query = $params.q || ''
+    query = $params.q || ''
     $mode = 'search'
   }
 
@@ -73,8 +74,8 @@
 <!-- Keep the feed mounted so cancelling search preserves its scroll and pending page. -->
 {#if onSubreddit && $mode === 'search'}
   <dialog use:showSearch aria-label="版块内搜索" on:cancel={() => $mode = 'idle'}>
-    <InputNav />
-    <Results input={$query} />
+    <InputNav bind:query />
+    <Results input={query} />
   </dialog>
 {/if}
 

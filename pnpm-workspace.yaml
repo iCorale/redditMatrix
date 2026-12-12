@@ -2,5 +2,4 @@ allowBuilds:
   '@parcel/watcher': true
   bufferutil: true
   esbuild: true
-  svelte-preprocess: true
   utf-8-validate: true

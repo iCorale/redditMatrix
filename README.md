@@ -1,6 +1,6 @@
 # Reddit Matrix
 
-一个以瀑布流图片墙形式浏览 Reddit 图片版块（subreddit）的应用，同时支持 Web（GitHub Pages）和原生移动端（iOS / Android via Capacitor）。
+一个以瀑布流图片墙形式浏览 Reddit 图片版块（subreddit）的应用，同时提供 GitHub Pages 和 Capacitor 两种 Web 构建。
 
 ---
 
@@ -20,23 +20,23 @@
 
 | 功能 | 说明 |
 |------|------|
-| **图片瀑布流** | 使用 `@appnest/masonry-layout` 实现自适应多列瀑布流布局 |
-| **五种排序** | Best / Hot / New / Top / Rising，切换时自动重载；点击已选中的 Tab 触发刷新；排序偏好通过 `localStorage` 按版块持久化 |
-| **Lightbox 全屏预览** | 点击图片全屏显示原始分辨率；支持键盘左右切换；点击外部或按 Esc 关闭 |
+| **图片瀑布流** | 自适应多列布局，按滚动位置挂载和卸载卡片 |
+| **五种排序** | Best / Hot / New / Top / Rising，切换时自动重载。点击已选中的 Tab 触发刷新。排序偏好通过 `localStorage` 按版块持久化 |
+| **Lightbox 全屏预览** | 点击图片全屏显示原始分辨率。支持键盘左右切换。点击外部或按 Esc 关闭 |
 | **视频灯箱** | 版块灯箱里的视频使用固定在底部的进度条。按住左右拖动时大画面跟着走，上移后横拖可精调，松手精确跳转，拖动时按 Esc 取消。进度条获得焦点后，方向键调整 1 秒，配合 Shift 调整 5 秒。 |
 | **Lightbox 图片缩放** | 右上角放大镜（Z）以视野中心为准，第一次放大到适屏的 2.5 倍，之后每点一次放大到当前的 2 倍，最多到 1:1。点「1:1」可直接按原始大小查看，一个原图像素对应一个屏幕物理像素。到达 1:1 后点减号返回全图。手机单击显示或隐藏工具栏，双击在触点放大到适屏的 2.5 倍，放大时双击返回全图。支持双指缩放和拖动。桌面端点击图片放大，可滚动平移，再次点击或按 Esc 缩小。 |
-| **Lightbox 内无限预加载** | 浏览至距末尾 3 张时自动后台加载下一批，无需退出 Lightbox；最后一张时右箭头变为 loading spinner |
-| **关闭 Lightbox 自动定位** | 关闭后页面平滑滚动至最后查看的图片并高亮轮廓；距离近时 ease-in-out 缓动，距离远时瞬间跳转 + 轮廓环闪烁 |
+| **Lightbox 内无限预加载** | 浏览至距末尾 3 张时自动后台加载下一批，无需退出 Lightbox。仅在停留于最后一张且正在请求下一页时显示加载动画 |
+| **关闭 Lightbox 自动定位** | 关闭后页面平滑滚动至最后查看的图片并高亮轮廓。距离近时 ease-in-out 缓动，距离远时瞬间跳转 + 轮廓环闪烁 |
 | **Redgifs 内容支持** | 识别 `redgifs.com` 链接，瀑布流展示缩略图（标注播放图标）。灯箱拿到视频文件后用底部进度条播放，否则嵌入 iframe |
 | **多图 Gallery 支持** | Reddit 多图帖子展开为独立卡片，Lightbox 内可左右切换 |
-| **继续加载** | 已摆开的卡片接近用完时再向 Reddit 要下一页；同一时间只有一个请求。新帖先去重再追加 |
-| **滚动快捷按钮** | 在版块页一次跳过大约 6 屏。本地内容不够时停住等待，不会自己跳。靠近顶部时向上变为回到顶部；列表真正结束时，再向下会到末尾并变成回到顶部 |
+| **继续加载** | 已摆开的卡片接近用完时再向 Reddit 要下一页。同一时间只有一个请求。新帖先去重再追加 |
+| **滚动快捷按钮** | 在版块页一次跳过大约 6 屏。本地内容不够时停住等待，不会自己跳。靠近顶部时向上变为回到顶部。列表真正结束时，再向下会到末尾并变成回到顶部 |
 | **版块搜索** | 支持在指定 subreddit 内关键词搜索 |
 | **最近浏览** | 成功读到帖子的版块会移到最前，封面用这一页里第一张能显示的图。删除记录支持撤销。 |
 | **首页筛选** | 输入版块名或 Reddit 版块、帖子链接即可筛选「最近」与「发现」，返回首页时保留输入。 |
-| **模糊搜索** | 版块名称模糊补全，由 Rust 编译的 WASM 模块提供，运行在 Web Worker 中 |
+| **模糊搜索** | 用 TypeScript 在本地搜索历史中匹配关键词 |
 | **PWA 安装支持** | 可安装到桌面/手机主屏幕（通过 Web App Manifest，无 Service Worker） |
-| **Chrome 扩展** | 在已登录的 Chrome 里读取版块列表，页面本身不连 Cloudflare |
+| **版块列表** | Surge 脚本处理 Reddit 的列表页面，前端读取 JSON |
 | **深色/浅色主题** | 自动跟随系统 `prefers-color-scheme` |
 | **原生移动端** | 通过 Capacitor 封装为 iOS / Android 应用 |
 
@@ -48,264 +48,102 @@
 
 ## 项目架构
 
-```
-redditMatrix/
-├── src/
-│   ├── pages/                   # @roxi/routify 文件路由
-│   │   ├── index.svelte         # 首页：版块列表管理
-│   │   ├── settings.svelte      # 设置页
-│   │   ├── _layout.svelte       # 全局布局
-│   │   ├── _fallback.svelte     # 404 页面
-│   │   └── r/
-│   │       └── [subreddit].svelte  # 子版块图片墙页面（核心页面）
-│   │
-│   ├── components/
-│   │   ├── Card.svelte          # 单张图片卡片（含长按选择、播放角标）
-│   │   ├── Grid.svelte          # 瀑布流网格，集成 Lightbox 与预加载逻辑
-│   │   ├── Lightbox.svelte      # 全屏大图预览（缩放/平移/Redgifs iframe）
-│   │   ├── ScrollButton.svelte  # 浮动按钮：按屏跳过一段，或回到顶部
-│   │   ├── List.svelte          # 最近浏览的版块与封面
-│   │   ├── CancellableList.svelte
-│   │   ├── Results.svelte       # 搜索结果展示
-│   │   └── navbar/
-│   │       ├── HomeNav.svelte       # 首页导航栏
-│   │       ├── SubredditNav.svelte  # 子版块导航栏（含排序 Tabs）
-│   │       ├── InputNav.svelte      # 搜索输入导航栏
-│   │       └── SelectionNav.svelte  # 多选操作导航栏
-│   │
-│   ├── store/
-│   │   └── app.ts               # 全局 Svelte Store（posts, mode, sort, query, refreshSignal）
-│   │
-│   ├── utils/
-│   │   ├── api.ts               # 把列表请求交给 Chrome 扩展
-│   │   ├── actions.ts           # 自定义 Svelte Action（longpress）
-│   │   └── TabsTransition.svelte
-│   │
-│   ├── App.svelte               # 应用根组件（Routify 路由入口）
-│   ├── main.ts                  # 应用挂载入口
-│   ├── global.scss              # 全局样式 + CSS 自定义属性（主题变量）
-│   └── variables.scss           # SCSS 变量定义
-│
-├── fuzzy_complete/              # Rust crate，编译为 WASM
-│   └── src/lib.rs               # 模糊搜索逻辑（wasm-bindgen）
-│
-├── extension/                   # Chrome 扩展：在本机浏览器里读取 Reddit
-├── assets/                      # 静态资源（图标、Web App Manifest 等）
-├── vite.config.ts               # Vite 构建配置
-├── tsconfig.json                # TypeScript 配置
-├── capacitor.config.json        # Capacitor 原生配置
-├── deploy.sh                    # GitHub Pages 一键部署脚本
-└── package.json
-```
+| 模块 | 负责的行为 |
+| --- | --- |
+| `src/pages/r/[subreddit].svelte` | 按版块、搜索词、排序和时间范围创建列表，协调导航和刷新 |
+| `src/store/listing.ts` | 管理请求、取消、去重、游标、重试和结束状态 |
+| `src/store/feedHistory.ts` | 管理列表和灯箱的历史条目，保存滚动锚点、偏移和已知图片尺寸 |
+| `src/store/feed.ts`、`selection.ts` | 向布局内的导航栏、浮动按钮和卡片提供操作接口，按图片 ID 维护选择 |
+| `src/store/persistence.ts`、`user.ts` | 读取并校验用户偏好，合并读取期间的修改，按先后顺序写入 |
+| `src/utils/api.ts` | 读取 JSON 列表，展开图集并提取帖子元数据 |
+| `src/utils/photo/window.ts`、`src/utils/feed/` | 瀑布流几何布局、可见范围、图片加载优先级、跳跃和返回定位 |
+| `src/components/Grid.svelte`、`Card.svelte` | 挂载附近卡片，按原图地址加载图片，报告真实尺寸和用户操作 |
+| `src/components/Lightbox.svelte`、`src/utils/viewer/` | 全屏预览、触摸与滚轮、缩放、快捷键、焦点和进出动画 |
+| `VideoPlayer.svelte`、`VideoTimeline.svelte` | 播放状态、拖动进度和画面同步 |
+| `src/utils/search.ts` | 只匹配本地搜索历史，空输入显示完整历史 |
 
-### 数据流
+### 列表和导航
 
-```
-用户访问 /r/[subreddit]
-    │
-    ▼
-[subreddit].svelte
-    │  调用 handleNeedMore() → getPosts(subreddit, query, cursor, sort)
-    ▼
-src/utils/api.ts  ── redditGet()
-    │
-    │  请求发往 www.reddit.com 的列表地址。
-    │  Chrome 扩展拦下这个请求，用当前浏览器的登录状态去读版块页面。
-    │
-    ▼
-Chrome 扩展 ── extension/
-    │
-    ▼
-Reddit 网页 → 扩展整理成 JSON
-    │
-    ▼
-extractPosts()
-    ├── 普通帖子   → 返回 1 个 Post { id, title, url, fullUrl? }
-    ├── Gallery   → 展开为 N 个 Post（每张图独立卡片）
-    └── Redgifs   → 返回 Post { url（缩略图）, embedUrl（iframe src）}
-    │
-    ▼
-posts[] store
-    │
-    ▼
-Grid.svelte → Card.svelte × N
-    │              │ on:view（打开 Lightbox）
-    │              │ on:needMore（Lightbox 接近末尾，触发后台预加载）
-    ▼              ▼
-接近已摆开内容的末尾时         Lightbox.svelte
-Grid 派发 needMore            ├── 图片：fullUrl → url fallback
-                             ├── Redgifs：<iframe embedUrl>
-                             └── 关闭 → Grid.closeLightbox()
-                                          → 平滑滚动 + 轮廓高亮定位
-```
-
----
+- 每次只请求一页。切换数据来源会中止旧请求。即使旧请求稍后返回，也无法改写当前列表。
+- 只有空数组表示结束。请求失败时保留游标，整页重复时按最后一条帖子的 `postName` 更新游标。两种情况都等待新的滑动手势或灯箱末尾翻页，布局变化不会重试。
+- 再次点击当前排序会刷新第一页。等待时保留原列表，成功后替换，失败后仍可从原游标继续翻页。
+- 浏览器历史只记录条目标识与灯箱中的图片 ID。最近 6 次访问的列表和锚点保留在内存中。返回时优先恢复图片相对视口的位置，找不到时使用原滚动位置。
+- 多选按图片 ID 保存，按列表顺序复制。卡片卸载不影响已选项目。切换列表或刷新成功才重置选择。
+- 读取存储失败时，新操作暂存在内存中，后续修改会触发重读。读到旧数据后合并修改并串行写入。若始终不能读取，关闭页面后未保存的修改会丢失。
 
 ## 技术栈
 
-| 类别 | 技术 | 版本 |
-|------|------|------|
-| 前端框架 | Svelte | ^4.2 |
-| 构建工具 | Vite | ^5.4 |
-| 语言 | TypeScript | ^5.8 |
-| 路由 | @roxi/routify | ^2.18 |
-| UI 组件 | Material Web Components (MWC) | ^0.25 |
-| 图标 | unplugin-icons + @iconify-json/mdi | — |
-| 样式 | Sass/SCSS (modern-compiler API) | ^1.99 |
-| 瀑布流 | @appnest/masonry-layout | ^2.0 |
-| 模糊搜索 | Rust → WASM (wasm-pack) + Comlink Web Worker | — |
-| 列表读取 | Chrome 扩展（extension/） | MV3 |
-| 原生移动端 | Capacitor | ^3.2 |
-
----
+Svelte 4、TypeScript、Routify 2、Vite 5、Sass 和 Capacitor 3。图标来自 `unplugin-icons` 和 `@iconify-json/mdi`。JPEG 局部解码器使用独立的 Worker 和随仓库提供的 WebAssembly 文件。
 
 ## 本地开发
 
-### 环境准备
+建议使用 Node.js 22 或更高版本及 pnpm。浏览器测试需要本机安装 Google Chrome。
 
-- Node.js ≥ 18
-- pnpm ≥ 9
-- Rust + wasm-pack（模糊搜索 WASM 模块需要）
-- Chrome，并加载 `extension/` 里的扩展
-
-```bash
-# 安装 wasm-pack（如未安装）
-curl https://rustwasm.github.io/wasm-pack/installer/init.sh -sSf | sh
-```
-
-### 步骤
-
-```bash
-# 1. 安装依赖
-pnpm install
-
-# 2. 编译 Rust WASM 模块（仅首次或修改 fuzzy_complete 后需要）
-wasm-pack build ./fuzzy_complete --target web
-
-# 3. 启动开发服务器
+```sh
+pnpm install --frozen-lockfile
 pnpm dev:start
 ```
 
-开发服务器运行于 `http://localhost:5173`。在 `chrome://extensions` 加载 `extension/` 目录，并在这个 Chrome 里登录 Reddit。
+开发服务器默认地址为 `http://localhost:5173/`。前端读取 JSON，实际列表依赖单独维护的 Surge 脚本。构建、单元测试和使用模拟数据的浏览器测试均可独立进行。
 
-### 预览构建产物
+### 检查与测试
 
-```bash
-pnpm build:app   # 构建
-pnpm dev:preview # 启动预览服务器（http://localhost:4173）
+```sh
+pnpm validate
+pnpm test
+pnpm run test:browser
 ```
 
-### 代码检查
+`validate` 生成路由并检查 Svelte 和 TypeScript。`test` 覆盖列表状态、存储、图片解码、手势和构建资源检查。未设置 `MATRIX_PARSER` 时跳过外部解析器用例。浏览器测试默认在临时目录构建，使用独立浏览器会话和模拟数据。
 
-```bash
-pnpm validate     # 生成路由并检查 Svelte 与 TypeScript
-pnpm test         # 单元测试和 JPEG WebAssembly 解码测试
-pnpm test:browser # 在独立的 Chrome 会话中测试生产构建
-```
+### 构建目标
 
-运行浏览器测试需要 Node.js 20 或更高版本、本机安装的 Google Chrome 和预编译的模糊搜索模块。测试在临时目录构建页面，使用模拟列表和图片，不需要登录 Reddit，也不会覆盖 `dist/`。
+| 命令 | 资源根路径 | 输出目录 |
+| --- | --- | --- |
+| `pnpm run build:app` | `/redditMatrix/` | `dist-pages/` |
+| `pnpm run build:native` | `/` | `dist-native/` |
 
----
+构建脚本检查入口 HTML 引用的脚本、样式、图标、清单，以及清单中的图标。路径错误、文件缺失或为空都会使构建失败。运行 `pnpm dev:preview` 可预览 Pages 产物。原有的 `dist/` 不参与构建和发布。
 
 ## 部署到 GitHub Pages
 
-项目通过 `deploy.sh` 脚本实现一键部署，原理是将 `dist/` 目录作为独立 Git 仓库强制推送到 `pages` 分支。
+GitHub Pages 使用 `pages` 分支根目录。运行 `pnpm run deploy` 会发布到当前仓库的 `origin`。
 
-```bash
-pnpm deploy
-```
-
-脚本执行的步骤：
-1. 删除旧的 `dist/` 目录
-2. 执行 `pnpm build:app`（routify 生成路由 + vite 构建）
-3. 复制 `index.html` → `404.html`（SPA 路由 fallback）
-4. 创建 `.nojekyll`（禁用 GitHub Jekyll 处理）
-5. 在 `dist/` 内初始化 git，强制推送到 `pages` 分支
-
-GitHub Pages 需配置为使用 `pages` 分支的根目录。
-
----
+脚本在检查和构建前记录远端 `pages` 分支的提交。通过静态检查和单元测试后，在独立临时目录生成 Pages 产物，添加 `404.html` 和 `.nojekyll`，再用 Chrome 测试这份产物。如果此时远端分支已变化，本次发布会中止。内容相同则跳过提交，其余情况基于原提交做普通快进推送。
 
 ## 原生移动端构建
 
-```bash
-# Android
-pnpm build:android   # 构建 Web + 同步 Capacitor + 打开 Android Studio
+仓库不跟踪平台工程。首次检出后先构建 Web 资源，按需创建尚不存在的平台。需要对应平台的 Android Studio 或 Xcode 环境。
 
-# iOS
-pnpm build:ios       # 构建 Web + 同步 Capacitor + 打开 Xcode
+```sh
+pnpm run build:native
+pnpm exec cap add android
+pnpm exec cap add ios
 ```
 
----
+之后用 `pnpm run build:android` 或 `pnpm run build:ios` 重新生成资源、同步并打开对应 IDE。`capacitor.config.json` 的 `webDir` 指向 `dist-native`。Chrome 冒烟测试覆盖根路径下的页面启动和路由，平台插件、签名和设备端行为仍需在模拟器或真机上验证。
 
 ## 注意事项
 
-### 1. Chrome 扩展
+### 图片和缓存
 
-列表不经过服务器。页面去请求 `www.reddit.com` 的列表地址时，`extension/` 里的 Chrome 扩展会拦下请求，用这个 Chrome 已经登录的 Reddit 会话去读版块页面，再把结果交回页面。
+瀑布流和灯箱都读取 `post.fullUrl ?? post.url`。图集的 `fullUrl` 指向原图，普通图片使用 `url`。客户端从原文件生成概览。
 
-在 `chrome://extensions` 打开开发者模式，加载 `extension/` 目录。扩展需要允许访问 `reddit.com` 和本站。无痕窗口要单独勾选“在无痕模式下启用”。
+应用保留 Web App Manifest。旧版 `assets/sw.js` 仅负责注销自身，保留同源 CacheStorage 中的缓存。
 
-登录状态在普通窗口的 Reddit Cookie 里，名称是 `reddit_session` 和 `token_v2`。扩展的后台脚本读取的是这份普通窗口的 Cookie。
+### 排序和历史匹配
 
-### 2. Service Worker 说明
+手动排序写入 `redditMatrix:sort:<小写版块名>:v2`，Top 时间范围写入 `redditMatrix:top-range:v2`。默认使用 Best 和今天。
 
-项目**不使用** Service Worker。iOS Safari 存在一个已知 bug：当 origin 下有任何 SW 注册时，跨域 iframe 内的 302 重定向会导致父页面整体重载。由于 App 核心功能（Reddit API、redgifs 视频）均需在线，SW 的离线缓存价值有限。PWA 安装能力通过静态 Web App Manifest 保留。
+历史匹配忽略大小写，依次返回完全匹配、前缀匹配、包含关键词、字符按顺序出现的结果。同一组内保持历史列表顺序，输入关键词时最多显示 20 条。
 
-### 3. WASM 模块必须预编译
+### 滚动与定位
 
-项目包含一个 Rust 编写的模糊搜索模块 (`fuzzy_complete`)，首次克隆后**必须手动编译**，否则 Vite 启动会报错：
-
-```bash
-wasm-pack build ./fuzzy_complete --target web
-```
-
-编译产物位于 `fuzzy_complete/pkg/`，已添加到 `.gitignore`，不随源码提交。
-
-### 4. 图片 URL 的两层结构
-
-瀑布流与灯箱都读取 `post.fullUrl ?? post.url`。Gallery 的 `fullUrl` 指向原图，普通单图帖直接使用 `url`。概览由客户端从原文件生成。重新浏览时，最近 48 张图片可临时显示从已加载画面生成的 16 × 16 占位，直到图片就绪。
-
-### 5. ESM 模块类型
-
-`package.json` 中设置了 `"type": "module"`，整个项目以 ESM 运行。Vite 5 及其插件都是 ESM-only，**不可删除**此字段。
-
-### 6. Capacitor 版本锁定
-
-Capacitor 依赖锁定在 v3（`^3.2.5`）。升级至 v4/v5 需要同步修改 `capacitor.config.json`、原生平台配置，以及可能的插件 API 变更，需谨慎操作。
-
-### 7. Sass 现代编译器 API
-
-`vite.config.ts` 中配置了 `css.preprocessorOptions.scss.api: 'modern-compiler'`，以消除 Sass 的 Legacy API 弃用警告。若降级 Sass 版本（< 1.45），需移除此配置。
-
-### 8. 过滤的内容类型
-
-`api.ts` 中自动过滤以下非图片内容：
-
-- 纯文字帖子（`is_self`）
-- 指向自身版块评论页的链接
-- 视频链接（`v.redd.it`、`youtu.be`、`.gifv`）
-- 特定图床（`gfycat.com`、`macdesktops.com`）
-- Gallery 索引页（`reddit.com/gallery/...` 未展开的链接）
-
-### 9. 排序持久化机制
-
-每个 subreddit 的排序偏好独立存储在 `localStorage`，key 格式为 `redditMatrix:sort:<subreddit>`。切换版块时自动恢复上次使用的排序方式。
-
-点击**已选中的排序 Tab** 会递增 `refreshSignal` store，触发 `[subreddit].svelte` 中的 `identifier` 变化，清空当前帖子并从第一页重新加载。
-
-### 10. Lightbox 预加载与无限浏览
-
-瀑布流和灯箱共用一个列表请求入口。灯箱接近最后 3 张时预取一页。只有停在最后一张、请求仍在进行且列表未结束时，右箭头才显示加载状态。
-
-只有空数组表示结束。请求失败或整页都是重复图片时，等待下一次滚轮、触摸滑动或灯箱向后翻页。游标取最近一次成功返回的最后一条帖子的 `postName`。
-
-### 11. 滚动与定位
-
-- 首批卡片完成定位就开始加载可见图片。布局变化后按列缓存位置，滚动时用二分查找定位附近的卡片。
-- 常规滚动保留上方 1 屏和下方 3 屏的图片，下方预取原文件至第 5 屏。快速滑动时按方向调整预热范围，优先准备预计即将出现的画面。
-- 跳跃按钮最多跨 6 屏，只用本地列表。缓冲不足时等待用户再次点击。路径完整时平滑移动，缺图时优先准备落点并跳过中间的空框。
-- 关闭灯箱前先准备目标屏。浏览同一张图片时保留原滚动位置，换图后定位到对应卡片。
+- 按宽高比将图片放入当前最短的列，用二分查找确定视口附近的卡片。卡片最小高度为 48 像素，极宽图片完整显示，多选标记也能放在卡片内。
+- 远处的组件会卸载。键盘焦点前后的卡片会保留，让 Tab 和 Shift+Tab 可以跨列浏览。窗口宽度变化时保留原卡片的焦点。
+- 常规滚动保留上方 1 屏和下方 3 屏的图片，下方预取原文件至第 5 屏。快速滑动时按方向调整预热范围。
+- 跳跃按钮最多跨 6 屏，只使用本地列表。缓冲不足时等待用户再次点击。跳跃后，图片加载带来的滚动位置变化不会触发翻页。
+- 关闭灯箱时恢复目标卡片的焦点。如果邻图稍后才得到真实尺寸，网格会补偿重排造成的偏移，直到用户再次操作。
 
 ### 超大原图
 

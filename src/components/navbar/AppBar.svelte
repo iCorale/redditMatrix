@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { feedLeaping } from '@store/feed'
+  import { feedControls } from '@store/feed'
+  const { feedLeaping } = feedControls()
 
   /** Keep the bar on screen, e.g. while typing or selecting. */
   export let pinned = false

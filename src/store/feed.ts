@@ -1,35 +1,52 @@
-import { get, writable } from 'svelte/store'
+import { getContext, setContext } from 'svelte'
+import { writable } from 'svelte/store'
+import { createOrdering } from './app'
+import { createSelection } from './selection'
 
 export type FeedPhase = 'idle' | 'preparing' | 'ended'
 export type JumpDir = 'up' | 'down'
 
-/** Fast-forward button state. Idle on pages that are not the image feed. */
-export const feedPhase = writable<FeedPhase>('idle')
-export const feedBound = writable(false)
-/** True while a leap animation is driving scroll, so the button ignores that motion. */
-export const feedLeaping = writable(false)
-/** Related subreddits for the open subreddit, shown in the bottom-right dock. */
-export const relatedSubreddits = writable<string[]>([])
+const key = Symbol('feed controls')
 
-let jump: ((dir: JumpDir) => void) | null = null
+// The layout owns the toolbar and dock. Only expose what they need, never a
+// second copy of the route's list, cursor or request.
+export function provideFeedControls() {
+  const feedPhase = writable<FeedPhase>('idle')
+  const feedBound = writable(false)
+  const feedLeaping = writable(false)
+  const selection = createSelection()
+  const hasPosts = writable(false)
+  const relatedSubreddits = writable<string[]>([])
+  let refresh: (() => void) | undefined
+  function bindRefresh(handler: () => void) {
+    refresh = handler
+    return () => { if (refresh === handler) refresh = undefined }
+  }
 
-export function bindFeedJump(fn: ((dir: JumpDir) => void) | null) {
-  jump = fn
-  feedBound.set(fn != null)
-  if (!fn) {
+  let jump: ((dir: JumpDir) => void) | undefined
+
+  function bindFeedJump(handler: (dir: JumpDir) => void) {
+    jump = handler
+    feedBound.set(true)
     feedPhase.set('idle')
     feedLeaping.set(false)
+    return () => {
+      if (jump !== handler) return
+      jump = undefined
+      feedBound.set(false)
+      feedPhase.set('idle')
+      feedLeaping.set(false)
+    }
   }
+
+  return setContext(key, {
+    ...createOrdering(),
+    feedPhase, feedBound, feedLeaping, relatedSubreddits, selection, hasPosts,
+    bindRefresh, requestRefresh: () => refresh?.(),
+    bindFeedJump, requestFeedJump: (direction: JumpDir) => jump?.(direction)
+  })
 }
 
-export function requestFeedJump(dir: JumpDir) {
-  jump?.(dir)
-}
-
-export function setFeedLeaping(next: boolean) {
-  if (get(feedLeaping) !== next) feedLeaping.set(next)
-}
-
-export function setFeedPhase(next: FeedPhase) {
-  if (get(feedPhase) !== next) feedPhase.set(next)
+export function feedControls() {
+  return getContext<ReturnType<typeof provideFeedControls>>(key)
 }
