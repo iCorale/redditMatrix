@@ -6,10 +6,9 @@
 </script>
 
 <script lang="ts">
-  import { onDestroy, onMount, tick } from 'svelte'
+  import { onMount } from 'svelte'
   import { goto } from '@roxi/routify'
   import { mode } from '@store/app'
-  import { rememberSubreddit } from '@store/user'
   import { subredditFrom } from '@utils/subreddit'
 
   // icons
@@ -20,110 +19,79 @@
   // components
   import List from '@components/List.svelte'
 
-  // props/stores
-  const nsfwPreview = 24
-  const nsfwListUrl = 'https://theporndude.com/best-nsfw-reddit-sites'
+  const previewCount = 24
+  const directoryUrl = 'https://theporndude.com/best-nsfw-reddit-sites'
   let value = keptValue
+  let expanded = keptExpanded
   let input: HTMLInputElement
-  let nsfwSubreddits: string[] = keptNames
-  let nsfwFailed = false
-  let nsfwExpanded = keptExpanded
-  let appliedFilter = keptValue
+  let directory: string[] = keptNames
+  let directoryFailed = false
   let alive = true
-  let restoringScroll = true
+  let restoring = true
   let leaving = false
 
   $: target = subredditFrom(value)
   $: filter = (target || value.trim().replace(/^\/?r\//i, '')).toLowerCase()
-  $: visibleSubreddits = nsfwSubreddits.filter((name) => name.toLowerCase().includes(filter))
-  $: if (filter !== appliedFilter) {
-    appliedFilter = filter
-    nsfwExpanded = false
-  }
-  $: shownSubreddits = nsfwExpanded
-    ? visibleSubreddits
-    : visibleSubreddits.slice(0, nsfwPreview)
-  $: hiddenSubreddits = visibleSubreddits.length - shownSubreddits.length
+  $: visibleSubreddits = directory.filter(name => name.toLowerCase().includes(filter))
+  $: shown = expanded ? visibleSubreddits : visibleSubreddits.slice(0, previewCount)
   $: {
+    if (value !== keptValue) expanded = false
     keptValue = value
-    keptExpanded = nsfwExpanded
+    keptExpanded = expanded
   }
 
-  //lifecycle hooks
   onMount(() => {
     $mode = 'idle'
-    leaving = false
     document.body.dataset.routify = 'scroll-lock'
-    document.body.addEventListener('keypress', handleKeyPress)
-    document.addEventListener('click', holdScroll, true)
     if (!keptNames.length) loadNames()
-    const y = keptScroll
-    const restore = () => window.scrollTo(0, y)
-    tick().then(restore)
-    setTimeout(() =>
-      setTimeout(() =>
-        setTimeout(() => {
-          restore()
-          restoringScroll = false
-        })
-      )
-    )
+    const frame = requestAnimationFrame(() => {
+      window.scrollTo(0, keptScroll)
+      restoring = false
+    })
+    return () => {
+      alive = false
+      cancelAnimationFrame(frame)
+      delete document.body.dataset.routify
+    }
   })
-  onDestroy(() => {
-    alive = false
-    delete document.body.dataset.routify
-    document.body.removeEventListener('keypress', handleKeyPress)
-    document.removeEventListener('click', holdScroll, true)
-  })
-
-  function rememberScroll() {
-    if (restoringScroll || leaving) return
-    keptScroll = window.scrollY
-  }
-
-  function holdScroll(event: MouseEvent) {
-    const target = event.target
-    if (!(target instanceof Element)) return
-    if (!target.closest('[data-open]')) return
-    leaving = true
-    keptScroll = window.scrollY
-  }
 
   async function loadNames() {
     try {
-      const res = await fetch(nsfwListUrl)
-      if (!res.ok) throw new Error('nsfw list')
+      const res = await fetch(directoryUrl)
+      if (!res.ok) throw new Error('directory')
       const json = await res.json()
-      if (!Array.isArray(json?.names)) throw new Error('nsfw list')
+      if (!Array.isArray(json?.names)) throw new Error('directory')
       const names = json.names.filter(
         (name: unknown) => typeof name === 'string' && /^[A-Za-z0-9_]+$/.test(name)
       )
       keptNames = names
       if (!alive) return
-      nsfwSubreddits = names
-      nsfwFailed = false
+      directory = names
+      directoryFailed = false
     } catch {
-      if (alive && !nsfwSubreddits.length) nsfwFailed = true
+      if (alive && !directory.length) directoryFailed = true
     }
   }
 
-  // methods
-  function handleKeyPress(e: KeyboardEvent) {
-    if (e.key === '/' && input !== document.activeElement) {
-      e.preventDefault()
-      input.focus()
-    }
+  function rememberScroll() {
+    if (!restoring && !leaving) keptScroll = window.scrollY
+  }
+
+  function shortcut(e: KeyboardEvent) {
+    if (e.key !== '/' || e.defaultPrevented || e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return
+    if (e.target instanceof Element && e.target.closest('input, textarea, [contenteditable]')) return
+    e.preventDefault()
+    input.focus()
   }
 
   function openSubreddit(name: string) {
     leaving = true
     keptScroll = window.scrollY
-    value = ''
-    rememberSubreddit(name)
     $goto(`/r/${name.trim()}`)
   }
 
   function handleKeyDown(e: KeyboardEvent) {
+    if (e.isComposing || e.keyCode === 229) return
     if (e.key === 'Enter' && target) {
       e.preventDefault()
       input.blur()
@@ -135,7 +103,7 @@
   }
 </script>
 
-<svelte:window on:scroll={rememberScroll} />
+<svelte:window on:scroll|passive={rememberScroll} on:keydown={shortcut} />
 <svelte:head><title>RMatrix</title></svelte:head>
 
 <main>
@@ -165,43 +133,39 @@
     </label>
     {#if value.trim()}
       {#if target}
-        <button type="button" class="go" data-open on:click={() => openSubreddit(target)}>
+        <button type="button" class="go" on:click={() => openSubreddit(target)}>
           打开 <b>r/{target}</b>
           <ArrowRight />
         </button>
       {:else}
-        <p class="hint">版块名只含字母、数字和下划线，2 到 21 位。</p>
+        <p class="hint">{value.includes('/') ? '请粘贴包含 /r/版块名 的单个 Reddit 版块或帖子链接。' : '版块名只含字母、数字和下划线，2 到 21 位。'}</p>
       {/if}
     {/if}
   </section>
 
-  <section id="list">
-    <List {filter} on:open={(e) => openSubreddit(e.detail)} />
-  </section>
+  <List {filter} on:open={(e) => openSubreddit(e.detail)} />
 
-  {#if nsfwSubreddits.length || nsfwFailed}
-    <section id="nsfw">
+  {#if directory.length || directoryFailed}
+    <section id="discover" aria-label="发现">
       <div class="heading">
         <h2>发现</h2>
         <span class="count">{visibleSubreddits.length}</span>
       </div>
-      {#if shownSubreddits.length}
+      {#if shown.length}
         <div class="chips">
-          {#each shownSubreddits as name (name)}
-            <button type="button" class="chip" data-open on:click={() => openSubreddit(name)}>
+          {#each shown as name (name)}
+            <button type="button" class="chip" on:click={() => openSubreddit(name)}>
               <span class="prefix">r/</span>{name}
             </button>
           {/each}
-          {#if !nsfwExpanded && hiddenSubreddits > 0}
-            <button type="button" class="chip more" on:click={() => (nsfwExpanded = true)}
-              >展开全部 · {hiddenSubreddits}</button
-            >
-          {:else if nsfwExpanded && hiddenSubreddits === 0 && visibleSubreddits.length > nsfwPreview}
-            <button type="button" class="chip more" on:click={() => (nsfwExpanded = false)}>收起</button>
+          {#if visibleSubreddits.length > previewCount}
+            <button type="button" class="chip more" aria-expanded={expanded} on:click={() => (expanded = !expanded)}>
+              {expanded ? '收起' : `展开全部 · ${visibleSubreddits.length - previewCount}`}
+            </button>
           {/if}
         </div>
       {:else}
-        <p class="empty">{nsfwFailed ? '列表没有读到，检查扩展或代理是否在运行。' : '没有匹配的版块'}</p>
+        <p class="empty">{directoryFailed ? '列表没有读到，检查扩展或代理是否在运行。' : '没有匹配的版块'}</p>
       {/if}
     </section>
   {/if}
@@ -211,11 +175,11 @@
   main {
     max-width: 64rem;
     margin: 0 auto;
-    min-height: 100vh;
+    --home-secondary: color-mix(in srgb, var(--foreground-color) 68%, var(--background-color));
     display: flex;
     flex-direction: column;
     gap: 2rem;
-    padding: 1.25rem 0 4rem;
+    padding: 1.25rem 0 calc(1.75rem + env(safe-area-inset-bottom));
   }
   section {
     display: flex;
@@ -262,7 +226,7 @@
       font-size: 1.05rem;
       font-weight: 500;
       &::placeholder {
-        color: var(--faint-color);
+        color: var(--home-secondary);
       }
       &::-webkit-search-cancel-button {
         -webkit-appearance: none;
@@ -276,7 +240,7 @@
       margin-right: 0.35rem;
       border: 1px solid var(--line-color);
       border-radius: 6px;
-      color: var(--faint-color);
+      color: var(--home-secondary);
       font-family: inherit;
       font-size: 0.8rem;
       font-weight: 600;
@@ -295,7 +259,7 @@
     border: 0;
     border-radius: 50%;
     background: transparent;
-    color: var(--faint-color);
+    color: var(--home-secondary);
     font-size: 1.2rem;
     cursor: pointer;
     &:hover {
@@ -304,14 +268,17 @@
   }
   .go {
     align-self: flex-start;
+    max-width: 100%;
+    box-sizing: border-box;
+    white-space: nowrap;
     display: inline-flex;
     align-items: center;
     gap: 0.45rem;
     border: 0;
     border-radius: 999px;
     padding: 0.65rem 1.1rem;
-    background: var(--accent-gradient);
-    color: var(--on-accent);
+    background: var(--accent-color);
+    color: var(--on-solid-accent);
     font-size: 0.95rem;
     cursor: pointer;
     box-shadow: 0 10px 28px -12px var(--accent-color);
@@ -320,12 +287,14 @@
       transform: scale(0.96);
     }
     b {
+      overflow: hidden;
+      text-overflow: ellipsis;
       font-weight: 700;
     }
   }
   .hint {
     margin: 0;
-    color: var(--faint-color);
+    color: var(--home-secondary);
     font-size: 0.88rem;
   }
 
@@ -342,7 +311,7 @@
     letter-spacing: -0.01em;
   }
   .count {
-    color: var(--faint-color);
+    color: var(--home-secondary);
     font-size: 0.9rem;
     font-weight: 600;
   }
@@ -355,6 +324,7 @@
   .chip {
     border: 0;
     border-radius: 999px;
+    min-height: 2.375rem;
     padding: 0.5rem 0.9rem;
     background: var(--surface-2);
     color: var(--foreground-color);
@@ -377,10 +347,9 @@
     background: transparent;
     box-shadow: inset 0 0 0 1px var(--accent-color);
     color: var(--accent-color);
-    font-weight: 650;
   }
   .prefix {
-    color: var(--faint-color);
+    color: var(--home-secondary);
     font-weight: 700;
   }
   .chip:hover .prefix {
@@ -389,6 +358,6 @@
   }
   .empty {
     margin: 0 1rem;
-    color: var(--faint-color);
+    color: var(--home-secondary);
   }
 </style>

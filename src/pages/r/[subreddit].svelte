@@ -9,12 +9,12 @@
   // props/stores
   import { goto, params } from '@roxi/routify'
   import { mode, posts, sort, refreshSignal, topRange } from '@store/app'
-  import { rememberCover } from '@store/user'
+  import { rememberSubreddit } from '@store/user'
   import { showToast } from '@store/toast'
   import type { SortType } from '@utils/api'
 
   // methods
-  import { getPosts, sharpCover } from '@utils/api'
+  import { getPosts } from '@utils/api'
   import { readPreference, writePreference } from '@utils/preferences'
   import { onDestroy } from 'svelte'
 
@@ -42,6 +42,10 @@
       if (!data.length) {
         feedDone = true
         return
+      }
+      if (!cursor) {
+        rememberSubreddit($params.subreddit)
+        if (!$params.q) scheduleHint()
       }
       cursor = data[data.length - 1].postName
       const ids = new Set($posts.map(post => post.id))
@@ -102,7 +106,6 @@
   $: range = $sort === 'top' && !$params.q ? $topRange : ''
   $: identifier = `${$params.subreddit}|${$params.q ?? ''}|${$sort}|${range}|${$refreshSignal}`
   let seenIdentifier = ''
-  let coverTaken = false
   $: if (identifier !== seenIdentifier) {
     if (seenIdentifier) $mode = 'idle'
     seenIdentifier = identifier
@@ -112,13 +115,9 @@
     $posts = []
     feedDone = false
     failed = false
-    coverTaken = !!$params.q
   }
 
-  $: if (!coverTaken && $posts.length) {
-    coverTaken = true
-    const first = $posts.find((p) => !p.embedUrl && sharpCover(p.url)) ?? $posts.find((p) => sharpCover(p.url))
-    if (first) rememberCover($params.subreddit, first.url)
+  function scheduleHint() {
     if (navigator.maxTouchPoints > 0 && !readPreference(HINT_KEY)) {
       hintTimer = setTimeout(() => {
         if ($mode !== 'idle' || document.querySelector('[role="dialog"]')) return

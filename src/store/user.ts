@@ -1,5 +1,6 @@
-import { writable, type Updater } from 'svelte/store'
+import { get, writable, type Updater } from 'svelte/store'
 import { Storage } from '@capacitor/storage'
+import { fetchAvatar } from '@utils/avatar'
 
 const root = document.documentElement
 
@@ -39,8 +40,8 @@ function nativeStorageStore<T>(key: string, fallback: T, restore: (raw: unknown)
     })
   }
 
-  void load()
-  return { subscribe: store.subscribe, set: (value: T) => update(() => value), update }
+  const ready = load()
+  return { ready, subscribe: store.subscribe, set: (value: T) => update(() => value), update }
 }
 
 function stringList(raw: unknown): string[] {
@@ -48,20 +49,76 @@ function stringList(raw: unknown): string[] {
   return [...new Set(raw.filter((item): item is string => typeof item === 'string' && !!item.trim()))]
 }
 
-export const subreddits = nativeStorageStore<string[]>('subreddits', [], stringList)
+export const subreddits = nativeStorageStore<string[]>('subreddits', [], raw =>
+  [...new Set(stringList(raw).map(item => item.trim().toLowerCase()).filter(name => /^[a-z0-9_]{2,21}$/.test(name)))]
+)
+
+// Remove the legacy post URLs without changing the user's recent communities.
+void Storage.remove({ key: 'covers' }).catch(() => {})
+
+type Avatar = { image: string; updated: number }
+type Avatars = Record<string, Avatar>
+const requests = new Map<string, AbortController>()
+export const avatars = nativeStorageStore<Avatars>('avatars', {}, raw => {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
+  return Object.fromEntries(Object.entries(raw).filter(([key, entry]) =>
+    /^[a-z0-9_]{2,21}$/.test(key) && Number.isFinite(entry?.updated) &&
+    typeof entry.image === 'string' && (!entry.image || /^data:image\/(webp|png);base64,/.test(entry.image))
+  ))
+})
+
+function setAvatar(key: string, next?: Avatar) {
+  avatars.update(all => {
+    const copy = { ...all }
+    delete copy[key]
+    if (!next) return copy
+    copy[key] = next
+    // Bound the snapshots so a long history cannot exhaust web storage.
+    let remaining = 1_500_000
+    for (const [name, item] of Object.entries(copy).sort((a, b) => b[1].updated - a[1].updated)) {
+      remaining -= item.image.length + 80
+      if (remaining < 0) delete copy[name]
+    }
+    return copy
+  })
+}
+
+async function refreshAvatar(key: string) {
+  await avatars.ready
+  if (requests.has(key) || !get(subreddits).includes(key)) return
+  const controller = new AbortController()
+  requests.set(key, controller)
+  const timeout = setTimeout(() => controller.abort(), 15000)
+  try {
+    const image = await fetchAvatar(key, controller.signal)
+    if (image !== null && !controller.signal.aborted) setAvatar(key, { image, updated: Date.now() })
+  } catch {
+    // A failed refresh leaves an offline avatar intact and can retry on the next visit.
+  } finally {
+    clearTimeout(timeout)
+    if (requests.get(key) === controller) requests.delete(key)
+  }
+}
 
 export function rememberSubreddit(name: string) {
   const key = name.trim().toLowerCase()
-  if (!key) return
-  subreddits.update((items) => [key, ...items.filter((item) => item !== key)])
+  if (!/^[a-z0-9_]{2,21}$/.test(key)) return
+  subreddits.update(items => items[0] === key ? items : [key, ...items.filter(item => item !== key)])
+  void refreshAvatar(key)
 }
+
 export function forgetSubreddit(name: string) {
   const key = name.trim().toLowerCase()
+  requests.get(key)?.abort()
+  requests.delete(key)
+  setAvatar(key)
   subreddits.update((items) => items.filter((item) => item !== key))
 }
 
-export function restoreSubreddit(name: string, index: number) {
+export function restoreSubreddit(name: string, index: number, avatar?: Avatar) {
   const key = name.trim().toLowerCase()
+  if (get(subreddits).includes(key)) return
+  if (avatar) setAvatar(key, avatar)
   subreddits.update((items) => {
     const rest = items.filter((item) => item !== key)
     rest.splice(Math.min(Math.max(0, index), rest.length), 0, key)
@@ -70,19 +127,6 @@ export function restoreSubreddit(name: string, index: number) {
 }
 
 export const searches = nativeStorageStore<string[]>('searches', [], stringList)
-
-/** First picture last seen in each subreddit, keyed by lower-case name. */
-export const covers = nativeStorageStore<Record<string, string>>('covers', {}, raw =>
-  raw && typeof raw === 'object' && !Array.isArray(raw)
-    ? Object.fromEntries(Object.entries(raw).filter(([, value]) => typeof value === 'string'))
-    : {}
-)
-
-export function rememberCover(name: string, url: string) {
-  const key = name.trim().toLowerCase()
-  if (!key || !url) return
-  covers.update((all) => (all[key] === url ? all : { ...all, [key]: url }))
-}
 
 export type Scheme = 'system' | 'dark' | 'light'
 export const ACCENTS = ['rose', 'violet', 'sky', 'lime', 'amber'] as const

@@ -32,7 +32,8 @@
 | **继续加载** | 已摆开的卡片接近用完时再向 Reddit 要下一页；同一时间只有一个请求。新帖先去重再追加 |
 | **滚动快捷按钮** | 在版块页一次跳过大约 6 屏。本地内容不够时停住等待，不会自己跳。靠近顶部时向上变为回到顶部；列表真正结束时，再向下会到末尾并变成回到顶部 |
 | **版块搜索** | 支持在指定 subreddit 内关键词搜索 |
-| **版块收藏列表** | 首页维护自定义版块列表，支持长按选择批量操作 |
+| **最近浏览** | 成功读到帖子的版块会移到最前。静态头像保存在本机，删除记录时一并清理，支持撤销。 |
+| **首页筛选** | 输入版块名或 Reddit 版块、帖子链接即可筛选「最近」与「发现」，返回首页时保留输入。 |
 | **模糊搜索** | 版块名称模糊补全，由 Rust 编译的 WASM 模块提供，运行在 Web Worker 中 |
 | **PWA 安装支持** | 可安装到桌面/手机主屏幕（通过 Web App Manifest，无 Service Worker） |
 | **Chrome 扩展** | 在已登录的 Chrome 里读取版块列表，页面本身不连 Cloudflare |
@@ -63,7 +64,7 @@ redditMatrix/
 │   │   ├── Grid.svelte          # 瀑布流网格，集成 Lightbox 与预加载逻辑
 │   │   ├── Lightbox.svelte      # 全屏大图预览（缩放/平移/Redgifs iframe）
 │   │   ├── ScrollButton.svelte  # 浮动按钮：按屏跳过一段，或回到顶部
-│   │   ├── List.svelte          # 版块列表项
+│   │   ├── List.svelte          # 最近浏览的版块与头像
 │   │   ├── CancellableList.svelte
 │   │   ├── Results.svelte       # 搜索结果展示
 │   │   └── navbar/
@@ -77,6 +78,7 @@ redditMatrix/
 │   │
 │   ├── utils/
 │   │   ├── api.ts               # 把列表请求交给 Chrome 扩展
+│   │   ├── avatar.ts            # 取得版块头像并生成本地静态缩略图
 │   │   ├── actions.ts           # 自定义 Svelte Action（longpress）
 │   │   └── TabsTransition.svelte
 │   │

@@ -4,7 +4,6 @@
   import HubOutline from '~icons/mdi/hub-outline'
   import { goto } from '@roxi/routify'
   import { feedBound, feedLeaping, feedPhase, requestFeedJump, relatedSubreddits } from '@store/feed'
-  import { rememberSubreddit } from '@store/user'
 
   const SHOW_THRESHOLD = 200   // off the feed, scrollY must exceed this before the button appears
   const DIR_THRESHOLD  = 150   // cumulative px in one direction to flip the icon
@@ -82,7 +81,6 @@
 
   function openRelated(name: string) {
     open = false
-    rememberSubreddit(name)
     $goto(`/r/${name}`)
   }
 

@@ -55,7 +55,7 @@ window.fetch = async function (input, init) {
       })
     }
     if (isRelated(url) || isNsfwDirectory(url)) {
-      if (Array.isArray(body?.names)) {
+      if (Array.isArray(body?.names) || Array.isArray(body?.icons)) {
         return new Response(JSON.stringify(body), {
           status: 200,
           headers: { 'content-type': 'application/json' }

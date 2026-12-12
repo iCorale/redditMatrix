@@ -28,7 +28,7 @@ const rows = (count, prefix = 'sky') => Array.from({ length: count }, (_, i) => 
     url: 'https://images.example/' + prefix + i + '.svg' }
 }))
 
-async function fixture(t, listing = () => rows(60), touch = false) {
+async function fixture(t, listing = () => rows(60), touch = false, directory = []) {
   const page = await browser.newPage({
     viewport: { width: 900, height: 650 }, reducedMotion: 'reduce', hasTouch: touch
   })
@@ -46,6 +46,9 @@ async function fixture(t, listing = () => rows(60), touch = false) {
       contentType: 'image/svg+xml',
       body: '<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="900"><rect width="1200" height="900" fill="blue"/></svg>'
     })
+    if (url.host === 'theporndude.com' && /^\/best-nsfw-reddit-sites\/?$/.test(url.pathname)) {
+      return route.fulfill({ json: { names: directory } })
+    }
     if (url.host !== 'www.reddit.com') return route.abort()
     if (url.pathname.endsWith('/related.json')) return route.fulfill({ json: { names: [] } })
     calls.push(url)
@@ -309,4 +312,208 @@ test('a jump with insufficient local cards never requests or moves on later arri
   await page.waitForSelector('.scroll-btn[aria-busy="false"]')
   assert.equal(await page.evaluate(() => scrollY), 0)
   assert.equal(calls.length, 2)
+})
+
+const homeUrl = () => origin + '/redditMatrix/'
+const homeInput = 'input[aria-label="版块名或链接"]'
+const recent = page => page.evaluate(() => JSON.parse(localStorage.getItem('CapacitorStorage.subreddits') || '[]'))
+
+test('home opens only complete subreddit links and preserves the filter after a visit', async t => {
+  const { page, calls } = await fixture(t)
+  await page.goto(homeUrl())
+  await page.waitForSelector(homeInput)
+  await page.keyboard.press('/')
+  await page.waitForSelector(homeInput + ':focus')
+  const input = page.locator(homeInput)
+  for (const value of ['https://www.reddit.com/r/cats+dogs', 'https://example.org/reddit.com/r/cats',
+    'https://reddit.com/r/space-photos', 'r/a', 'x'.repeat(22)]) {
+    await input.fill(value)
+    assert.equal(await page.locator('.go').count(), 0)
+  }
+  await input.fill('space')
+  await input.dispatchEvent('keydown', { key: 'Enter', isComposing: true })
+  await input.dispatchEvent('keydown', { key: 'Escape', isComposing: true })
+  assert.equal(await input.inputValue(), 'space')
+  assert.equal(calls.length, 0)
+  const url = 'https://www.reddit.com/r/Space/comments/1234/sky/?share=1'
+  await input.fill(url)
+  await input.press('Enter')
+  await page.waitForSelector('#card-0 .shown')
+  await page.goBack()
+  await page.waitForSelector('.cover')
+  assert.equal(await input.inputValue(), url)
+  assert.deepEqual(await recent(page), ['space'])
+  await page.locator('.clear').click()
+  assert.equal(await input.inputValue(), '')
+  assert.equal(await page.locator('.arrow').count(), 0)
+})
+
+test('failed or empty visits do not create history and a successful retry records a direct visit', async t => {
+  const { page, open } = await fixture(t, n => [[], 502, rows(60)][n - 1])
+  await open()
+  await page.getByText('这里没有可以显示的图片').waitFor()
+  assert.deepEqual(await recent(page), [])
+  await page.reload()
+  await page.getByText('没有读到列表').waitFor()
+  assert.deepEqual(await recent(page), [])
+  await page.mouse.wheel(0, 120)
+  await page.waitForSelector('#card-0 .shown')
+  assert.deepEqual(await recent(page), ['space'])
+})
+
+test('recent avatars use one static local frame, survive reload and are removed and restored with history', async t => {
+  const { page, open } = await fixture(t)
+  const icon = 'https://styles.redditmedia.com/t5_1234/styles/communityIcon_orbit.gif'
+  const gif = Buffer.from('47494638396101000100800000FF000000FF0021FF0B4E45545343415045322E30030100000021F90400190000002C000000000100010000020244010021F90400190000002C00000000010001000002024C01003B','hex')
+  let lookups = 0
+  await page.route('**/related.json?fields=icon', route => {
+    lookups++
+    return route.fulfill({ json: { icons: ['https://a.thumbs.redditmedia.com/broken.png', icon] } })
+  })
+  await page.route('https://a.thumbs.redditmedia.com/**', route => route.fulfill({ status: 404 }))
+  await page.route(icon, route => route.fulfill({ contentType: 'image/gif', body: gif }))
+  await page.addInitScript(() => {
+    if (sessionStorage.getItem('seeded')) return
+    sessionStorage.setItem('seeded', '1')
+    localStorage.setItem('CapacitorStorage.covers', JSON.stringify({ cats: 'https://images.example/old.gif' }))
+    localStorage.setItem('CapacitorStorage.subreddits', JSON.stringify(['Cats', ' cats ', 'cats']))
+  })
+  await open()
+  await page.waitForSelector('#card-0 .shown')
+  await page.locator('[aria-label="回到首页"]').click()
+  const avatar = page.locator('.cover img')
+  await avatar.waitFor()
+  assert.match(await avatar.getAttribute('src'), /^data:image\/(webp|png);base64,/)
+  assert.equal(await page.evaluate(() => localStorage.getItem('CapacitorStorage.covers')), null)
+  assert.deepEqual(await recent(page), ['space', 'cats'])
+  await page.reload()
+  await avatar.waitFor()
+  assert.equal(lookups, 1)
+  const again = page.waitForRequest(req => req.url().includes('fields=icon'))
+  await page.locator('.cover[title="r/space"]').click()
+  await again
+  await page.waitForSelector('#card-0 .shown')
+  await page.locator('[aria-label="回到首页"]').click()
+  await page.locator('.edit').click()
+  await page.locator('[aria-label="移除 r/space"]').click()
+  assert.deepEqual(await recent(page), ['cats'])
+  assert.equal(await page.evaluate(() => localStorage.getItem('CapacitorStorage.avatars')), '{}')
+  await page.getByText('撤销').click()
+  await avatar.waitFor()
+  assert.deepEqual(await recent(page), ['space', 'cats'])
+  assert.equal(lookups, 2)
+})
+
+test('an avatar is fetched when the community is opened, not from the homepage', async t => {
+  const { page } = await fixture(t)
+  const icon = 'https://styles.redditmedia.com/t5_1234/styles/communityIcon_orbit.gif'
+  const gif = Buffer.from('47494638396101000100800000FF000000FF0021FF0B4E45545343415045322E30030100000021F90400190000002C00000000010001000002024C01003B', 'hex')
+  let lookups = 0
+  await page.route('**/related.json?fields=icon', route => {
+    lookups++
+    return route.fulfill({ json: { icons: [icon] } })
+  })
+  await page.route(icon, route => route.fulfill({ contentType: 'image/gif', body: gif }))
+  await page.addInitScript(() => {
+    localStorage.setItem('CapacitorStorage.subreddits', JSON.stringify(['hentai']))
+    localStorage.setItem('CapacitorStorage.avatars', JSON.stringify({
+      hentai: { image: '', updated: Date.now() }
+    }))
+  })
+  await page.goto(homeUrl())
+  await page.waitForSelector('.cover[title="r/hentai"]')
+  assert.equal(await page.locator('.cover[title="r/hentai"] img').count(), 0)
+  assert.equal(lookups, 0)
+  await page.locator('.cover[title="r/hentai"]').click()
+  await page.waitForSelector('#card-0 .shown')
+  await page.locator('[aria-label="回到首页"]').click()
+  const avatar = page.locator('.cover[title="r/hentai"] img')
+  await avatar.waitFor()
+  assert.match(await avatar.getAttribute('src'), /^data:image\/(webp|png);base64,/)
+  assert.equal(lookups, 1)
+})
+
+test('home fits narrow screens, disables edge arrows and resets the rail on filter changes', async t => {
+  const { page } = await fixture(t)
+  await page.addInitScript(() => {
+    const names = Array.from({ length: 24 }, (_, i) => 'space' + i)
+    localStorage.setItem('CapacitorStorage.subreddits', JSON.stringify(names))
+  })
+  const outside = []
+  page.on('request', request => { if (!request.url().startsWith(origin)) outside.push(request.url()) })
+  await page.goto(homeUrl())
+  await page.waitForSelector(homeInput)
+  await page.waitForSelector('.arrow')
+  assert.equal(await page.locator('.arrow').first().isDisabled(), true)
+  assert.equal(await page.evaluate(() => document.documentElement.scrollHeight), 650)
+  await page.locator('.arrow').last().click()
+  await page.waitForFunction(() => document.querySelector('.rail').scrollLeft > 0)
+  await page.setViewportSize({ width: 320, height: 668 })
+  await page.locator('.rail').evaluate(el => { el.scrollLeft = el.scrollWidth })
+  await page.waitForFunction(() => document.querySelectorAll('.arrow')[1].disabled)
+  const input = page.locator(homeInput)
+  await input.fill('space1')
+  await page.waitForFunction(() => document.querySelector('.rail').scrollLeft === 0)
+  await input.fill('W'.repeat(21))
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320)
+  assert.equal(await page.locator('.rail').count(), 0)
+  assert.deepEqual(outside, ['https://theporndude.com/best-nsfw-reddit-sites'])
+})
+
+test('deleting a recent community ignores an icon response arriving after removal', async t => {
+  const { page, open } = await fixture(t)
+  await page.addInitScript(() => {
+    const original = window.fetch.bind(window)
+    window.fetch = (url, init) => String(url).includes('fields=icon')
+      ? new Promise(resolve => { window.finishIcon = () => resolve(Response.json({ icons: [] })) })
+      : original(url, init)
+  })
+  await open()
+  await page.waitForFunction(() => !!window.finishIcon)
+  await page.locator('[aria-label="回到首页"]').click()
+  await page.locator('.edit').click()
+  await page.locator('[aria-label="移除 r/space"]').click()
+  await page.evaluate(() => window.finishIcon())
+  await page.waitForSelector('.rail', { state: 'detached' })
+  assert.deepEqual(await recent(page), [])
+  assert.equal(await page.evaluate(() => localStorage.getItem('CapacitorStorage.avatars')), '{}')
+})
+
+test('touch navigation preserves expanded discovery and a new filter resets it', async t => {
+  const names = [...Array.from({ length: 25 }, (_, i) => 'pic' + i), 'cats']
+  const { page } = await fixture(t, undefined, true, names)
+  await page.setViewportSize({ width: 375, height: 660 })
+  await page.goto(homeUrl())
+  await page.locator('.more').tap()
+  await page.locator('#discover .chip:not(.more)').last().tap()
+  await page.waitForSelector('#card-0 .shown')
+  await page.locator('header [aria-label="回到首页"]').tap()
+  await page.waitForSelector('.more[aria-expanded="true"]')
+  await page.fill(homeInput, 'cats')
+  assert.equal(await page.locator('#discover .chip').count(), 1)
+  await page.locator('.clear').tap()
+  await page.waitForSelector('.more[aria-expanded="false"]')
+})
+
+test('the extension page bridge accepts avatar metadata independently of the related list', async t => {
+  const { page } = await fixture(t)
+  await page.addInitScript({ path: 'extension/page.js' })
+  await page.addInitScript(() => {
+    window.addEventListener('message', event => {
+      const { type, id, url } = event.data || {}
+      if (type !== 'rm-req') return
+      const body = url.endsWith('?fields=icon')
+        ? { icons: ['https://a.thumbs.redditmedia.com/sky.png'] }
+        : { names: ['astronomy'] }
+      window.postMessage({ type: 'rm-res', id, body }, '*')
+    })
+  })
+  await page.goto(homeUrl())
+  const result = await page.evaluate(async () => {
+    const url = 'https://www.reddit.com/r/space/related.json'
+    const meta = await fetch(url + '?fields=icon')
+    const related = await fetch(url)
+    return [meta.status, await meta.json(), await related.json()]
+  })
+  assert.deepEqual(result, [200, { icons: ['https://a.thumbs.redditmedia.com/sky.png'] }, { names: ['astronomy'] }])
 })

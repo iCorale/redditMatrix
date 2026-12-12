@@ -208,7 +208,7 @@ function extractPosts(raw: any, subreddit: string): Post[] | false {
         continue
       }
 
-      // Both views prefer the original. Keep the preview for the community cover.
+      // Both views prefer the original.
       const ext = mimeToExt(media.m)
       const fullUrl = direct.startsWith('https://i.redd.it/')
         ? direct
