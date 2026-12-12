@@ -75,7 +75,8 @@
   function finish(e?: PointerEvent) {
     if (!drag || (e && pointer !== e.pointerId)) return
     const commit = e?.type === 'pointerup'
-    if (commit) move(e)
+    // The release seeks once. A follow seek here would still be in flight when playback resumes.
+    if (commit) drag = moveDrag(drag, e.clientX - left, e.clientY)
     const target = commit ? drag.fraction * duration : null
     const id = pointer
     drag = null

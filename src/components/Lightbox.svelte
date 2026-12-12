@@ -63,6 +63,11 @@
   let videoEl: HTMLVideoElement | undefined
   let followTarget: number | null = null
   let followIssued = -1
+  let scrubFrom = 0
+  let resumeAfterSeek = false
+  let seekAttempts = 0
+  // Playing a looping clip from its exact end restarts it at the first frame.
+  const END_GAP = 0.1
 
   const SOUND_KEY = 'redditMatrix:sound'
   const SWIPED_KEY = 'redditMatrix:lightbox:swiped'
@@ -254,6 +259,11 @@
   function togglePlay() {
     const video = videoEl
     if (!video) return
+    // Play now would start from whatever seek is still decoding.
+    if (seekTarget !== null) {
+      resumeAfterSeek = !resumeAfterSeek
+      return
+    }
     if (video.paused) {
       video.play().catch(() => {})
     } else {
@@ -278,20 +288,59 @@
     seekDelayed = false
   }
 
-  // Commit once, so decoding a new keyframe is never interrupted by a pointermove.
-  function seekTo(target: number) {
+  function mediaTime(seconds: number) {
     const video = videoEl
-    if (!video) return
-    clearSeekFeedback()
-    if (target === video.currentTime && !video.seeking) return
-    video.currentTime = target
-    seekTarget = target
-    cancelSeekWatch = watchSeekFrame(video, target, () => { seekDelayed = true }, () => {
+    const duration = video?.duration ?? 0
+    const safe = Math.max(0, seconds)
+    // A paused loop can sit on the last frame. Starting playback there wraps to 0.
+    if (!video?.loop || video.paused || !(duration > END_GAP)) return safe
+    return Math.min(safe, duration - END_GAP)
+  }
+
+  function atMediaTime(video: HTMLVideoElement, time: number) {
+    return !video.seeking && Math.abs(video.currentTime - time) < 0.08
+  }
+
+  function armSeek(video: HTMLVideoElement, time: number) {
+    if (videoEl !== video) return
+    seekTarget = time
+    // One committed seek. Leave an in-flight seek alone when it is already this time.
+    if (!(video.seeking && Math.abs(video.currentTime - time) < 0.08)) video.currentTime = time
+    cancelSeekWatch?.()
+    cancelSeekWatch = watchSeekFrame(video, time, () => { seekDelayed = true }, () => {
+      if (videoEl !== video) return
+      cancelSeekWatch = undefined
+      if (!atMediaTime(video, time) && seekAttempts < 2 && !video.seeking) {
+        seekAttempts += 1
+        armSeek(video, time)
+        return
+      }
       currentTime = video.currentTime
       seekTarget = null
       seekDelayed = false
-      cancelSeekWatch = undefined
+      if (resumeAfterSeek && atMediaTime(video, time)) start(video)
+      resumeAfterSeek = false
     })
+  }
+
+  // Commit once, so decoding a new keyframe is never interrupted by a pointermove.
+  // Playback waits until that frame is the one on screen.
+  function seekTo(target: number, resume = false) {
+    const video = videoEl
+    if (!video || !Number.isFinite(target)) return
+    const time = mediaTime(target)
+    const duration = video.duration
+    clearSeekFeedback()
+    resumeAfterSeek = resume && !(video.loop && duration > END_GAP && target >= duration - END_GAP)
+    seekAttempts = 0
+    if (atMediaTime(video, time)) {
+      currentTime = video.currentTime
+      const play = resumeAfterSeek
+      resumeAfterSeek = false
+      if (play) start(video)
+      return
+    }
+    armSeek(video, time)
   }
 
   function beginTimelineDrag() {
@@ -299,8 +348,11 @@
     draggingTimeline = true
     followTarget = null
     followIssued = -1
-    resumeOnRelease = !videoEl.paused
+    resumeOnRelease = resumeAfterSeek || !videoEl.paused
+    resumeAfterSeek = false
+    scrubFrom = videoEl.currentTime
     videoEl.pause()
+    clearSeekFeedback()
     clearTimeout(idleTimer)
   }
 
@@ -308,17 +360,16 @@
   function followFrame(seconds: number) {
     const video = videoEl
     if (!video || !draggingTimeline || !Number.isFinite(seconds)) return
-    followTarget = seconds
+    const time = mediaTime(seconds)
+    followTarget = time
     if (video.seeking) return
-    if (followIssued >= 0 && Math.abs(seconds - followIssued) < 0.08) return
-    if (Math.abs(video.currentTime - seconds) < 0.08) {
-      followIssued = seconds
+    if (followIssued >= 0 && Math.abs(time - followIssued) < 0.08) return
+    if (Math.abs(video.currentTime - time) < 0.08) {
+      followIssued = time
       return
     }
-    followIssued = seconds
-    const media = video as HTMLVideoElement & { fastSeek?: (time: number) => void }
-    if (typeof media.fastSeek === 'function') media.fastSeek(seconds)
-    else video.currentTime = seconds
+    followIssued = time
+    video.currentTime = time
   }
 
   function onFollowSettled() {
@@ -329,9 +380,10 @@
 
   function onVideoError() {
     resumeOnRelease = false
+    resumeAfterSeek = false
+    videoError = true
     timeline?.cancel()
     clearSeekFeedback()
-    videoError = true
   }
 
   function retryVideo() {
@@ -342,6 +394,8 @@
   }
 
   function finishScrub(target: number | null) {
+    const resume = resumeOnRelease
+    resumeOnRelease = false
     followTarget = null
     followIssued = -1
     if (draggingTimeline) {
@@ -349,11 +403,9 @@
       chromeHidden = false
       wake()
     }
-    if (!videoEl) return
-    if (target !== null) seekTo(target)
-    currentTime = videoEl.currentTime
-    if (resumeOnRelease) start(videoEl)
-    resumeOnRelease = false
+    if (!videoEl || videoError) return
+    // Esc and a cancelled drag put the clip back where the gesture started.
+    seekTo(target === null ? scrubFrom : target, resume)
   }
 
   function enterFullscreen() {
@@ -875,6 +927,7 @@
     followIssued = -1
     videoError = false
     resumeOnRelease = false
+    resumeAfterSeek = false
     clearSeekFeedback()
     imgLoaded = false
     detailFailed = false
