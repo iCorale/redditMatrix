@@ -372,24 +372,9 @@ async function relatedHtml(url, tabUrl, accept) {
   return result && !railBlocked(result.html) ? result.html : ''
 }
 
-// Only expose the current community's icons, never author or sidebar images.
-function communityIcons(json, name) {
-  const data = json && json.data
-  if (!data || String(data.display_name).toLowerCase() !== name.toLowerCase()) return null
-  const icons = [data.community_icon, data.icon_img]
-    .filter(url => typeof url === 'string' && /^https:\/\/(?:styles\.redditmedia\.com\/t5_[a-z0-9]+\/styles\/communityIcon_|[ab]\.thumbs\.redditmedia\.com\/)[^/?#]+/i.test(url))
-    .map(url => url.replace(/&amp;/g, '&'))
-  return { icons }
-}
-
 async function relatedFor(appUrl) {
   const name = relatedSubreddit(appUrl)
   if (!name) return null
-  if (/[?&]fields=icon(?:&|$)/.test(appUrl)) {
-    if (!/^[a-z0-9_]{2,21}$/i.test(name)) return null
-    const result = await fetchPartial('https://www.reddit.com/r/' + name + '/about.json?raw_json=1', 'application/json')
-    return result.html ? communityIcons(JSON.parse(result.html), name) : null
-  }
   const tabUrl = `https://www.reddit.com/r/${name}/`
   const feedUrl = `https://www.reddit.com/svc/shreddit/feeds/subreddit-right-rail?name=${encodeURIComponent(name)}&refresh=1`
   const html = await relatedHtml(feedUrl, tabUrl, PARTIAL)

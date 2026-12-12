@@ -361,76 +361,59 @@ test('failed or empty visits do not create history and a successful retry record
   assert.deepEqual(await recent(page), ['space'])
 })
 
-test('recent avatars use one static local frame, survive reload and are removed and restored with history', async t => {
+test('recent covers use the first post picture and stay when history is removed', async t => {
   const { page, open } = await fixture(t)
-  const icon = 'https://styles.redditmedia.com/t5_1234/styles/communityIcon_orbit.gif'
-  const gif = Buffer.from('47494638396101000100800000FF000000FF0021FF0B4E45545343415045322E30030100000021F90400190000002C000000000100010000020244010021F90400190000002C00000000010001000002024C01003B','hex')
-  let lookups = 0
-  await page.route('**/related.json?fields=icon', route => {
-    lookups++
-    return route.fulfill({ json: { icons: ['https://a.thumbs.redditmedia.com/broken.png', icon] } })
-  })
-  await page.route('https://a.thumbs.redditmedia.com/**', route => route.fulfill({ status: 404 }))
-  await page.route(icon, route => route.fulfill({ contentType: 'image/gif', body: gif }))
   await page.addInitScript(() => {
     if (sessionStorage.getItem('seeded')) return
     sessionStorage.setItem('seeded', '1')
     localStorage.setItem('CapacitorStorage.covers', JSON.stringify({ cats: 'https://images.example/old.gif' }))
     localStorage.setItem('CapacitorStorage.subreddits', JSON.stringify(['Cats', ' cats ', 'cats']))
+    localStorage.setItem('CapacitorStorage.avatars', JSON.stringify({ cats: { image: '', updated: 1 } }))
   })
   await open()
   await page.waitForSelector('#card-0 .shown')
   await page.locator('[aria-label="回到首页"]').click()
-  const avatar = page.locator('.cover img')
-  await avatar.waitFor()
-  assert.match(await avatar.getAttribute('src'), /^data:image\/(webp|png);base64,/)
-  assert.equal(await page.evaluate(() => localStorage.getItem('CapacitorStorage.covers')), null)
+  const cover = page.locator('.cover[title="r/space"] img')
+  await cover.waitFor()
+  assert.equal(await cover.getAttribute('src'), 'https://images.example/sky0.svg')
+  assert.equal(await page.locator('.cover[title="r/cats"] img').getAttribute('src'), 'https://images.example/old.gif')
+  assert.equal(await page.evaluate(() => localStorage.getItem('CapacitorStorage.avatars')), null)
   assert.deepEqual(await recent(page), ['space', 'cats'])
   await page.reload()
-  await avatar.waitFor()
-  assert.equal(lookups, 1)
-  const again = page.waitForRequest(req => req.url().includes('fields=icon'))
-  await page.locator('.cover[title="r/space"]').click()
-  await again
-  await page.waitForSelector('#card-0 .shown')
-  await page.locator('[aria-label="回到首页"]').click()
+  await cover.waitFor()
   await page.locator('.edit').click()
   await page.locator('[aria-label="移除 r/space"]').click()
   assert.deepEqual(await recent(page), ['cats'])
-  assert.equal(await page.evaluate(() => localStorage.getItem('CapacitorStorage.avatars')), '{}')
+  const stored = await page.evaluate(() => JSON.parse(localStorage.getItem('CapacitorStorage.covers')))
+  assert.equal(stored.space, 'https://images.example/sky0.svg')
   await page.getByText('撤销').click()
-  await avatar.waitFor()
+  await cover.waitFor()
   assert.deepEqual(await recent(page), ['space', 'cats'])
-  assert.equal(lookups, 2)
 })
 
-test('an avatar is fetched when the community is opened, not from the homepage', async t => {
-  const { page } = await fixture(t)
-  const icon = 'https://styles.redditmedia.com/t5_1234/styles/communityIcon_orbit.gif'
-  const gif = Buffer.from('47494638396101000100800000FF000000FF0021FF0B4E45545343415045322E30030100000021F90400190000002C00000000010001000002024C01003B', 'hex')
-  let lookups = 0
-  await page.route('**/related.json?fields=icon', route => {
-    lookups++
-    return route.fulfill({ json: { icons: [icon] } })
-  })
-  await page.route(icon, route => route.fulfill({ contentType: 'image/gif', body: gif }))
-  await page.addInitScript(() => {
-    localStorage.setItem('CapacitorStorage.subreddits', JSON.stringify(['hentai']))
-    localStorage.setItem('CapacitorStorage.avatars', JSON.stringify({
-      hentai: { image: '', updated: Date.now() }
-    }))
-  })
-  await page.goto(homeUrl())
-  await page.waitForSelector('.cover[title="r/hentai"]')
-  assert.equal(await page.locator('.cover[title="r/hentai"] img').count(), 0)
-  assert.equal(lookups, 0)
-  await page.locator('.cover[title="r/hentai"]').click()
-  await page.waitForSelector('#card-0 .shown')
+test('a gif feed cover uses the poster shown on the first card', async t => {
+  const poster = 'https://media.redgifs.com/Example-mobile.jpg'
+  const { page, open } = await fixture(t, () => [{
+    data: {
+      name: 't3_gif0', title: 'clip', author: 'ada', score: 1, num_comments: 0, created_utc: 1,
+      permalink: '/r/nsfw_gif/comments/gif0/clip/',
+      url: 'https://www.redgifs.com/watch/Example',
+      thumbnail: 'https://preview.redd.it/blur.jpg?width=140&blur=40',
+      preview: { images: [{ source: { url: 'https://preview.redd.it/blur.jpg?width=320&blur=40', width: 320, height: 320 } }] }
+    }
+  }])
+  await page.route(url => url.href.includes('redgifs-poster.json'), route => route.fulfill({ json: { url: poster } }))
+  await page.route(url => url.href.startsWith(poster), route => route.fulfill({
+    contentType: 'image/svg+xml',
+    body: '<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="red"/></svg>'
+  }))
+  await open()
+  await page.waitForSelector('#card-0 img.shown')
+  assert.equal(await page.locator('#card-0 img').getAttribute('src'), poster)
   await page.locator('[aria-label="回到首页"]').click()
-  const avatar = page.locator('.cover[title="r/hentai"] img')
-  await avatar.waitFor()
-  assert.match(await avatar.getAttribute('src'), /^data:image\/(webp|png);base64,/)
-  assert.equal(lookups, 1)
+  const cover = page.locator('.cover[title="r/space"] img')
+  await cover.waitFor()
+  assert.equal(await cover.getAttribute('src'), poster)
 })
 
 test('home fits narrow screens, disables edge arrows and resets the rail on filter changes', async t => {
@@ -460,24 +443,6 @@ test('home fits narrow screens, disables edge arrows and resets the rail on filt
   assert.deepEqual(outside, ['https://theporndude.com/best-nsfw-reddit-sites'])
 })
 
-test('deleting a recent community ignores an icon response arriving after removal', async t => {
-  const { page, open } = await fixture(t)
-  await page.addInitScript(() => {
-    const original = window.fetch.bind(window)
-    window.fetch = (url, init) => String(url).includes('fields=icon')
-      ? new Promise(resolve => { window.finishIcon = () => resolve(Response.json({ icons: [] })) })
-      : original(url, init)
-  })
-  await open()
-  await page.waitForFunction(() => !!window.finishIcon)
-  await page.locator('[aria-label="回到首页"]').click()
-  await page.locator('.edit').click()
-  await page.locator('[aria-label="移除 r/space"]').click()
-  await page.evaluate(() => window.finishIcon())
-  await page.waitForSelector('.rail', { state: 'detached' })
-  assert.deepEqual(await recent(page), [])
-  assert.equal(await page.evaluate(() => localStorage.getItem('CapacitorStorage.avatars')), '{}')
-})
 
 test('touch navigation preserves expanded discovery and a new filter resets it', async t => {
   const names = [...Array.from({ length: 25 }, (_, i) => 'pic' + i), 'cats']
@@ -495,14 +460,14 @@ test('touch navigation preserves expanded discovery and a new filter resets it',
   await page.waitForSelector('.more[aria-expanded="false"]')
 })
 
-test('the extension page bridge accepts avatar metadata independently of the related list', async t => {
+test('the extension page bridge returns the related list', async t => {
   const { page } = await fixture(t)
   await page.addInitScript({ path: 'extension/page.js' })
   await page.addInitScript(() => {
     window.addEventListener('message', event => {
       const { type, id, url } = event.data || {}
       if (type !== 'rm-req') return
-      const body = url.endsWith('?fields=icon')
+      const body = String(url).includes('fields=icon')
         ? { icons: ['https://a.thumbs.redditmedia.com/sky.png'] }
         : { names: ['astronomy'] }
       window.postMessage({ type: 'rm-res', id, body }, '*')
@@ -513,7 +478,7 @@ test('the extension page bridge accepts avatar metadata independently of the rel
     const url = 'https://www.reddit.com/r/space/related.json'
     const meta = await fetch(url + '?fields=icon')
     const related = await fetch(url)
-    return [meta.status, await meta.json(), await related.json()]
+    return [meta.status, await related.json()]
   })
-  assert.deepEqual(result, [200, { icons: ['https://a.thumbs.redditmedia.com/sky.png'] }, { names: ['astronomy'] }])
+  assert.deepEqual(result, [502, { names: ['astronomy'] }])
 })

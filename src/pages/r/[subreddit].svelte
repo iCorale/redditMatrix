@@ -9,12 +9,12 @@
   // props/stores
   import { goto, params } from '@roxi/routify'
   import { mode, posts, sort, refreshSignal, topRange } from '@store/app'
-  import { rememberSubreddit } from '@store/user'
+  import { rememberCover, rememberSubreddit } from '@store/user'
   import { showToast } from '@store/toast'
   import type { SortType } from '@utils/api'
 
   // methods
-  import { getPosts } from '@utils/api'
+  import { getPosts, getRedgifsMedia, redgifsSlug, sharpCover } from '@utils/api'
   import { readPreference, writePreference } from '@utils/preferences'
   import { onDestroy } from 'svelte'
 
@@ -45,7 +45,10 @@
       }
       if (!cursor) {
         rememberSubreddit($params.subreddit)
-        if (!$params.q) scheduleHint()
+        if (!$params.q) {
+          rememberPageCover($params.subreddit, data)
+          scheduleHint()
+        }
       }
       cursor = data[data.length - 1].postName
       const ids = new Set($posts.map(post => post.id))
@@ -106,15 +109,34 @@
   $: range = $sort === 'top' && !$params.q ? $topRange : ''
   $: identifier = `${$params.subreddit}|${$params.q ?? ''}|${$sort}|${range}|${$refreshSignal}`
   let seenIdentifier = ''
+  let coverGeneration = 0
   $: if (identifier !== seenIdentifier) {
     if (seenIdentifier) $mode = 'idle'
     seenIdentifier = identifier
+    coverGeneration += 1
     cancelRequest()
     cursor = ''
     repeated = false
     $posts = []
     feedDone = false
     failed = false
+  }
+
+  function rememberPageCover(name: string, data: { url: string; embedUrl?: string }[]) {
+    const generation = coverGeneration
+    const picture = data.find(post => !post.embedUrl && sharpCover(post.url))
+      ?? data.find(post => sharpCover(post.url))
+    if (picture) {
+      rememberCover(name, picture.url)
+      return
+    }
+    // A gif page shows this poster only after the card asks for it.
+    const slug = data.map(post => redgifsSlug(post.embedUrl || '')).find(Boolean)
+    if (!slug) return
+    void getRedgifsMedia(slug).then(result => {
+      if (generation !== coverGeneration || !result || !result.poster.startsWith('https://')) return
+      rememberCover(name, result.poster)
+    })
   }
 
   function scheduleHint() {

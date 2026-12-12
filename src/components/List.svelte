@@ -4,7 +4,7 @@
   import ChevronLeft from '~icons/mdi/chevron-left'
   import ChevronRight from '~icons/mdi/chevron-right'
 
-  import { avatars, forgetSubreddit, restoreSubreddit, subreddits } from '@store/user'
+  import { covers, forgetSubreddit, restoreSubreddit, subreddits } from '@store/user'
   import { showToast } from '@store/toast'
   import { hueFor } from '@utils/subreddit'
 
@@ -29,11 +29,10 @@
 
   function remove(name: string) {
     const index = $subreddits.indexOf(name)
-    const avatar = $avatars[name]
     forgetSubreddit(name)
     showToast(`已移除 r/${name}`, {
       label: '撤销',
-      run: () => restoreSubreddit(name, index, avatar)
+      run: () => restoreSubreddit(name, index)
     }, 4000)
   }
 
@@ -73,18 +72,18 @@
     <div class="rail" bind:this={rail} use:observe on:scroll={measure}>
       <div class="track">
         {#each shown as name (name)}
-          {@const image = $avatars[name]?.image}
+          {@const image = $covers[name]}
           <div class="tile">
             <button type="button" class="cover" title="r/{name}" disabled={editing}
+              style="--hue: {hueFor(name)}"
               on:click={() => dispatch('open', name)}>
-              <span class="avatar" style="--hue: {hueFor(name)}" aria-hidden="true">
-                {name.charAt(0).toUpperCase()}
-                {#if image}
-                  {#key image}
-                    <img src={image} alt="" decoding="async" on:error={e => e.currentTarget.setAttribute("hidden", "")} />
-                  {/key}
-                {/if}
-              </span>
+              <span class="letter" aria-hidden="true">{name.charAt(0).toUpperCase()}</span>
+              {#if image}
+                {#key image}
+                  <img src={image} alt="" decoding="async" referrerpolicy="no-referrer"
+                    on:error={e => e.currentTarget.setAttribute('hidden', '')} />
+                {/key}
+              {/if}
               <span class="label"><span class="prefix">r/</span>{name}</span>
             </button>
             {#if editing}
@@ -113,10 +112,8 @@
     font-weight: 750;
     letter-spacing: -0.01em;
   }
-  .count, .prefix {
-    color: var(--home-secondary);
-  }
   .count {
+    color: var(--home-secondary);
     font-size: 0.9rem;
     font-weight: 600;
   }
@@ -179,54 +176,65 @@
   }
   .tile {
     position: relative;
-    width: 5.25rem;
+    width: 8.25rem;
     scroll-snap-align: start;
   }
   .cover {
-    display: flex;
-    align-items: center;
-    flex-direction: column;
-    gap: 0.55rem;
-    width: 100%;
-    border-radius: var(--radius-s);
-    &:enabled:hover .label { color: var(--accent-color); }
-    &:enabled:active .avatar { transform: scale(0.96); }
-  }
-  .avatar {
     position: relative;
-    display: grid;
-    place-items: center;
-    width: 4.75rem;
-    height: 4.75rem;
+    display: block;
+    width: 100%;
+    aspect-ratio: 3 / 4;
     overflow: hidden;
-    border-radius: 50%;
-    background: linear-gradient(145deg, hsl(var(--hue) 60% 47%), hsl(calc(var(--hue) + 38) 62% 31%));
-    color: #fff;
-    font-size: 1.8rem;
-    font-weight: 750;
+    border-radius: var(--radius-m);
+    background: linear-gradient(150deg, hsl(var(--hue) 72% 52%), hsl(calc(var(--hue) + 48) 70% 30%));
+    box-shadow: 0 10px 24px -14px rgb(var(--shadow-color) / 0.7);
+    transition: transform 0.25s var(--ease-spring);
+    &:enabled:active { transform: scale(0.96); }
     img {
       position: absolute;
       inset: 0;
       width: 100%;
       height: 100%;
-      background: var(--surface-2);
+      object-fit: cover;
+      transition: transform 0.5s var(--ease-out);
     }
     &::after {
       content: '';
       position: absolute;
       inset: 0;
-      border-radius: inherit;
-      box-shadow: inset 0 0 0 1px var(--line-color);
+      background: linear-gradient(to top, rgb(0 0 0 / 0.72), transparent 52%);
     }
   }
+  @media (hover: hover) and (pointer: fine) {
+    .cover:enabled:hover img { transform: scale(1.06); }
+  }
+  .letter {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    padding-bottom: 1.6rem;
+    color: rgb(255 255 255 / 0.92);
+    font-size: 2.75rem;
+    font-weight: 800;
+    letter-spacing: -0.04em;
+  }
   .label {
-    max-width: 100%;
+    position: absolute;
+    left: 0.55rem;
+    right: 0.55rem;
+    bottom: 0.5rem;
+    z-index: 1;
     overflow: hidden;
+    color: #fff;
+    font-size: 0.82rem;
+    font-weight: 650;
+    text-align: left;
     white-space: nowrap;
     text-overflow: ellipsis;
-    font-size: 0.82rem;
-    font-weight: 600;
-    line-height: 1.4;
+  }
+  .prefix {
+    opacity: 0.72;
   }
   .remove {
     position: absolute;
