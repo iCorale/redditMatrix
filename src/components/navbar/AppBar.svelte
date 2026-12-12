@@ -8,7 +8,7 @@
 
   let height = 0
   let hidden = false
-  let lastY = 0
+  let lastY = typeof window === 'undefined' ? 0 : window.scrollY
   let travel = 0
 
   function onScroll() {
@@ -57,6 +57,10 @@
     transition: transform 0.32s var(--ease-out);
     &.hidden {
       transform: translateY(-100%);
+      &:has(:focus-visible) {
+        transform: none;
+        transition: none;
+      }
     }
   }
   .row {

@@ -31,7 +31,7 @@
   $: pageTitle = $isActive('/settings') ? '外观' : ''
 
   function handleSearch() {
-    $query = ''
+    $query = $params.q || ''
     $mode = 'search'
   }
 
@@ -46,9 +46,19 @@
   }
 
   function showSearch(dialog: HTMLDialogElement) {
+    const root = document.documentElement
+    const overflow = root.style.overflow
+    root.style.overflow = 'hidden'
     dialog.showModal()
-    dialog.querySelector('input')?.focus({ preventScroll: true })
-    return { destroy: () => dialog.close() }
+    const field = dialog.querySelector('input')
+    field?.focus({ preventScroll: true })
+    field?.select()
+    return {
+      destroy() {
+        dialog.close()
+        root.style.overflow = overflow
+      }
+    }
   }
 </script>
 
@@ -78,6 +88,7 @@
     height: 100%;
     max-width: none;
     max-height: none;
+    overflow-y: auto;
     overscroll-behavior: contain;
     color: inherit;
     background: var(--background-color);

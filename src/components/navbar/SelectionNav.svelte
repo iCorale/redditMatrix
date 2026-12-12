@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { selectedCards } from '@components/Card.svelte'
-  import { handleDiscard, handleCopy } from '@components/Card.svelte'
+  import { onMount, tick } from 'svelte'
+  import { selectedCards, handleDiscard, handleCopy } from '@components/Card.svelte'
   import { showToast } from '@store/toast'
 
   // icons
@@ -10,20 +10,38 @@
   // components
   import AppBar from './AppBar.svelte'
 
+  let cancel: HTMLButtonElement
+  onMount(() => {
+    if (document.activeElement === document.body) cancel.focus({ preventScroll: true })
+    return () => {
+      // A card toggled by keyboard keeps focus. Restore the trigger if the
+      // focused toolbar button disappeared on cancel or successful copy.
+      tick().then(() => {
+        if (document.activeElement === document.body) {
+          document.querySelector<HTMLElement>('[data-select-posts]')?.focus({ preventScroll: true })
+        }
+      })
+    }
+  })
+
   async function copy() {
     const result = await handleCopy()
     if (result.copied) showToast(`已复制 ${result.count} 个链接`)
-    else if (!result.count) showToast('所选内容没有可复制的图片链接')
+    else if (!result.count) showToast('所选内容包含无法复制的链接')
     else showToast('复制失败，浏览器没有允许访问剪贴板')
   }
 </script>
 
+<svelte:window on:keydown={(e) => {
+  if (e.key === 'Escape' && !e.isComposing) handleDiscard()
+}} />
+
 <AppBar pinned>
-  <button slot="lead" type="button" class="bar-btn" aria-label="取消选择" on:click={handleDiscard}>
+  <button bind:this={cancel} slot="lead" type="button" class="bar-btn" aria-label="取消选择" on:click={handleDiscard}>
     <Close />
   </button>
-  <span slot="title">已选 <b>{$selectedCards}</b> 张</span>
-  <button slot="actions" type="button" class="copy" on:click={copy}>
+  <span slot="title">已选 <b>{$selectedCards}</b> 项</span>
+  <button slot="actions" type="button" class="copy" disabled={!$selectedCards} on:click={copy}>
     <Copy />
     复制链接
   </button>
@@ -33,6 +51,7 @@
   b {
     color: var(--accent-color);
   }
+  .copy:disabled { opacity: 0.5; cursor: default; }
   .copy {
     display: inline-flex;
     align-items: center;

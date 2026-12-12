@@ -7,11 +7,18 @@
   // props/stores
   import type { Post } from '@utils/api'
   import { mode } from '@store/app'
+  import { showToast } from '@store/toast'
+  import { reducedMotion } from '@utils/motion'
+  import type { GridPosition } from '@store/feedHistory'
   import { cardsBetween, estimatePixels, measureLayout, planWindow, type Candidate, type Layout, type Placement } from '@utils/photo/window'
   import { PHOTO_PRIORITY } from '@utils/photo/grid'
   import { clearRecent } from '@utils/photo/browser'
   import { ACTIVE_PIXELS, clearIdlePhotos, photoPixels, primePhoto, releasePrime } from '@utils/photo/photos'
   export let posts: Post[]
+  export let position: GridPosition | undefined = undefined
+  export let failed = false
+  export let repeated = false
+  export let refreshing = false
   /** Parent has confirmed the Reddit listing will not return more posts. */
   export let done = false
   /** Parent listing request is in flight. */
@@ -31,7 +38,8 @@
   const SHOW_BELOW = 3
   const PRIME_BELOW = 5
 
-  let shown = 0
+  let shown = position?.shown ?? 0
+  let restoringPosition = !!position
   let active = new Map<number, number>()
   let targetWidth = 0
   let layout: Layout | null = null
@@ -50,7 +58,7 @@
   let leaping = false
   let cancelGlide: (() => void) | undefined
   let layoutAfterLeap = false
-  let retryOnScroll = false
+  let retryOnScroll = failed || repeated
 
   // A failed page is retried once per scroll gesture. Trackpad momentum keeps
   // sending wheel events; without this each one would ask Reddit again.
@@ -75,7 +83,7 @@
     const write = state?.rmLightbox ? History.prototype.replaceState : History.prototype.pushState
     try {
       write.call(history, { ...state, rmLightbox: id }, '')
-      // Only the lightbox entry uses manual restoration. The grid owns its scroll.
+      // The grid owns scroll restoration for both viewer and feed entries.
       history.scrollRestoration = 'manual'
     } catch {
       // A browser may throttle history writes. Keep the viewer usable anyway.
@@ -91,6 +99,20 @@
     const index = posts.findIndex(post => post.id === restoreId)
     restoreId = undefined
     if (index !== -1) void openLightbox(index)
+    else dropMissingLightbox()
+  }
+
+  $: if (restoreId && !posts.length && (done || failed)) {
+    restoreId = undefined
+    dropMissingLightbox()
+  }
+
+  function dropMissingLightbox() {
+    // A viewer entry was pushed on top of the same feed. Consume it like Esc,
+    // without fetching extra pages or picking an unrelated image by index.
+    if (!history.state?.rmLightbox) return
+    showToast('未能恢复上次查看的图片')
+    history.back()
   }
 
   function resetLightbox() {
@@ -128,31 +150,10 @@
     ask()
   }
 
-  $: loadingMore = lightboxIndex !== null && fetching && !done && lightboxIndex === posts.length - 1
+  $: loadingMore = lightboxIndex !== null && !refreshing && fetching && !done && lightboxIndex === posts.length - 1
 
-  let seenPosts = posts
-  $: if (posts !== seenPosts) {
-    seenPosts = posts
-    if (posts.length === 0) {
-      resetLightbox()
-      restoreId = history.state?.rmLightbox
-      shown = 0
-      ended = false
-      preparingClick = false
-      askedForLen = -1
-      pending = false
-      sawFetch = false
-      retryOnScroll = false
-      retriedAt = -Infinity
-      layout = null
-      landingY = returningTo = null
-      resetMotion()
-      active = new Map()
-      syncPrimes([])
-      syncPhase()
-    }
-  }
-
+  // The page remounts this grid for a new data source or a successful refresh.
+  // Appended pages keep all existing card instances and the current viewer.
   $: if (posts) scheduleMaintain()
 
   $: {
@@ -160,7 +161,7 @@
     else if (sawFetch) {
       sawFetch = false
       pending = false
-      if (!done && posts.length !== askedForLen) {
+      if (!done && !failed && !repeated && posts.length !== askedForLen) {
         askedForLen = -1
         retryOnScroll = false
       } else if (!done) {
@@ -217,7 +218,7 @@
   // Coalesce layout work, but let the viewport move immediately while an
   // earlier batch is still being placed.
   function scheduleMaintain() {
-    if (destroyed || leaping || typeof window === 'undefined') return
+    if (destroyed || restoringPosition || leaping || typeof window === 'undefined') return
     if (scheduled) {
       maintainAgain = true
       return
@@ -290,6 +291,30 @@
   function currentLayout() {
     if (!masonry || !shown || destroyed) return null
     return layout ??= measureLayout(masonry, shown)
+  }
+
+  export function capturePosition(): GridPosition {
+    const measured = currentLayout()
+    const y = window.scrollY
+    if (!measured || !y) return { shown, y }
+    const top = -masonry.getBoundingClientRect().top
+    const anchor = [...cardsBetween(measured, top, top + innerHeight)]
+      .sort((a, b) => Math.abs(a.top - top) - Math.abs(b.top - top))[0]
+    return { shown, y, anchor: anchor && posts[anchor.index]?.id, offset: anchor && anchor.top - top }
+  }
+
+  async function restorePosition(saved: GridPosition) {
+    await layoutPass()
+    if (destroyed) return
+    const index = posts.findIndex(post => post.id === saved.anchor)
+    const card = masonry.children[index]
+    const y = card && saved.offset != null
+      ? window.scrollY + card.getBoundingClientRect().top - saved.offset
+      : saved.y
+    window.scrollTo(0, y)
+    restoringPosition = false
+    refreshActive()
+    scheduleMaintain()
   }
 
   function placedBottom(): number | null {
@@ -369,7 +394,7 @@
   }
 
   function refreshActive(index = lightboxIndex, revealing = revealingGrid, returning = returningTo) {
-    if (destroyed) return
+    if (destroyed || restoringPosition) return
     if (document.hidden || (index !== null && !revealing && openedIndex !== -1)) {
       if (active.size) active = new Map()
       syncPrimes([])
@@ -446,7 +471,7 @@
     const from = window.scrollY
     const delta = to - from
     const el = masonry
-    if (!el || Math.abs(delta) < 2 || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    if (!el || Math.abs(delta) < 2 || reducedMotion()) {
       window.scrollTo(0, to)
       return Promise.resolve()
     }
@@ -568,10 +593,12 @@
     if (result === 'wait') {
       // Only an existing feed request can satisfy this click. Never auto-jump.
       preparingClick = fetching
+      if (!fetching) showToast(failed ? '加载失败，继续滑动重试' : '可跳过的图片不足，继续滑动浏览')
       syncPhase()
       return
     }
     ended = result === 'end'
+    if (ended) showToast('已经到底了')
     syncPhase()
     scheduleMaintain()
   }
@@ -591,7 +618,15 @@
     }
   }
 
-  function handleCardLoad(e: CustomEvent<{ resized: boolean }>) {
+  function handleCardLoad(i: number, e: CustomEvent<{ resized: boolean; url: string; width: number; height: number }>) {
+    const post = posts[i]
+    if (!post || destroyed) return
+    if (e.detail.resized) {
+      // Preserve learned aspect ratios across a history round-trip.
+      post.width = e.detail.width
+      post.height = e.detail.height
+    }
+    dispatch('cover', { rank: i, url: e.detail.url })
     if (!e.detail.resized) {
       if (!leaping) refreshActive()
       return
@@ -614,7 +649,7 @@
   function canMorph(index: number, image: HTMLImageElement) {
     const doc = document as ViewTransitionDoc
     if (typeof doc.startViewTransition !== 'function') return false
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return false
+    if (reducedMotion()) return false
     return !image.hasAttribute('data-region-photo') && image.naturalWidth * image.naturalHeight <= SMALL_ORIGINAL_PIXELS && !posts[index]?.embedUrl
   }
 
@@ -686,6 +721,8 @@
       if (version !== viewVersion) return
       lightboxIndex = null
       await tick()
+      if (version !== viewVersion) return
+      focusCard(idx)
       const rect = card.getBoundingClientRect()
       const vh = window.innerHeight || 1
       if (idx !== initial && (rect.top < 0 || rect.bottom > vh)) {
@@ -760,27 +797,31 @@
   }
 
   function flashCard(el: HTMLElement) {
-    const rect = el.getBoundingClientRect()
+    if (!el.isConnected || lightboxIndex !== null) return
+    // Keep the ring attached to the card if the user immediately scrolls.
     const ring = document.createElement('div')
+    const reduced = reducedMotion()
     ring.style.cssText = [
-      'position:fixed',
-      `left:${rect.left}px`,
-      `top:${rect.top}px`,
-      `width:${rect.width}px`,
-      `height:${rect.height}px`,
+      'position:absolute',
+      'inset:0',
       'pointer-events:none',
-      'z-index:9999',
+      'z-index:1',
       'border-radius:var(--radius-s)',
-      'animation:cardRingFlash 0.9s ease-out forwards',
+      reduced ? 'box-shadow:inset 0 0 0 3px var(--accent-color)' : 'animation:cardRingFlash 0.9s ease-out forwards'
     ].join(';')
-    document.body.appendChild(ring)
-    ring.addEventListener('animationend', () => ring.remove(), { once: true })
-    setTimeout(() => ring.remove(), 1200)
+    el.appendChild(ring)
+    setTimeout(() => ring.remove(), reduced ? 600 : 900)
+  }
+
+  function focusCard(idx: number) {
+    document.querySelector<HTMLElement>(`#card-${idx} .img`)?.focus({ preventScroll: true })
   }
 
   async function closeLightbox(e?: CustomEvent<{ gesture?: 'wheel' | 'drag' }>) {
     if (openedIndex === -1) return
-    const initial = openedIndex
+    // A viewer restored after a reload can precede its card's first layout.
+    // In that case there is no previous grid offset to preserve.
+    const initial = openedIndex < shown ? openedIndex : -1
     openedIndex = -1
     const version = ++viewVersion
     // Buttons, Esc and gestures consume the same entry as browser Back.
@@ -808,14 +849,14 @@
     }
     if (version !== viewVersion) return
     lightboxIndex = null
+    await tick()
+    if (version !== viewVersion) return
+    focusCard(idx)
     if (idx === initial) {
       // Unlocking the body restores the exact offset, even on a card taller than the screen.
-      await tick()
       scheduleMaintain()
       return
     }
-    await tick()
-    if (version !== viewVersion) return
     const tryScroll = (retries: number) => {
       requestAnimationFrame(() => {
         if (version !== viewVersion) return
@@ -825,7 +866,7 @@
           const cardCenterY = rect.top + rect.height / 2
           const viewCenterY = window.innerHeight / 2
           const distance = Math.abs(cardCenterY - viewCenterY)
-          if (distance > window.innerHeight * 2) {
+          if (reducedMotion() || distance > window.innerHeight * 2) {
             el.scrollIntoView({ block: 'center', behavior: 'instant' })
             requestAnimationFrame(() => requestAnimationFrame(() => flashCard(el)))
           } else {
@@ -852,7 +893,8 @@
     bindFeedJump((dir) => {
       void onJump(dir)
     })
-    scheduleMaintain()
+    if (position) void restorePosition(position)
+    else scheduleMaintain()
     return () => {
       sizes.disconnect()
       slots.disconnect()
@@ -884,7 +926,7 @@
   {#each posts.slice(0, shown) as post, i (post.id)}
     <div id="card-{i}">
       <Card
-        on:load={handleCardLoad}
+        on:load={(e) => handleCardLoad(i, e)}
         on:view={() => openLightbox(i)}
         url={post.fullUrl ?? post.url}
         embedUrl={post.embedUrl ?? ''}
@@ -905,6 +947,8 @@
     {posts}
     bind:currentIndex={lightboxIndex}
     {loadingMore}
+    {failed}
+    {repeated}
     bind:revealingGrid
     {done}
     on:close={closeLightbox}
@@ -913,6 +957,7 @@
 {/if}
 
 <style>
+  masonry-layout > div { position: relative; }
   @keyframes -global-cardRingFlash {
     0%   { box-shadow: inset 0 0 0 0 transparent; }
     15%  { box-shadow: inset 0 0 0 3px var(--accent-color); }

@@ -17,6 +17,7 @@
   import CommentOutline from '~icons/mdi/comment-outline'
 
   import { getRedgifsMedia, peekRedgifsMedia, redgifsSlug, sharpCover, type Post } from '@utils/api'
+  import { reducedMotion } from '@utils/motion'
   import { releaseImage } from '@utils/actions'
   import { readPreference, writePreference } from '@utils/preferences'
   import { watchSeekFrame } from '@utils/seekFrame'
@@ -35,6 +36,8 @@
   export let loadingMore: boolean = false
   /** The listing has no more posts. */
   export let done: boolean = false
+  export let failed = false
+  export let repeated = false
 
   $: current   = posts[currentIndex]
   let draggingTimeline = false
@@ -143,9 +146,11 @@
 
   // ── Edge hints ────────────────────────────────────────────────────────────
   let hint = ''
+  let edgeHint = false
   let hintTimer: ReturnType<typeof setTimeout> | undefined
 
-  function flashHint(text: string, ms = 1400) {
+  function flashHint(text: string, ms = 1400, edge = false) {
+    edgeHint = edge
     hint = text
     clearTimeout(hintTimer)
     hintTimer = setTimeout(() => {
@@ -160,11 +165,8 @@
       return
     }
     if (loadingMore) return
-    if (done) {
-      flashHint('已经是最后一张')
-      return
-    }
-    dispatch('edge')
+    showEdgeNotice(edgeNotice)
+    if (!done) dispatch('edge')
   }
 
   let swipeX = 0
@@ -469,6 +471,11 @@
   }
 
   function springBack() {
+    if (reducedMotion()) {
+      dragX = dragY = 0
+      dragAxis = null
+      return
+    }
     settling = true
     dragX = 0
     dragY = 0
@@ -479,7 +486,9 @@
   }
 
   async function slideTo(index: number, dir: -1 | 1) {
-    if (!followable) {
+    if (!followable || reducedMotion()) {
+      dragAxis = null
+      dragX = dragY = 0
       go(index)
       return
     }
@@ -502,7 +511,9 @@
   }
 
   function dismiss(dir: number) {
-    if (!followable) {
+    if (!followable || reducedMotion()) {
+      dragAxis = null
+      dragX = dragY = 0
       close()
       return
     }
@@ -591,7 +602,7 @@
     const fracY = (pinchMid0.y - rect.top) / rect.height
     markGesture()
     if (width <= fittedWidth * 1.08) {
-      img.style.transition = 'transform 0.26s var(--ease-out)'
+      img.style.transition = reducedMotion() ? 'none' : 'transform 0.26s var(--ease-out)'
       img.style.transform = ''
       if (isZoomed) zoomOut()
       setTimeout(() => {
@@ -917,6 +928,7 @@
   function go(index: number) {
     clearTimeout(tapTimer)
     lastTap.at = 0
+    if (!finePointer && posts[index]?.embedUrl) chromeHidden = false
     currentIndex = index
   }
 
@@ -1036,6 +1048,36 @@
     const maxY = Math.max(0, mt * 2 + dh - ch)
     scrollContainer.scrollLeft = Math.max(0, Math.min(maxX, wantX))
     scrollContainer.scrollTop  = Math.max(0, Math.min(maxY, wantY))
+    rememberCenter()
+  }
+
+  // Resizing can clamp scrollLeft/Top before the resize event is delivered.
+  // Retain the last centre in image coordinates, independent of those changes.
+  let center = { x: 0.5, y: 0.5, width: 0, height: 0 }
+  function rememberCenter() {
+    if (!isZoomed || !imgEl || !scrollContainer) return
+    const rect = imgEl.getBoundingClientRect()
+    if (!rect.width || !rect.height) return
+    const view = scrollContainer.getBoundingClientRect()
+    center = {
+      x: (view.left + view.width / 2 - rect.left) / rect.width,
+      y: (view.top + view.height / 2 - rect.top) / rect.height,
+      width: view.width, height: view.height
+    }
+  }
+
+  function onPanScroll() {
+    if (center.width === innerWidth && center.height === innerHeight) rememberCenter()
+  }
+
+  async function resizeMedia() {
+    fitVideoBox()
+    const image = imgEl
+    await tick()
+    if (!isZoomed || !image || imgEl !== image || !scrollContainer) return
+    const { width, height } = scrollContainer.getBoundingClientRect()
+    if (width === center.width && height === center.height) return
+    await zoomAt(center.x, center.y, width / 2, height / 2, zoomWidth)
   }
 
   function clearZoomBox() {
@@ -1117,6 +1159,22 @@
   $: arrowsHidden = !finePointer && swipedOnce
   $: atStart = currentIndex <= 0
   $: atEnd = currentIndex >= posts.length - 1
+  $: edgeNotice = !atEnd || isZoomed || loadingMore ? ''
+    : done ? '已经是最后一张'
+    : failed ? '下一页未能载入，再向后翻重试'
+    : repeated ? '本页没有新增图片，再向后翻继续'
+    : ''
+  // Show the outcome in the viewer, then uncover the picture again. A retry
+  // or moving away clears the previous message as soon as its state changes.
+  $: showEdgeNotice(edgeNotice)
+  function showEdgeNotice(text: string) {
+    if (text) flashHint(text, done ? 1600 : 3500, true)
+    else if (edgeHint) {
+      clearTimeout(hintTimer)
+      hint = ''
+      edgeHint = false
+    }
+  }
   $: showCaption = !!current && !embedUrl
 
   function prev() {
@@ -1132,14 +1190,12 @@
   let lockedScroll = 0
   let overlayEl: HTMLDivElement
   let inerted: Element[] = []
-  let returnFocus: HTMLElement | null = null
 
   onMount(() => {
     // Lifted out of the page so the page itself can be made inert.
     document.body.appendChild(overlayEl)
     inerted = [...document.body.children].filter((el) => el !== overlayEl && !el.hasAttribute('inert'))
     inerted.forEach((el) => el.setAttribute('inert', ''))
-    returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
     overlayEl.focus({ preventScroll: true })
 
     lockedScroll = window.scrollY
@@ -1150,7 +1206,7 @@
     body.style.right = '0'
     body.style.width = '100%'
     wake()
-    if (finePointer && !embedUrl && !readFlag(KEYS_HINT_KEY)) {
+    if (!edgeNotice && finePointer && !embedUrl && !readFlag(KEYS_HINT_KEY)) {
       writeFlag(KEYS_HINT_KEY, true)
       flashHint('← → 或滚轮翻页 · Z 放大 · C 复制链接 · O 原帖 · Esc 关闭', 4200)
     }
@@ -1167,7 +1223,6 @@
     // Routify can detach the entire page. The overlay lives outside that subtree.
     overlayEl?.remove()
     inerted.forEach((el) => el.removeAttribute('inert'))
-    returnFocus?.focus({ preventScroll: true })
     const body = document.body
     body.style.position = ''
     body.style.top = ''
@@ -1214,7 +1269,7 @@
   bind:innerHeight={viewH}
   bind:devicePixelRatio={pixelRatio}
   on:keydown={handleKeydown}
-  on:resize={fitVideoBox}
+  on:resize={resizeMedia}
   on:fullscreenchange={onFullscreenChange}
 />
 
@@ -1332,7 +1387,7 @@
   {/if}
 
   {#if hint}
-    <div class="hint" role="status">{hint}</div>
+    <div class="hint" class:edge-notice={edgeHint} role="status">{hint}</div>
   {/if}
 
   <!-- Content -->
@@ -1345,6 +1400,7 @@
     class:settling
     style={stageStyle}
     bind:this={scrollContainer}
+    on:scroll={onPanScroll}
     on:click|self={() => {
       if (isZoomed) zoomOut()
       else if (!embedUrl && finePointer) close()
@@ -1372,7 +1428,10 @@
             on:error={onVideoError}
             on:timeupdate={onTime}
             on:seeked={onFollowSettled}
-            on:click={togglePlay}
+            on:click={() => {
+              if (!finePointer && chromeHidden) chromeHidden = false
+              else togglePlay()
+            }}
           ></video>
         {/key}
         {#if started && paused && !timelineActive}
@@ -1724,7 +1783,7 @@
     transform: translateY(-50%);
     &:active { transform: translateY(-50%) scale(0.92); }
   }
-  .has-timeline.chrome-off .hint { display: none; }
+  .has-timeline.chrome-off .hint:not(.edge-notice) { display: none; }
 
   /* Mouse: each side strip turns the page; the arrow brightens under the pointer. */
   .nav-zone {

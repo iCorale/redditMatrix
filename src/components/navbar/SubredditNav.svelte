@@ -9,6 +9,7 @@
   // icons
   import ArrowBack from '~icons/mdi/arrow-left'
   import Search from '~icons/mdi/magnify'
+  import Select from '~icons/mdi/checkbox-multiple-marked-outline'
   import Close from '~icons/mdi/close'
   import StarOutline from '~icons/mdi/star-four-points-outline'
   import Fire from '~icons/mdi/fire'
@@ -20,9 +21,8 @@
   import AppBar from './AppBar.svelte'
 
   // props/stores
-  import { mode, sort, refreshSignal, topRange, chooseSort, chooseTopRange } from '@store/app'
+  import { mode, posts, sort, refreshSignal, topRange, chooseSort, chooseTopRange } from '@store/app'
   import { relatedSubreddits } from '@store/feed'
-  import { showToast } from '@store/toast'
   import { goto, params } from '@roxi/routify'
   import { getRelated, SORTS, TOP_RANGES, type SortType, type TopRange } from '@utils/api'
 
@@ -77,8 +77,6 @@
   function pickSort(value: SortType) {
     if ($sort === value) {
       $refreshSignal++
-      window.scrollTo(0, 0)
-      showToast('已刷新')
     } else {
       chooseSort($params.subreddit, value)
       window.scrollTo(0, 0)
@@ -113,6 +111,7 @@
         type="button"
         class="query"
         title="清除搜索"
+        aria-label={`清除搜索：${$params.q}`}
         on:click={() => $goto(`/r/${$params.subreddit}`)}
       >
         <Search />
@@ -121,16 +120,29 @@
       </button>
     {/if}
   </div>
-  <button
-    slot="actions"
-    type="button"
-    class="bar-btn"
-    aria-label="在版块内搜索"
-    title="在版块内搜索（/）"
-    on:click={() => dispatch('search')}
-  >
-    <Search />
-  </button>
+  <svelte:fragment slot="actions">
+    {#if $posts.length}
+      <button
+        type="button"
+        class="bar-btn"
+        data-select-posts
+        aria-label="多选"
+        title="多选"
+        on:click={() => $mode = 'selection'}
+      >
+        <Select />
+      </button>
+    {/if}
+    <button
+      type="button"
+      class="bar-btn"
+      aria-label="在版块内搜索"
+      title="在版块内搜索（/）"
+      on:click={() => dispatch('search')}
+    >
+      <Search />
+    </button>
+  </svelte:fragment>
 
   <div slot="below" class="below">
     <div class="sorts" role="tablist">
@@ -169,6 +181,7 @@
 
 <style lang="scss">
   .title {
+    width: 100%;
     display: flex;
     align-items: center;
     gap: 0.6rem;
@@ -189,7 +202,7 @@
     align-items: center;
     gap: 0.3rem;
     min-width: 0;
-    max-width: 45%;
+    max-width: max(6.5rem, 55%);
     flex: none;
     border: 0;
     border-radius: 999px;

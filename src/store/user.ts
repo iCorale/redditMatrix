@@ -117,24 +117,37 @@ export const theme = nativeStorageStore<Theme>('theme.v2', defaultTheme, raw => 
 const systemLight =
   typeof window !== 'undefined' ? window.matchMedia('(prefers-color-scheme: light)') : null
 
-function isBright(hex: string) {
-  const match = /^#?([0-9a-f]{6})$/i.exec(hex)
-  if (!match) return false
-  const n = parseInt(match[1], 16)
-  const [r, g, b] = [(n >> 16) & 255, (n >> 8) & 255, n & 255]
-  return 0.299 * r + 0.587 * g + 0.114 * b > 165
+function channels(hex: string) {
+  const n = parseInt(hex.slice(1), 16)
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255]
 }
 
-// Compare black and white against a solid accent using relative luminance.
-function solidText(hex: string) {
-  const channels = hex.replace('#', '').match(/../g)
-  if (channels?.length !== 3) return '#ffffff'
-  const [r, g, b] = channels.map(pair => {
-    const c = parseInt(pair, 16) / 255
+function luminance(hex: string) {
+  const [r, g, b] = channels(hex).map(value => {
+    const c = value / 255
     return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
   })
-  const l = 0.2126 * r + 0.7152 * g + 0.0722 * b
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+export function solidText(hex: string) {
+  const l = luminance(hex)
   return (l + 0.05) / 0.05 >= 1.05 / (l + 0.05) ? '#000000' : '#ffffff'
+}
+
+// Keep the chosen hue and stored value. Leave some contrast headroom for
+// the tinted surfaces under links, selection outlines and focus rings.
+function readableAccent(picked: string, background: string) {
+  const base = luminance(background)
+  const target = base < 0.5 ? 255 : 0
+  const rgb = channels(picked)
+  for (let step = 0; step < 100; step++) {
+    const color = '#' + rgb.map(c => Math.round(c + (target - c) * step / 100)
+      .toString(16).padStart(2, '0')).join('')
+    const l = luminance(color)
+    if ((Math.max(l, base) + 0.05) / (Math.min(l, base) + 0.05) >= 6) return color
+  }
+  return solidText(background)
 }
 
 function applyTheme(value: Theme) {
@@ -142,14 +155,14 @@ function applyTheme(value: Theme) {
   else root.dataset.scheme = value.scheme
   if (value.accent && value.accent !== 'rose') root.dataset.accent = value.accent
   else delete root.dataset.accent
+  const background = getComputedStyle(root).getPropertyValue('--background-color').trim()
   if (value.customAccent) {
-    root.style.setProperty('--accent-color', value.customAccent)
-    root.style.setProperty('--on-solid-accent', solidText(value.customAccent))
-    root.style.setProperty(
-      '--accent-2',
-      `color-mix(in oklab, ${value.customAccent} 72%, #ffb36b)`
-    )
-    root.style.setProperty('--on-accent', isBright(value.customAccent) ? '#111114' : '#ffffff')
+    const accent = readableAccent(value.customAccent, background)
+    const ink = solidText(accent)
+    root.style.setProperty('--accent-color', accent)
+    root.style.setProperty('--accent-2', `color-mix(in srgb, ${accent} 85%, var(--foreground-color))`)
+    root.style.setProperty('--on-solid-accent', ink)
+    root.style.setProperty('--on-accent', ink)
   } else {
     root.style.removeProperty('--accent-color')
     root.style.removeProperty('--accent-2')
@@ -157,7 +170,6 @@ function applyTheme(value: Theme) {
     root.style.removeProperty('--on-solid-accent')
   }
   const meta = document.querySelector('meta[name="theme-color"]')
-  const background = getComputedStyle(root).getPropertyValue('--background-color').trim()
   if (meta && background) meta.setAttribute('content', background)
 }
 

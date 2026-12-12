@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { reducedMotion } from '@utils/motion'
   import { fly } from 'svelte/transition'
   import { toast, dismissToast } from '@store/toast'
 
@@ -11,7 +12,7 @@
 
 {#if $toast}
   {#key $toast.id}
-    <div class="toast" role="status" in:fly={{ y: 16, duration: 220 }} out:fly={{ y: 8, duration: 160 }}>
+    <div class="toast" role="status" in:fly={{ y: 16, duration: reducedMotion() ? 0 : 220 }} out:fly={{ y: 8, duration: reducedMotion() ? 0 : 160 }}>
       <span>{$toast.message}</span>
       {#if $toast.action}
         <button type="button" on:click={runAction}>{$toast.action.label}</button>

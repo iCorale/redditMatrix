@@ -304,6 +304,7 @@ test('a pending page shows the lightbox spinner only at the edge, then stops on 
   await page.keyboard.press('ArrowRight')
   await page.waitForSelector('.btn-spinner')
   finish(403)
+  await page.locator('.overlay').getByText('下一页未能载入', { exact: false }).waitFor()
   await page.waitForSelector('.btn-spinner', { state: 'detached' })
   await page.getByText('加载失败', { exact: false }).waitFor()
   await page.waitForTimeout(150)
@@ -427,9 +428,11 @@ test('failed or empty visits do not create history and a successful retry record
   const { page, open } = await fixture(t, n => [[], 502, rows(60)][n - 1])
   await open()
   await page.getByText('这里没有可以显示的图片').waitFor()
+  assert.equal(await page.locator('.scroll-btn').count(), 0)
   assert.deepEqual(await recent(page), [])
   await page.reload()
   await page.getByText('没有读到列表').waitFor()
+  assert.equal(await page.locator('.scroll-btn').count(), 0)
   assert.deepEqual(await recent(page), [])
   await page.mouse.wheel(0, 120)
   await page.waitForSelector('#card-0 .shown')
@@ -556,4 +559,376 @@ test('the extension page bridge returns the related list', async t => {
     return [meta.status, await related.json()]
   })
   assert.deepEqual(result, [502, { names: ['astronomy'] }])
+})
+
+async function searchFor(page, text) {
+  await page.keyboard.press('/')
+  const input = page.locator('#searchbar')
+  await input.fill(text)
+  await input.press('Enter')
+  await page.waitForSelector('.query')
+}
+
+test('UX search locks the background, selects the query and restores each history entry', async t => {
+  const { page, calls, open } = await fixture(t, (_, url) => rows(60, url.searchParams.get('q') || 'sky'))
+  await open()
+  await page.waitForSelector('#card-8 .shown')
+  await page.evaluate(() => window.scrollTo(0, 2400))
+  await page.waitForSelector('#card-16 .shown')
+  await page.keyboard.press('/')
+  await page.waitForSelector('#searchbar:focus')
+  await page.mouse.move(220, 30)
+  await page.mouse.wheel(0, 600)
+  await page.waitForTimeout(120)
+  assert.equal(await page.evaluate(() => scrollY), 2400)
+  await page.keyboard.press('Escape')
+  await searchFor(page, 'moon')
+  await page.waitForSelector('#card-0 [aria-label="moon0"] .shown')
+  assert.equal(await page.evaluate(() => scrollY), 0)
+  await page.keyboard.press('/')
+  await page.waitForSelector('#searchbar:focus')
+  assert.deepEqual(await page.locator('#searchbar').evaluate(el =>
+    [el.value, el.selectionStart, el.selectionEnd]), ['moon', 0, 4])
+  await page.keyboard.press('Escape')
+  await page.evaluate(() => window.scrollTo(0, 900))
+  await page.goBack()
+  await page.waitForSelector('#card-16 [aria-label="sky16"] .shown')
+  await page.waitForFunction(() => scrollY === 2400)
+  await page.goForward()
+  await page.waitForFunction(() => scrollY === 900)
+  await page.waitForSelector('header.hidden')
+  await page.mouse.wheel(0, -80)
+  await page.waitForSelector('header:not(.hidden)')
+  await page.locator('.query').click()
+  await page.waitForFunction(() => scrollY === 2400)
+  assert.equal(calls.length, 2)
+})
+
+test('UX a short query fits the title on small and wide screens', async t => {
+  const { page, open } = await fixture(t)
+  await open()
+  await page.waitForSelector('#card-0 .shown')
+  await searchFor(page, 'moon')
+  await page.waitForSelector('#card-0 .shown')
+  for (const width of [320, 375, 900, 1440]) {
+    await page.setViewportSize({ width, height: 720 })
+    assert.ok(await page.locator('.query span').evaluate(el => el.scrollWidth <= el.clientWidth), String(width))
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+  }
+})
+
+test('UX returning from a related community restores the visible card and loaded pages', async t => {
+  const { page, calls, open } = await fixture(t, (n, url) =>
+    url.pathname.includes('/moon') ? rows(60, 'moon') : n === 1 ? rows(24) : rows(60, 'sun'))
+  await page.route('**/related.json*', route => route.fulfill({ json: { names: ['moon'] } }))
+  await open()
+  await page.waitForSelector('#card-8 .shown')
+  await page.evaluate(() => window.scrollTo(0, 2400))
+  await page.waitForSelector('#card-24')
+  await page.evaluate(() => window.scrollTo(0, 4250))
+  await page.waitForSelector('#card-24 .shown')
+  const top = await page.locator('#card-24').evaluate(el => el.getBoundingClientRect().top)
+  await page.locator('.related-seg').click()
+  await page.locator('.related-row button').click()
+  await page.waitForSelector('#card-0 [aria-label="moon0"] .shown')
+  await page.goBack()
+  await page.waitForSelector('#card-24 .shown')
+  await page.waitForFunction(() => scrollY === 4250)
+  assert.equal(await page.locator('#card-24').evaluate(el => el.getBoundingClientRect().top), top)
+  assert.equal(calls.length, 3)
+})
+
+test('UX refresh keeps the old feed until a successful response', async t => {
+  let resolve
+  const pending = new Promise(done => { resolve = done })
+  const { page, calls, open } = await fixture(t, n => n === 1 ? rows(60) : n === 2 ? pending : rows(60, 'new'))
+  await open()
+  await page.waitForSelector('#card-8 .shown')
+  await page.evaluate(() => window.scrollTo(0, 1500))
+  await page.waitForSelector('header.hidden')
+  const active = page.locator('.sort.active')
+  await active.press('Enter')
+  await page.waitForSelector('.refresh')
+  await active.press('Enter')
+  assert.equal(await page.locator('#card-8 [aria-label="sky8"] .shown').count(), 1)
+  resolve(502)
+  await page.getByText('刷新失败，已保留原列表').waitFor()
+  assert.equal(await page.evaluate(() => scrollY), 1500)
+  assert.equal(await page.locator('#card-8 [aria-label="sky8"] .shown').count(), 1)
+  assert.equal(calls.length, 2)
+  await active.press('Enter')
+  await page.getByText('已刷新', { exact: true }).waitFor()
+  await page.waitForSelector('#card-0 [aria-label="new0"] .shown')
+  assert.equal(await page.evaluate(() => scrollY), 0)
+  assert.equal(calls.length, 3)
+})
+
+test('UX keyboard reveals the bar and closing the viewer focuses the last viewed card', async t => {
+  const { page, open } = await fixture(t)
+  await open()
+  await page.waitForSelector('#card-0 .shown')
+  await page.evaluate(() => window.scrollTo(0, 800))
+  await page.waitForSelector('header.hidden')
+  await page.keyboard.press('Tab')
+  assert.ok(await page.evaluate(() => document.activeElement.closest('header') &&
+    document.activeElement.getBoundingClientRect().top >= 0))
+  await page.locator('#card-0 .img').press('Enter')
+  await page.waitForSelector('[data-photo].visible')
+  for (let i = 0; i < 18; i++) await page.keyboard.press('ArrowRight')
+  await page.waitForSelector('[data-photo][alt="sky18"].visible')
+  await page.keyboard.press('Escape')
+  await page.waitForSelector('#card-18 .img:focus')
+  await page.waitForFunction(() => scrollY > 2500)
+  const y = await page.evaluate(() => scrollY)
+  await page.keyboard.press('Tab')
+  // Keyboard order follows the masonry column. The next card may scroll
+  // slightly into view, but must not send the reader back to the first row.
+  assert.ok(await page.evaluate(() => scrollY) >= y)
+  assert.equal(await page.evaluate(() => document.activeElement.closest('[id^="card-"]')?.id), 'card-20')
+  assert.equal(await page.evaluate(() => document.getAnimations().length), 0)
+})
+
+test('UX a missing photo after reload does not leave an extra Back step', async t => {
+  const { page, calls } = await fixture(t, n => rows(60, n === 1 ? 'sky' : 'moon'))
+  await page.goto(homeUrl())
+  await page.fill(homeInput, 'space')
+  await page.press(homeInput, 'Enter')
+  await page.locator('#card-0 .img').click()
+  await page.waitForSelector('[data-photo].visible')
+  await page.reload()
+  await page.waitForSelector('#card-0 [aria-label="moon0"] .shown')
+  await page.waitForFunction(() => !history.state?.rmLightbox)
+  await page.goBack()
+  await page.waitForSelector(homeInput)
+  assert.equal(calls.length, 2)
+})
+
+const clip = (name, thumbnail) => ({ data: { name: 't3_' + name, title: name,
+  url: 'https://images.example/' + name + '.mp4', width: 360, height: 640, thumbnail } })
+
+test('UX multiple selection copies every original, preserving selection when permission fails', async t => {
+  const { page, open } = await fixture(t, () =>
+    [clip('sample'), clip('second', 'https://images.example/poster.svg'), ...rows(60)])
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'clipboard', { value: { async writeText(text) {
+      if (!window.allowCopy) throw new Error('denied')
+      window.copied = text
+    } } })
+  })
+  await open()
+  await page.locator('#card-0 .poster').getByText(/无封面/).waitFor()
+  assert.equal(await page.locator('#card-0 .pending').count(), 0)
+  await page.getByRole('button', { name: '多选', exact: true }).press('Enter')
+  const copy = page.getByRole('button', { name: '复制链接' })
+  assert.ok(await copy.isDisabled())
+  await page.locator('#card-0 .img').press('Space')
+  await page.locator('#card-1 .img').click()
+  await page.locator('#card-2 .img').press('Enter')
+  await copy.click()
+  await page.getByText(/复制失败/).waitFor()
+  assert.equal(await page.locator('.check').count(), 3)
+  await page.evaluate(() => window.allowCopy = true)
+  await copy.press('Enter')
+  await page.waitForSelector('.check', { state: 'detached' })
+  assert.equal(await page.evaluate(() => window.copied), [
+    'https://images.example/sample.mp4', 'https://images.example/second.mp4',
+    'https://images.example/sky0.svg'
+  ].join('\n'))
+  await page.getByRole('button', { name: '多选', exact: true }).click()
+  await page.locator('#card-0 .img').press('Enter')
+  await page.keyboard.press('Escape')
+  await page.getByRole('button', { name: '多选', exact: true }).waitFor()
+  await page.waitForSelector('.check', { state: 'detached' })
+})
+
+test('UX a swipe to a full-screen clip restores controls and the timeline owns the arrow keys', async t => {
+  const { page, open } = await fixture(t, () => [...rows(1), clip('sample'), ...rows(60, 'moon')], true)
+  await page.setViewportSize({ width: 360, height: 640 })
+  // Keep the media request pending and supply deterministic metadata without a codec dependency.
+  await page.route('**/sample.mp4', () => {})
+  await open()
+  await page.locator('#card-0 .img').tap()
+  await page.waitForSelector('[data-photo].visible')
+  await page.touchscreen.tap(180, 320)
+  await page.waitForSelector('.overlay.chrome-off')
+  const layer = page.locator('.overlay')
+  const touch = clientX => [{ clientX, clientY: 320, identifier: 0 }]
+  await layer.dispatchEvent('touchstart', { touches: touch(300) })
+  await layer.dispatchEvent('touchmove', { touches: touch(80) })
+  await layer.dispatchEvent('touchend', { changedTouches: touch(80) })
+  const video = page.locator('.overlay video')
+  await video.evaluate(el => {
+    Object.defineProperty(el, 'duration', { value: 8 })
+    el.dispatchEvent(new Event('loadedmetadata'))
+  })
+  await page.waitForSelector('.overlay:not(.chrome-off) .close-btn')
+  const slider = page.getByRole('slider')
+  await slider.click()
+  assert.ok(await slider.evaluate(el => el === document.activeElement))
+  await page.keyboard.press('ArrowRight')
+  assert.ok(Math.abs(Number(await slider.getAttribute('aria-valuenow')) - 5) < 0.1)
+  await page.locator('.close-btn').tap()
+  await page.waitForSelector('.overlay', { state: 'detached' })
+})
+
+test('UX rotation preserves the centre and replaces old zoom margins in both directions', async t => {
+  const { page, open } = await fixture(t)
+  const session = await page.context().newCDPSession(page)
+  const resize = (width, height) => session.send('Emulation.setDeviceMetricsOverride',
+    { width, height, deviceScaleFactor: 2, mobile: false })
+  await resize(360, 740)
+  await open()
+  await page.locator('#card-0 .img').click()
+  await page.waitForSelector('[data-photo].visible')
+  await page.locator('[aria-label="1:1 原始大小"]').click()
+  const centred = () => page.waitForFunction(() => {
+    const { left, top, width, height } = document.querySelector('[data-photo]').getBoundingClientRect()
+    return width === 600 && height === 450 && Math.abs(left + width / 2 - innerWidth / 2) < 1 &&
+      Math.abs(top + height / 2 - innerHeight / 2) < 1
+  })
+  await centred()
+  await resize(740, 360)
+  await centred()
+  await resize(360, 740)
+  await centred()
+})
+
+test('UX recent covers load near the rail and skip an unreadable first image', async t => {
+  const { page, open } = await fixture(t)
+  await page.setViewportSize({ width: 360, height: 700 })
+  await page.route('**/sky0.svg', route => route.fulfill({ status: 404 }))
+  await page.addInitScript(() => {
+    const names = Array.from({ length: 60 }, (_, i) => 'item' + i)
+    localStorage.setItem('CapacitorStorage.subreddits', JSON.stringify(names))
+    localStorage.setItem('CapacitorStorage.covers', JSON.stringify(Object.fromEntries(
+      names.map(name => [name, 'https://images.example/' + name + '.svg']))))
+  })
+  await open()
+  await page.waitForSelector('#card-0 .image-error')
+  await page.waitForSelector('#card-1 .shown')
+  await page.locator('[aria-label="回到首页"]').click()
+  await page.waitForSelector('.cover[title="r/space"] img[src$="sky1.svg"]')
+  const count = await page.locator('.cover img[src]').count()
+  assert.ok(count > 1 && count < 10, String(count))
+  await page.locator('.rail').evaluate(el => { el.scrollLeft = el.scrollWidth })
+  await page.waitForSelector('.cover[title="r/item59"] img[src]')
+})
+
+test('UX low-contrast custom colours adapt to the theme and preserve the picker value', async t => {
+  const { page } = await fixture(t)
+  await page.goto(homeUrl() + 'settings')
+  for (const scheme of ['深色', '浅色']) {
+    await page.getByRole('radio', { name: scheme }).click()
+    for (const hex of ['#000000', '#ffffff', '#f4f4f6', '#111114']) {
+      const input = page.locator('input[type="color"]')
+      await input.fill(hex)
+      const ratios = await page.evaluate(() => {
+        const css = getComputedStyle(document.documentElement)
+        function l(property) {
+          const [r, g, b] = css.getPropertyValue(property).trim().slice(1).match(/../g).map(channel => {
+            const value = parseInt(channel, 16) / 255
+            return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4
+          })
+          return 0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05
+        }
+        const accent = l('--accent-color')
+        return ['--background-color', '--on-accent', '--on-solid-accent'].map(name =>
+          Math.max(l(name) / accent, accent / l(name)))
+      })
+      assert.ok(ratios.every(ratio => ratio >= 4.5), scheme + hex + ' ' + ratios)
+      assert.equal(await input.inputValue(), hex)
+    }
+  }
+})
+
+test('UX a local jump explains insufficient space and never fetches another page', async t => {
+  const { page, calls, open } = await fixture(t, () => rows(36))
+  await open()
+  await page.waitForSelector('#card-8 .shown')
+  await page.locator('.scroll-btn').click()
+  await page.waitForFunction(() => scrollY === innerHeight * 6)
+  await page.locator('.scroll-btn').click()
+  await page.getByText('可跳过的图片不足，继续滑动浏览').waitFor()
+  assert.equal(calls.length, 1)
+  assert.equal(await page.evaluate(() => scrollY), 3900)
+})
+
+test('UX history restores sort and range even after changing the search sort', async t => {
+  const { page, calls, open } = await fixture(t)
+  await open()
+  await page.waitForSelector('#card-0 .shown')
+  await page.getByRole('tab', { name: '最受欢迎' }).click()
+  await page.getByRole('button', { name: '本周' }).click()
+  await page.waitForSelector('#card-8 .shown')
+  await page.evaluate(() => window.scrollTo(0, 1200))
+  await searchFor(page, 'moon')
+  await page.getByRole('tab', { name: '新', exact: true }).click()
+  await page.waitForSelector('#card-0 .shown')
+  const requested = calls.length
+  await page.goBack()
+  await page.waitForFunction(() => scrollY === 1200)
+  assert.equal((await page.innerText('.sort.active')).trim(), '最受欢迎')
+  assert.equal((await page.innerText('.range.active')).trim(), '本周')
+  await page.goForward()
+  await page.waitForSelector('.query')
+  assert.equal((await page.innerText('.sort.active')).trim(), '新')
+  assert.equal(calls.length, requested)
+})
+
+test('UX with motion enabled, the viewer restores focus before the closing animation finishes', async t => {
+  const { page, open } = await fixture(t)
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await open()
+  await page.waitForSelector('#card-0 .shown')
+  await page.locator('#card-0 .img').press('Enter')
+  await page.waitForSelector('[data-photo].visible')
+  await page.waitForFunction(() => !document.documentElement.classList.contains('rm-morph'))
+  await page.keyboard.press('ArrowRight')
+  await page.waitForSelector('[data-photo][alt="sky1"].visible')
+  await page.keyboard.press('Escape')
+  await page.waitForSelector('.overlay', { state: 'detached' })
+  assert.ok(await page.locator('#card-1 .img').evaluate(el => document.activeElement === el))
+  await page.keyboard.press('Tab')
+  await page.waitForFunction(() => !document.documentElement.classList.contains('rm-morph'))
+  assert.ok(await page.locator('#card-3 .img').evaluate(el => document.activeElement === el))
+})
+
+test('UX reload restores a matching ID even if the photo moved', async t => {
+  const { page, calls, open } = await fixture(t, n => {
+    const data = rows(60)
+    if (n > 1) data.unshift(...rows(18, 'new'))
+    return data
+  })
+  await open()
+  await page.locator('#card-1 .img').click()
+  await page.waitForSelector('[data-photo][alt="sky1"].visible')
+  await page.reload()
+  await page.waitForSelector('[data-photo][alt="sky1"].visible')
+  await page.goBack()
+  await page.waitForSelector('#card-19 .img:focus')
+  await page.waitForFunction(() => {
+    const rect = document.activeElement.getBoundingClientRect()
+    return rect.top >= 0 && rect.bottom <= innerHeight
+  })
+  await page.goForward()
+  await page.waitForSelector('[data-photo][alt="sky1"].visible')
+  assert.equal(calls.length, 2)
+})
+
+test('UX returning to a failed page preserves retry gating and the listing cursor', async t => {
+  const { page, calls, open } = await fixture(t, n => [rows(2), 502, rows(60, 'moon'), []][n - 1])
+  await open()
+  await page.locator('.foot').getByText(/加载失败/).waitFor()
+  await searchFor(page, 'moon')
+  await page.waitForSelector('#card-0 [aria-label="moon0"] .shown')
+  await page.goBack()
+  await page.waitForSelector('#card-1 [aria-label="sky1"] .shown')
+  await page.evaluate(() => window.dispatchEvent(new Event('resize')))
+  await page.locator('#card-1 .img').click()
+  await page.locator('.overlay').getByText(/下一页未能载入/).waitFor()
+  assert.equal(calls.length, 3)
+  await page.keyboard.press('ArrowRight')
+  await page.locator('.overlay').getByText('已经是最后一张').waitFor()
+  assert.equal(calls.length, 4)
+  assert.equal(calls[3].searchParams.get('after'), 't3_sky1')
 })

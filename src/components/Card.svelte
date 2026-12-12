@@ -2,7 +2,7 @@
   import { mode } from '@store/app'
   import { feedLeaping } from '@store/feed'
   import { get, writable, derived, type Writable } from 'svelte/store'
-  const cards = writable<{ checked: Writable<boolean>; url: string }[]>([])
+  const cards = writable<{ checked: Writable<boolean>; url: string; rank: number }[]>([])
 
   export function handleDiscard() {
     get(cards).forEach((card) => {
@@ -12,17 +12,22 @@
     mode.set('idle')
   }
 
+  function selection() {
+    // Svelte can mount each batch in reverse order. Copy in feed order.
+    return get(cards).filter(card => get(card.checked)).sort((a, b) => a.rank - b.rank)
+  }
+
   export async function handleCopy(): Promise<{ copied: boolean; count: number }> {
-    const selected = get(cards).filter(card => get(card.checked))
+    const selected = selection()
     const urls = selected.map(card => card.url).filter(Boolean)
-    if (!urls.length) return { copied: false, count: 0 }
+    if (!urls.length || urls.length !== selected.length) return { copied: false, count: 0 }
     try {
       await navigator.clipboard.writeText(urls.join('\n'))
     } catch {
       return { copied: false, count: urls.length }
     }
     // Clipboard permission can resolve after navigation or a new selection.
-    const current = get(cards).filter(card => get(card.checked))
+    const current = selection()
     if (get(mode) === 'selection' && selected.length === current.length &&
         selected.every((card, i) => card === current[i])) handleDiscard()
     return { copied: true, count: urls.length }
@@ -40,6 +45,8 @@
   import { onMount, createEventDispatcher } from 'svelte'
   const dispatch = createEventDispatcher()
 
+  import { showToast } from '@store/toast'
+  import { videoSource } from '@utils/videoSource'
   import { longpress, releaseImage } from '@utils/actions'
   import { getRedgifsMedia, peekRedgifsMedia, redgifsSlug, sharpCover } from '@utils/api'
   import { mountOverview, intrinsicHeight, intrinsicWidth, rememberSurface, showRecent, type PhotoSurface } from '@utils/photo/browser'
@@ -140,10 +147,14 @@
         learnedH = h
       }
     }
-    dispatch('load', { resized })
+    dispatch('load', { resized, url: cover, width: w, height: h })
   }
 
   function handleSelection() {
+    if (!$checked && !record.url) {
+      showToast('此项没有可复制的直链')
+      return
+    }
     $checked = !$checked
     $cards = $cards
     $mode = $selectedCards ? 'selection' : 'idle'
@@ -154,8 +165,10 @@
     else dispatch('view')
   }
 
-  const record = { checked, url: '' }
-  $: record.url = cover
+  const record = { checked, rank, url: '' }
+  $: record.url = isEmbed ? videoSource(embedUrl) ?? '' : url
+  $: missingPoster = isEmbed && !cover && (posterState === 'none' || posterState === 'done' || posterState === 'failed')
+  $: pending = active && !loaded && !failedImage && !missingPoster && photo?.kind !== 'error'
   onMount(() => {
     $cards.push(record)
     return () => {
@@ -189,7 +202,7 @@
     aria-pressed={$mode === 'selection' ? $checked : undefined}
     class:dim={$checked}
     class:onscreen={priority >= PHOTO_PRIORITY.visible}
-    class:pending={active && !loaded && !failedImage && photo?.kind !== 'error'}
+    class:pending
     style="aspect-ratio: {ratioCss}"
     use:longpress={{ callback: handleSelection }}
     on:click={activate}
@@ -200,13 +213,16 @@
     }}
   >
     <div class="backdrop" />
-    {#if active && !loaded && !failedImage && photo?.kind !== 'error'}
+    {#if pending}
       <div class="recent" use:showRecent={cover} aria-hidden="true"></div>
     {/if}
     {#if active && photo?.kind === 'error'}
       <button type="button" class="image-error" on:click|stopPropagation={() => retryPhoto(cover)}>重新加载图片</button>
-    {:else if active && failedImage}
-      <span class="image-error">封面暂时无法显示</span>
+    {:else if active && (failedImage || missingPoster)}
+      <span class="image-error poster">
+        <b>{title || '视频'}</b>
+        {failedImage || posterState === 'failed' ? '封面加载失败' : '无封面'} · 点击播放
+      </span>
     {:else if active && photo?.kind === 'browser'}
       {#key photo.overview}
         <div class="overview" use:mountOverview={photo.overview} class:shown={loaded}
@@ -359,6 +375,21 @@
     color: var(--muted-color);
     font-size: 0.85rem;
   }
+  .poster {
+    display: grid;
+    gap: 0.5rem;
+    text-align: center;
+    b {
+      color: var(--foreground-color);
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      line-clamp: 2;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+      overflow-wrap: anywhere;
+    }
+  }
+  .img:focus-visible { outline-offset: -3px; }
   button.image-error {
     min-height: 44px;
     padding-inline: 1rem;

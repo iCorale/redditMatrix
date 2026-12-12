@@ -51,6 +51,7 @@
     if (!ready || !e.isPrimary || e.button !== 0 || pointer !== null) return
     const rect = rail.getBoundingClientRect()
     if (!rect.width) return
+    rail.focus({ preventScroll: true })
     rail.setPointerCapture(e.pointerId)
     pointer = e.pointerId
     left = rect.left

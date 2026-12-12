@@ -2,6 +2,8 @@
   import ChevronUp from '~icons/mdi/chevron-up'
   import ChevronDown from '~icons/mdi/chevron-down'
   import HubOutline from '~icons/mdi/hub-outline'
+  import { posts } from '@store/app'
+  import { reducedMotion } from '@utils/motion'
   import { goto } from '@roxi/routify'
   import { feedBound, feedLeaping, feedPhase, requestFeedJump, relatedSubreddits } from '@store/feed'
 
@@ -13,8 +15,8 @@
   let accumulated = 0          // +ve = downward, -ve = upward
   let direction: 'down' | 'up' = 'down'
 
-  // On the feed the jump stays put from the start, so the dock never shifts.
-  $: showJump = $feedBound || scrollY > SHOW_THRESHOLD
+  // Until there are cards, a local jump has no destination.
+  $: showJump = $feedBound ? $posts.length > 0 : scrollY > SHOW_THRESHOLD
   $: related = $relatedSubreddits
   $: segments = (related.length ? 1 : 0) + (showJump ? 1 : 0)
   $: goingUp = scrollY > 0 && ($feedPhase === 'ended' || direction === 'up')
@@ -60,8 +62,8 @@
   function handleClick() {
     if ($feedPhase === 'preparing' && !goingUp) return
     if (!$feedBound) {
-      if (goingUp) window.scrollTo({ top: 0, behavior: 'smooth' })
-      else window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'smooth' })
+      const top = goingUp ? 0 : document.documentElement.scrollHeight
+      window.scrollTo({ top, behavior: reducedMotion() ? 'instant' : 'smooth' })
       return
     }
     direction = goingUp ? 'up' : 'down'

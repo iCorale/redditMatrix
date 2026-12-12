@@ -6,6 +6,7 @@
 
   import { covers, forgetSubreddit, restoreSubreddit, subreddits } from '@store/user'
   import { showToast } from '@store/toast'
+  import { reducedMotion } from '@utils/motion'
   import { hueFor } from '@utils/subreddit'
 
   export let filter = ''
@@ -48,8 +49,19 @@
     return { destroy: () => observer.disconnect() }
   }
 
+  // Native lazy loading can still fetch an entire short horizontal rail.
+  function nearRail(img: HTMLImageElement, url: string) {
+    const observer = new IntersectionObserver(entries => {
+      if (!entries.some(entry => entry.isIntersecting)) return
+      img.src = url
+      observer.disconnect()
+    }, { root: img.closest('.rail'), rootMargin: '0px 150px' })
+    observer.observe(img)
+    return { destroy: () => observer.disconnect() }
+  }
+
   function page(dir: -1 | 1) {
-    const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches
+    const reduced = reducedMotion()
     rail.scrollBy({ left: dir * rail.clientWidth * 0.8, behavior: reduced ? 'auto' : 'smooth' })
   }
 </script>
@@ -80,7 +92,7 @@
               <span class="letter" aria-hidden="true">{name.charAt(0).toUpperCase()}</span>
               {#if image}
                 {#key image}
-                  <img src={image} alt="" decoding="async" referrerpolicy="no-referrer"
+                  <img use:nearRail={image} alt="" decoding="async" referrerpolicy="no-referrer"
                     on:error={e => e.currentTarget.setAttribute('hidden', '')} />
                 {/key}
               {/if}

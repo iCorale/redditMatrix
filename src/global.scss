@@ -178,7 +178,9 @@ input {
 
 
 @media (prefers-reduced-motion: reduce) {
-  .img.pending::after, .skeleton .ghost::after, .rm-spinner {
+  *, *::before, *::after {
+    scroll-behavior: auto !important;
+    transition: none !important;
     animation: none !important;
   }
 }

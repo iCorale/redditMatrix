@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { reducedMotion } from '@utils/motion'
   import { flip } from 'svelte/animate'
   import { fade } from 'svelte/transition'
   import { createEventDispatcher } from 'svelte'
@@ -19,7 +20,7 @@
 
 <ul>
   {#each items as item (getKey(item))}
-    <li animate:flip={{ duration: 180 }} transition:fade|local={{ duration: 150 }}>
+    <li animate:flip={{ duration: reducedMotion() ? 0 : 180 }} transition:fade|local={{ duration: reducedMotion() ? 0 : 150 }}>
       <button
         type="button"
         class="pick"

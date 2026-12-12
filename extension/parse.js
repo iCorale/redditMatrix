@@ -209,19 +209,22 @@ function parsePosts(html) {
   // Past the last post Reddit still answers 200 with a bare partial (loaders, no posts).
   if (!html.includes('<shreddit-post')) {
     if (/SubredditFeedPage_/.test(html)) return null
-    return /<faceplate-|<ac-track|<ac-publish/i.test(html) ? [] : null
+    if (/<(?:html|body)\b/i.test(html)) return null
+    return /<(?:faceplate-[\w-]+|ac-track|ac-publish)\b[^>]*>/i.test(html) ? [] : null
   }
 
   const children = []
+  let malformed = false
   const seen = new Set()
-  for (const part of html.split(/<shreddit-post(?=[\s>])/).slice(1)) {
+  for (const part of html.split(/<shreddit-post(?=[\s>]|$)/).slice(1)) {
     const split = splitTag(part)
-    if (!split) continue
+    if (!split) { malformed = true; continue }
     const { tag, rest } = split
     if (/\bpromoted\b/i.test(tag)) continue
 
     const name = attr(tag, 'id')
-    if (!name || seen.has(name)) continue
+    if (!name) { malformed = true; continue }
+    if (seen.has(name)) continue
     const type = attr(tag, 'post-type')
     if (type === 'text' || type === 'self') continue
 
@@ -283,7 +286,10 @@ function parsePosts(html) {
     }
 
     const direct = images[0]?.url || (/^https?:\/\/i\.redd\.it\//i.test(href) ? href : '')
-    if (!direct) continue
+    if (!direct) {
+      if (type === 'image' || type === 'gallery') malformed = true
+      continue
+    }
     seen.add(name)
     const single = withMeta({
       name,
@@ -300,7 +306,7 @@ function parsePosts(html) {
     children.push({ data: single })
   }
 
-  return children
+  return malformed && !children.length ? null : children
 }
 
 function trackerSlice(html, thingIndex) {
@@ -327,8 +333,15 @@ function trackerSlice(html, thingIndex) {
 }
 
 function parseSearchPosts(html) {
-  if (!html || html.includes('Prove your humanity')) return null
-  if (!html.includes('data-thingid="t3_')) return []
+  if (!html || /Prove your humanity|g-recaptcha|blocked by network security/i.test(html)) return null
+  // An error document or a cut-off tracker is not proof that the search ended.
+  if (!/data-thingid="t3_/i.test(html)) {
+    // A loader may precede a tracker whose attributes never arrived.
+    if (html.lastIndexOf('<search-telemetry-tracker') > html.lastIndexOf('</search-telemetry-tracker>')) return null
+    if (/<(?:html|body)\b|SubredditFeedPage_/i.test(html)) return null
+    return /<(?:faceplate-[\w-]+|ac-track|ac-publish|shreddit-search-[\w-]+)\b[^>]*>|\b(?:no-results|search-empty-state)\b/i.test(html) ? [] : null
+  }
+  let readable = false
   const children = []
   const seen = new Set()
   const re = /data-thingid="(t3_[a-z0-9]+)"/gi
@@ -338,6 +351,7 @@ function parseSearchPosts(html) {
     if (seen.has(name)) continue
     const slice = decodeEntities(trackerSlice(html, match.index))
     if (!slice) continue
+    readable = true
     const titleMatch = slice.match(/"title"\s*:\s*"((?:\\.|[^"\\])*)"/)
     const title = titleMatch
       ? titleMatch[1]
@@ -400,5 +414,5 @@ function parseSearchPosts(html) {
       }, meta)
     })
   }
-  return children
+  return readable ? children : null
 }

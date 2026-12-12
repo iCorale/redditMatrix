@@ -1,6 +1,6 @@
 <script lang="ts">
   import Check from '~icons/mdi/check'
-  import { theme, ACCENTS, type Accent, type Scheme } from '@store/user'
+  import { theme, solidText, ACCENTS, type Accent, type Scheme } from '@store/user'
 
   const schemes: { value: Scheme; label: string }[] = [
     { value: 'system', label: '跟随系统' },
@@ -56,7 +56,7 @@
 
   <section>
     <h2>强调色</h2>
-    <p class="hint">只用在当前排序、主要按钮、选中和加载上。</p>
+    <p class="hint">自定义颜色会随明暗模式调整亮度，保留你选的原色。</p>
     <div class="swatches">
       {#each ACCENTS as accent (accent)}
         <button
@@ -76,7 +76,7 @@
         <span
           class="dot"
           class:rainbow={!$theme.customAccent}
-          style={$theme.customAccent ? `background:${$theme.customAccent}` : undefined}
+          style={$theme.customAccent ? `background:${$theme.customAccent};color:${solidText($theme.customAccent)}` : undefined}
         >
           {#if $theme.customAccent}<Check />{/if}
           <input type="color" value={$theme.customAccent || '#ff4d8d'} on:input={setCustom} />
@@ -163,6 +163,10 @@
     font-size: 0.82rem;
     font-weight: 600;
     cursor: pointer;
+    &:has(input:focus-visible) {
+      outline: 2px solid var(--accent-color);
+      outline-offset: 2px;
+    }
     &.active {
       border-color: var(--foreground-color);
       color: var(--foreground-color);
