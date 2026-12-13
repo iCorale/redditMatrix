@@ -1,106 +1,113 @@
-import { get, writable, type Updater } from 'svelte/store'
-import { retryPreferences, webStorage } from '../utils/preferences'
-import { showToast } from './toast'
-
 type StorageAdapter = {
   get(options: { key: string }): Promise<{ value: string | null }>
   set(options: { key: string; value: string }): Promise<void>
+  exclusive?(key: string, work: () => Promise<void>): Promise<void>
 }
 
-// Only retry failed stores. A focus event must not replay a clean snapshot
-// over edits made in another tab.
-const unsaved = new Set<() => void>()
+type Edit<T> = (value: T) => T
+type Change = { oldValue: string | null; newValue: string | null }
 
-export function retryStorage() {
-  retryPreferences()
-  for (const retry of unsaved) retry()
-}
-
-export function webValue<T>(key: string, fallback: T, restore: (raw: unknown) => T) {
-  return storedValue(webStorage, key, fallback, restore, (retry, failed) => {
-    if (!failed) {
-      unsaved.delete(retry)
-      return
-    }
-    if (!unsaved.size) {
-      showToast('部分更改暂未保存到浏览器', { label: '重试', run: retryStorage })
-    }
-    unsaved.add(retry)
-  })
-}
-
-/** Edits must be pure: until the first successful read we replay them on the saved value. */
+// Edits must be pure. The same operation may be replayed on a newer value
+// when another tab writes first or storage recovers after a failure.
 export function storedValue<T>(
-  storage: StorageAdapter, key: string, fallback: T, restore: (raw: unknown) => T,
-  onFailureChange?: (retry: () => void, failed: boolean) => void
+  storage: StorageAdapter, key: string, state: { current: T }, restore: (raw: unknown) => T,
+  onSettled?: (editFailed: boolean) => void
 ) {
-  const store = writable(fallback)
-  let pending: Updater<T>[] | null = []
-  let reading = false
-  let writes = Promise.resolve()
-  let revision = 0
-  let dirty = false
+  const fallback = state.current
+  let pending: Edit<T>[] = []
+  let lastRead: string | null | undefined
+  let lastWrite: { before: string | null; edits: Edit<T>[] } | undefined
+  let overlap: Change | undefined
+  let failure: 'read' | 'write' | null = null
+  let running: Promise<void> | undefined
+  let again = false
+  let edited = false
 
-  function save(next: T) {
-    const value = JSON.stringify(next)
-    const current = ++revision
-    dirty = true
-    writes = writes.then(async () => {
-      await storage.set({ key, value })
-      if (revision === current) {
-        dirty = false
-        onFailureChange?.(retry, false)
+  async function drain() {
+    do {
+      again = false
+      let writing = false
+      async function merge() {
+        // Include edits made while waiting for a lock. Only acknowledge this
+        // batch so edits arriving during I/O stay queued for the next pass.
+        again = false
+        const change = overlap
+        let count = pending.length
+        const snapshot = state.current
+        const { value } = await storage.get({ key })
+        // Keep a pending correction across a failed read. A newer notification
+        // received during this read belongs to the next pass.
+        if (overlap === change) overlap = undefined
+        let next = snapshot
+        // WebKit may grant the lock before a peer's localStorage update is
+        // visible. Repair only if our write still occupies the key and the
+        // two writes started from the exact same record.
+        const collision = change && value === lastRead && lastWrite?.before === change.oldValue
+        if (value !== lastRead || collision) {
+          const raw = collision ? change.newValue : value
+          const base = raw === null ? fallback : restore(JSON.parse(raw))
+          if (collision && lastWrite) {
+            count += lastWrite.edits.length
+            pending = lastWrite.edits.concat(pending)
+            edited = true
+          }
+          lastWrite = undefined
+          next = pending.slice(0, count).reduce((item, edit) => edit(item), base)
+          state.current = pending.slice(count).reduce((item, edit) => edit(item), next)
+          lastRead = value
+        }
+        if (!count) return
+        writing = true
+        const encoded = JSON.stringify(next)
+        if (encoded !== value) await storage.set({ key, value: encoded })
+        const applied = pending.splice(0, count)
+        if (encoded !== value) lastWrite = { before: value, edits: applied }
+        lastRead = encoded
       }
-    }).catch(() => {
-      // Keep the latest edit dirty. Never retry an older snapshot over a
-      // newer write or spin indefinitely while storage is blocked.
-      if (revision === current) onFailureChange?.(retry, true)
-    })
+
+      try {
+        if ((pending.length || overlap) && storage.exclusive) await storage.exclusive(key, merge)
+        else await merge()
+        failure = null
+      } catch {
+        // Never overwrite an unreadable record. Wait for another edit, an
+        // external change or an explicit retry instead of polling storage.
+        failure = writing ? 'write' : 'read'
+      }
+    } while (again)
+    running = undefined
+    const editFailed = edited && pending.length > 0
+    edited = false
+    onSettled?.(editFailed)
   }
 
-  async function load() {
-    if (reading || pending === null) return
-    reading = true
-    const before = pending.length
-    let initial: T
-    try {
-      const { value } = await storage.get({ key })
-      initial = value === null ? fallback : restore(JSON.parse(value))
-    } catch {
-      // An unavailable or unreadable value may still contain user data.
-      // An edit during the read gets one fresh attempt.
-      reading = false
-      if (pending.length !== before) await load()
-      else if (pending.length) onFailureChange?.(retry, true)
-      return
+  function sync(change?: Change) {
+    if (change && lastWrite && lastWrite.before === change.oldValue && change.newValue !== lastRead) {
+      overlap = { oldValue: change.oldValue, newValue: change.newValue }
     }
-    reading = false
-    const edits = pending
-    pending = null
-    const current = edits.reduce((value, edit) => edit(value), initial)
-    if (edits.length) save(current)
-    store.set(current)
+    if (running) again = true
+    else running = drain()
+    return running
   }
 
-  function update(edit: Updater<T>) {
-    if (pending) {
-      pending.push(edit)
-      store.update(edit)
-      void load()
-      return
-    }
-    store.update(value => {
-      const next = edit(value)
-      if (dirty || next !== value) save(next)
-      return next
-    })
+  function update(edit: Edit<T>) {
+    const previous = state.current
+    const next = edit(previous)
+    if (next === previous && lastRead !== undefined && !failure && !pending.length) return
+    state.current = next
+    pending.push(edit)
+    edited = true
+    void sync()
   }
 
-  function retry() {
-    if (pending) return load()
-    if (dirty) save(get(store))
-    return writes
+  return {
+    get current() { return state.current },
+    get failure() { return failure },
+    get unsaved() { return pending.length > 0 },
+    ready: sync(),
+    sync,
+    retry: () => running ?? (failure ? sync() : Promise.resolve()),
+    set: (value: T) => update(() => value),
+    update
   }
-
-  return { ready: load(), retry, subscribe: store.subscribe, set: (value: T) => update(() => value), update }
 }

@@ -1,4 +1,4 @@
-import type { FeedSource, Listing } from './listing'
+import type { FeedSource, Listing } from './listing.svelte'
 import type { GridPosition } from '../utils/feed/position'
 
 type Snapshot = {

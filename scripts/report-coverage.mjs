@@ -1,10 +1,10 @@
 import { appendFile, readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 
-// Ratchet these floors up as core coverage improves. Runtime stores that own
-// timeouts and retries also have independent guards against local regressions.
+// Ratchet these floors up as core coverage improves. Check request timeouts
+// and both layers of storage recovery independently.
 const floors = { lines: 53, functions: 66, branches: 75 }
-const critical = ['src/store/listing.ts', 'src/store/persistence.ts']
+const critical = ['src/store/listing.svelte.ts', 'src/store/persistence.ts', 'src/store/webValue.svelte.ts']
 
 export function checkCoverage(report) {
   const failures = []

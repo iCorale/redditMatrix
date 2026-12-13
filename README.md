@@ -50,11 +50,12 @@
 | --- | --- |
 | `src/App.svelte`、`src/utils/routes.ts`、`navigation.svelte.ts` | 按需加载页面，解析路径与查询参数，处理前进和后退 |
 | `src/pages/r/[subreddit].svelte` | 按版块、搜索词、排序和时间范围创建列表，协调导航和刷新 |
-| `src/store/listing.ts` | 管理单页请求、超时、取消、去重、游标、重试和长列表回收 |
+| `src/store/listing.svelte.ts` | 分开维护列表快照和请求状态，管理单页请求、超时、取消、去重、游标、重试和长列表回收 |
 | `src/utils/history.ts` | 统一读写页面和灯箱的浏览器历史条目 |
 | `src/store/visits.ts`、`src/utils/feed/position.ts` | 按布局实例保存最近访问的列表，记录和恢复滚动锚点、偏移与图片尺寸 |
-| `src/store/feed.svelte.ts`、`ordering.svelte.ts`、`selection.ts` | 通过布局上下文共享搜索和多选模式、排序、选中项以及刷新和跳跃操作 |
-| `src/store/persistence.ts`、`user.ts`、`theme.ts` | 持久化最近浏览、封面、搜索记录和主题。根组件挂载时应用主题，卸载时移除监听 |
+| `src/store/feed.svelte.ts`、`ordering.svelte.ts`、`selection.ts`、`jump.svelte.ts` | 通过布局上下文共享搜索和多选模式、排序、选中项以及刷新和跳跃操作 |
+| `src/store/persistence.ts`、`webValue.svelte.ts` | 前者负责读取、合并、串行写入和重试，后者连接浏览器存储、响应式快照和保存失败提示 |
+| `src/store/user.ts`、`theme.ts`、`toast.svelte.ts` | 管理跨页面的最近浏览、封面、搜索记录、主题和临时提示 |
 | `src/utils/api.ts`、`src/utils/feed/model.ts` | 校验 JSON 字段，展开图集并转换成通用帖子类型。排序选项和帖子类型独立于请求实现 |
 | `src/utils/photo/window.ts`、`src/utils/feed/` | 瀑布流几何布局、可见范围、图片加载优先级、跳跃和返回定位 |
 | `src/utils/feed/scheduler.ts` | 合并帧内任务、计算快速滚动的预测距离、取消过期任务，区分图片更新和翻页检查 |
@@ -76,18 +77,23 @@
 - 浏览器历史只记录访问标识 `rmFeed` 与灯箱中的图片 ID `rmLightbox`。内存最多保留 6 次访问，包括空结果和首屏失败状态。快照合计超过 10 万帖时，按保存顺序整份移除最早的记录。最新一份即使单独超限也会完整保留，避免截断游标与锚点。切换列表时先读取即将恢复的记录，再保存离开页。若目标在导航前已被移除，则需要重新加载。快速前进或后退时，尚未完成的定位不会覆盖原锚点。恢复时优先保留图片相对视口的位置，找不到时使用原滚动位置。
 - 多选按图片 ID 保存，按列表顺序复制。卡片卸载不影响已选项目。切换列表或刷新成功才重置选择。
 - 主题、最近访问、搜索记录和封面直接使用同源 `localStorage`，沿用旧网页的键名，避免复制或覆盖已有数据。域名、协议或端口发生变化时，浏览器会隔离存储。
-- 暂时无法读取时，新操作在内存中等待读取成功，再合并并串行写入。损坏的记录不会被直接覆盖。写入失败后保留最新值。主题、访问记录、搜索记录和封面保存失败时会显示重试提示。重新保存相同值也会重试。窗口获得焦点、页面切换可见性或离开时也会重试。若浏览器始终拒绝存储，关闭页面后未写入的数据会丢失。
+- 同源标签页通过 `storage` 事件同步上述四类数据。保存和重试前先读最新记录，按顺序重放本页尚未保存的操作。两个标签页分别修改明暗模式和强调色时可以保留两项修改。修改同一字段时，以最后合并的操作为准。
+- 浏览器支持 Web Locks 时，按存储键串行执行读取、合并和写入。若两个标签页读到了同一旧版本，收到延迟通知后会核对当前记录，只有本页写入仍在时才尝试合并。浏览器无法加锁或页面离开时仍在等待锁的情况下，直接读取最新值并尝试保存，无法保证并发写入的顺序。
+- 读取失败和写入失败分别记录。窗口获得焦点、可见性变化或离开页面时重试，包括首次读取失败且用户未编辑的情况。损坏的记录不会被直接覆盖。手动重试保存仍然失败时会再次显示重试按钮。若浏览器始终拒绝存储，关闭页面后未写入的数据会丢失。
 
 ## 技术栈
 
 Svelte 5、TypeScript、Vite 8 和 Sass。图标来自 `unplugin-icons` 和 `@iconify-json/mdi`。JPEG 局部解码器使用独立的 Worker 和随仓库提供的 WebAssembly 文件。
 
-入口使用 `mount`，`svelte.config.js` 对全部组件启用 runes 模式。组件通过 `$props` 接收数据和回调，通过 snippet 组合布局。列表请求和持久化使用可独立测试的 store。图片的 `readable` 订阅负责获取和释放资源。布局内的交互状态使用 `.svelte.ts`、`$state`、`$derived` 和上下文。新增状态按生命周期选择所有者，避免在 store 和 runes 之间双向同步同一份数据。
+入口使用 `mount`，`svelte.config.js` 对全部组件启用 runes 模式。组件通过 `$props` 接收数据和回调，通过 snippet 组合布局。界面状态优先使用 `$state` 和 `$derived`。可复用的响应式逻辑放在 `.svelte.ts`，按页面或布局创建实例。图片加载保留 `svelte/store` 的 `readable`，卡片和灯箱订阅时登记需求，取消订阅时由调度器结合其他订阅和预取需求决定是否继续加载。
 
 ### 响应式状态与组件通信
 
 - 路由、排序和交互模式由上下文内的 runes 管理。使用 `navigation.route`、`feed.mode`、`ordering.sort` 等只读属性时，在模板、`$derived` 或 `$effect` 中读取，避免初始化时解构后只保留初始值。
-- 版块页拥有帖子列表。导航栏和浮动按钮通过当前页面的 getter 判断是否有帖子。只有用户手动选择排序时才写入偏好，历史恢复只修改当前显示值。
+- 版块页用 `$state.raw` 保存列表快照，追加和回收时替换数组，保留历史快照及未变帖子的引用。请求状态单独使用 `$state`。只有用户手动选择排序时才写入偏好，历史恢复只修改当前显示值。
+- 布局通过 `feed.hasPosts` 和 `feed.jump.status` 读取当前页面和网格的状态。旧网格卸载时只能解除自己的绑定，等待中的跳跃只更新按钮状态。
+- 主题与浏览记录通过 `theme.current` 和 `recent` 读取。修改时调用业务方法，保持编辑可重放。每个存储键只维护一份 `$state.raw` 快照。根组件分别管理主题样式和系统外观监听，只有进出跟随系统模式才会改变监听器，调色时复用已有监听器。
+- 临时提示按 ID 区分。已离场的提示无法执行后续提示的操作，提示组件卸载时清理定时器。
 - 搜索、多选和灯箱共用互斥的 `feed.mode`。布局在切换访问时重置交互状态，首次挂载列表保留用户提前输入的搜索词。前进到灯箱历史条目会退出搜索或多选。
 - 多选使用 `SvelteMap` 按图片 ID 更新。卡片只订阅是否处于多选模式及自身的选中状态。复制操作记录选择版本，迟到的剪贴板结果不会清空用户重新选择的内容。
 - 导航栏统一处理搜索提交和关闭。输入框和导航栏共享尚未提交的搜索词，历史建议通过回调提交。相关版块请求只跟随版块名变化，切换版块时由 `getAbortSignal()` 取消旧请求。
@@ -123,9 +129,11 @@ pnpm run test:browser
 
 `test:coverage` 运行一次 `test:core`，通过 c8 为 `src/**/*.ts` 输出文本、HTML、LCOV 和 JSON 摘要。可打开 `coverage/index.html` 检查各模块。该指标只反映 Node 测试执行到的代码，包含未执行的 TypeScript 文件，受 Vite 转换影响。浏览器中的组件模板、交互和 Worker 执行不计入这项覆盖率。
 
-`scripts/report-coverage.mjs` 检查行、函数和分支覆盖率，最低分别为 53%、66% 和 75%。`src/store/listing.ts` 和 `src/store/persistence.ts` 各自的行覆盖率还要达到 90%。报告缺失或未达标会使检查失败。
+`scripts/report-coverage.mjs` 检查行、函数和分支覆盖率，最低分别为 53%、66% 和 75%。`src/store/listing.svelte.ts`、`src/store/persistence.ts` 和 `src/store/webValue.svelte.ts` 各自的行覆盖率还要达到 90%。报告缺失或未达标会使检查失败。
 
 #### 跨浏览器回归
+
+Node 测试通过 Vite 的 SSR 模式验证业务逻辑。浏览器测试单独编译 `tests/support/runes.svelte.ts`，在 Chromium 和 WebKit 的客户端运行时检查列表与卡片的引用、请求状态与列表各自的更新次数、网格切换和提示替换。测试入口只在内存中生成，不进入网站产物。浏览器用例还会在两个标签页并发修改设置，验证失败重试和跨页同步。
 
 ```sh
 pnpm exec playwright-core install chromium-headless-shell webkit

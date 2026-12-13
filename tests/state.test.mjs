@@ -2,13 +2,12 @@ import assert from 'node:assert/strict'
 import { after, before, test } from 'node:test'
 import { setImmediate as flush } from 'node:timers/promises'
 import { createModuleServer } from './support/modules.mjs'
-import { get } from 'svelte/store'
 import { feedPath, parseRoute } from '../src/utils/routes.ts'
 
 let server, createListing, storedValue, matchHistory, zoomAxis, zoomLevels, viewerShortcut
 before(async () => {
   server = await createModuleServer()
-  ;({ createListing } = await server.ssrLoadModule('/src/store/listing.ts'))
+  ;({ createListing } = await server.ssrLoadModule('/src/store/listing.svelte.ts'))
   ;({ storedValue } = await server.ssrLoadModule('/src/store/persistence.ts'))
   ;({ matchHistory } = await server.ssrLoadModule('/src/utils/search.ts'))
   ;({ zoomAxis, zoomLevels } = await server.ssrLoadModule('/src/utils/viewer/zoom.ts'))
@@ -18,6 +17,7 @@ after(() => server?.close())
 
 const space = { subreddit: 'space', query: '', sort: 'best' }
 const post = id => ({ id, postName: 't3_' + id })
+const snapshot = ({ list, busy }) => ({ list, busy })
 
 // Deliberately ignore abort so each test controls the order of late responses.
 function delayedListing(onRefresh) {
@@ -42,12 +42,33 @@ test('one request owns the listing and a stale response cannot change a new sour
   const current = listing.load('auto')
   requests[0].resolve([post('old')])
   await old
-  assert.equal(get(listing).busy, 'next')
-  assert.equal(get(listing).list.posts.length, 0)
+  assert.equal(listing.busy, 'next')
+  assert.equal(listing.list.posts.length, 0)
   requests[1].resolve([post('a'), post('b'), post('a')])
   await current
-  assert.deepEqual(get(listing).list.posts, [post('a'), post('b')])
-  assert.equal(get(listing).list.cursor, 't3_a')
+  assert.deepEqual(listing.list.posts, [post('a'), post('b')])
+  assert.equal(listing.list.cursor, 't3_a')
+})
+
+test('loading and cancellation keep the restored snapshot and its cards by reference', async () => {
+  const { listing, requests } = delayedListing()
+  const first = Object.freeze(post('first'))
+  const saved = Object.freeze({ posts: Object.freeze([first]), cursor: first.postName, phase: 'ready' })
+  listing.reset(space, saved)
+  const next = listing.load('auto')
+  assert.equal(listing.busy, 'next')
+  assert.equal(listing.list, saved)
+  listing.cancel()
+  await next
+  assert.equal(listing.list, saved)
+  const retry = listing.load('gesture')
+  const second = post('second')
+  requests[1].resolve([second])
+  await retry
+  assert.notEqual(listing.list, saved)
+  assert.equal(listing.list.posts[0], first)
+  assert.equal(listing.list.posts[1], second)
+  assert.deepEqual(saved.posts, [first])
 })
 
 test('refresh supersedes pagination and a late page cannot replace the refreshed list', async () => {
@@ -62,13 +83,13 @@ test('refresh supersedes pagination and a late page cannot replace the refreshed
   await Promise.all(blocked)
   assert.equal(requests[0].signal.aborted, true)
   assert.equal(requests[1].signal.aborted, false)
-  assert.deepEqual(get(listing), { busy: 'refresh', list: saved })
+  assert.deepEqual(snapshot(listing), { busy: 'refresh', list: saved })
   requests[1].resolve([post('a'), post('c')])
   await refresh
   requests[0].resolve([post('stale')])
   await next
   assert.equal(refreshed, 1)
-  assert.deepEqual(get(listing), {
+  assert.deepEqual(snapshot(listing), {
     busy: null, list: { posts: [post('a'), post('c')], cursor: 't3_c', phase: 'ready' }
   })
   assert.deepEqual(saved.posts, [post('a'), post('b')])
@@ -86,10 +107,10 @@ test('a cancelled refresh rejection cannot unlock a newer request or pause a res
   const blocked = listing.load('gesture')
   assert.equal(requests.length, 2)
   await blocked
-  assert.deepEqual(get(listing), { busy: 'next', list: saved })
+  assert.deepEqual(snapshot(listing), { busy: 'next', list: saved })
   requests[1].reject(new Error('offline'))
   await next
-  assert.deepEqual(get(listing), { busy: null, list: { ...saved, phase: 'failed' } })
+  assert.deepEqual(snapshot(listing), { busy: null, list: { ...saved, phase: 'failed' } })
   const auto = listing.load('auto')
   assert.equal(requests.length, 2)
   await auto
@@ -97,8 +118,8 @@ test('a cancelled refresh rejection cannot unlock a newer request or pause a res
   assert.deepEqual(requests.map(r => r.cursor), ['', 't3_moon', 't3_moon'])
   requests[2].resolve([post('moon'), post('eclipse')])
   await retry
-  assert.deepEqual(get(listing).list.posts, [post('moon'), post('eclipse')])
-  assert.equal(get(listing).list.phase, 'ready')
+  assert.deepEqual(listing.list.posts, [post('moon'), post('eclipse')])
+  assert.equal(listing.list.phase, 'ready')
 })
 
 test('failed refresh retains the cursor, repeats advance it, and empty pages alone stop requests', async () => {
@@ -110,25 +131,25 @@ test('failed refresh retains the cursor, repeats advance it, and empty pages alo
   })
   listing.reset(space)
   await listing.load('auto')
-  const before = get(listing).list
+  const before = listing.list
   assert.equal((await listing.load('refresh')).kept, true)
-  assert.equal(get(listing).list.posts, before.posts)
+  assert.equal(listing.list.posts, before.posts)
   await listing.load('auto')
   assert.equal(cursors.length, 2)
   await listing.load('edge')
-  assert.equal(get(listing).list.phase, 'repeated')
+  assert.equal(listing.list.phase, 'repeated')
   await listing.load('auto')
   await listing.load('gesture')
-  assert.equal(get(listing).list.phase, 'failed')
+  assert.equal(listing.list.phase, 'failed')
   await listing.load('auto')
   await listing.load('gesture')
-  assert.equal(get(listing).list.phase, 'ended')
+  assert.equal(listing.list.phase, 'ended')
   await listing.load('edge')
   await listing.load('gesture')
   assert.deepEqual(cursors, ['', '', 't3_b', 't3_a', 't3_a'])
   await listing.load('refresh')
-  assert.deepEqual(get(listing).list.posts, [post('c')])
-  assert.equal(get(listing).list.phase, 'ready')
+  assert.deepEqual(listing.list.posts, [post('c')])
+  assert.equal(listing.list.phase, 'ready')
 })
 
 test('pending edits survive a read failure and merge once with the saved list', async () => {
@@ -141,17 +162,17 @@ test('pending edits survive a read failure and merge once with the saved list', 
       return Promise.resolve({ value: '["old"]' })
     },
     async set({ value }) { writes.push(JSON.parse(value)) }
-  }, 'visits', [], raw => raw)
+  }, 'visits', { current: [] }, raw => raw)
   value.update(items => ['first', ...items])
   value.update(items => ['second', ...items])
-  assert.deepEqual(get(value), ['second', 'first'])
+  assert.deepEqual(value.current, ['second', 'first'])
   assert.deepEqual(writes, [])
   fail(new Error('offline'))
   await value.ready
   await flush()
   assert.equal(reads, 2)
   assert.deepEqual(writes, [['second', 'first', 'old']])
-  assert.deepEqual(get(value), writes[0])
+  assert.deepEqual(value.current, writes[0])
 })
 
 test('an unreadable record is never overwritten, even after several edits', async () => {
@@ -160,14 +181,14 @@ test('an unreadable record is never overwritten, even after several edits', asyn
   const value = storedValue({
     async get() { reads++; return { value: '{broken' } },
     async set(record) { writes.push(record) }
-  }, 'visits', [], raw => raw)
+  }, 'visits', { current: [] }, raw => raw)
   await value.ready
   value.update(items => ['a', ...items])
   await flush()
   value.update(items => ['b', ...items])
   await flush()
   assert.equal(reads, 3)
-  assert.deepEqual(get(value), ['b', 'a'])
+  assert.deepEqual(value.current, ['b', 'a'])
   assert.deepEqual(writes, [])
 })
 
@@ -180,7 +201,7 @@ test('slow and rejected writes do not race or block later updates', async () => 
       writes.push(value)
       if (writes.length === 1) await new Promise((_, reject) => { rejectFirst = reject })
     }
-  }, 'counter', 0, raw => raw)
+  }, 'counter', { current: 0 }, raw => raw)
   await value.ready
   value.set(1)
   value.set(2)
@@ -232,12 +253,12 @@ test('cancellation clears loading immediately even when the reader ignores abort
   const listing = createListing(() => new Promise(resolve => { finish = resolve }))
   listing.reset(space)
   const pending = listing.load('auto')
-  assert.equal(get(listing).busy, 'next')
+  assert.equal(listing.busy, 'next')
   listing.cancel()
-  assert.equal(get(listing).busy, null)
+  assert.equal(listing.busy, null)
   finish([post('stale')])
   await pending
-  assert.equal(get(listing).list.posts.length, 0)
+  assert.equal(listing.list.posts.length, 0)
 })
 
 test('wheel momentum is consumed on completion and only new gestures can retry', async () => {
@@ -281,16 +302,16 @@ test('paging and viewer use the same request and end conditions', async () => {
 })
 
 test('waiting for a local jump never stores a destination or moves when the request finishes', async () => {
-  const { createJump, jumpTarget } = await server.ssrLoadModule('/src/store/jump.ts')
+  const { createJump, jumpTarget } = await server.ssrLoadModule('/src/store/jump.svelte.ts')
   const moves = []
   const jump = createJump(async distance => { moves.push(distance); return true })
   const short = jumpTarget('down', 4549, 650, false)
   assert.equal(await jump.run(short, false), 'short')
-  assert.equal(get(jump.status), 'idle')
+  assert.equal(jump.status, 'idle')
   await jump.run(short, true)
-  assert.equal(get(jump.status), 'preparing')
+  assert.equal(jump.status, 'preparing')
   jump.finishRequest()
-  assert.equal(get(jump.status), 'idle')
+  assert.equal(jump.status, 'idle')
   assert.deepEqual(moves, [])
   await jump.run(jumpTarget('down', 4550, 650, false), false)
   assert.equal(jump.paused, true)
@@ -299,27 +320,27 @@ test('waiting for a local jump never stores a destination or moves when the requ
   jump.resume()
   assert.equal(jump.paused, false)
   assert.equal(await jump.run(jumpTarget('down', 800, 650, true), false), 'end')
-  assert.equal(get(jump.status), 'ended')
+  assert.equal(jump.status, 'ended')
   jump.leaveEnd()
-  assert.equal(get(jump.status), 'idle')
+  assert.equal(jump.status, 'idle')
   await jump.run(jumpTarget('up', null, 650, true), false)
   assert.deepEqual(moves, [3900, 'end', -3900])
 })
 
 test('a cancelled jump cannot change the new grid or capture a second click', async () => {
-  const { createJump, createJumpControls } = await server.ssrLoadModule('/src/store/jump.ts')
+  const { createJump, createJumpControls } = await server.ssrLoadModule('/src/store/jump.svelte.ts')
   const dock = createJumpControls()
   const pending = Promise.withResolvers()
   const signals = []
   const old = createJump((_, signal) => { signals.push(signal); return pending.promise })
-  const unbindOld = dock.bindFeedJump(() => old.run('end', false), old.status)
-  dock.requestFeedJump('down')
-  dock.requestFeedJump('down')
+  const unbindOld = dock.bind(() => old.run('end', false), old)
+  dock.request('down')
+  dock.request('down')
   assert.equal(signals.length, 1)
-  assert.equal(get(dock.jumpStatus), 'leaping')
+  assert.equal(dock.status, 'leaping')
   const moves = []
   const current = createJump(async distance => { moves.push(distance); return true })
-  const unbind = dock.bindFeedJump(dir => current.run(dir === 'up' ? -100 : 100, false), current.status)
+  const unbind = dock.bind(dir => current.run(dir === 'up' ? -100 : 100, false), current)
   unbindOld()
   old.cancel()
   assert.equal(signals[0].aborted, true)
@@ -327,14 +348,14 @@ test('a cancelled jump cannot change the new grid or capture a second click', as
   pending.resolve(true)
   await flush()
   assert.equal(old.paused, false)
-  assert.equal(get(dock.jumpStatus), 'preparing')
+  assert.equal(dock.status, 'preparing')
   current.finishRequest()
-  dock.requestFeedJump('up')
+  dock.request('up')
   await flush()
   unbind()
-  dock.requestFeedJump('down')
+  dock.request('down')
   assert.deepEqual(moves, [-100])
-  assert.equal(get(dock.jumpStatus), 'unbound')
+  assert.equal(dock.status, 'unbound')
 })
 
 test('navigation matches only complete routes under the current base', () => {
@@ -419,34 +440,34 @@ test('timeline drag owns viewer shortcuts until cancelled, except browser shortc
 })
 
 test('a hung page times out, keeps its cursor and waits for a fresh gesture', async t => {
-  const { PAGE_TIMEOUT_MS } = await server.ssrLoadModule('/src/store/listing.ts')
+  const { PAGE_TIMEOUT_MS } = await server.ssrLoadModule('/src/store/listing.svelte.ts')
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const { listing, requests } = delayedListing()
   const saved = { posts: [post('a')], cursor: 't3_a', phase: 'ready' }
   listing.reset(space, saved)
   const next = listing.load('auto')
   t.mock.timers.tick(PAGE_TIMEOUT_MS - 1)
-  assert.equal(get(listing).busy, 'next')
+  assert.equal(listing.busy, 'next')
   t.mock.timers.tick(1)
   await next
   assert.equal(requests[0].signal.aborted, true)
-  assert.deepEqual(get(listing), { busy: null, list: { ...saved, phase: 'failed' } })
+  assert.deepEqual(snapshot(listing), { busy: null, list: { ...saved, phase: 'failed' } })
   await listing.load('auto')
   assert.equal(requests.length, 1)
   const retry = listing.load('gesture')
   assert.equal(requests[1].cursor, 't3_a')
   requests[0].resolve([])
   await flush()
-  assert.equal(get(listing).busy, 'next')
+  assert.equal(listing.busy, 'next')
   requests[1].resolve([post('b')])
   await retry
   t.mock.timers.tick(PAGE_TIMEOUT_MS)
   assert.equal(requests[1].signal.aborted, false)
-  assert.deepEqual(get(listing).list.posts, [post('a'), post('b')])
+  assert.deepEqual(listing.list.posts, [post('a'), post('b')])
 })
 
 test('a timed out refresh preserves the previous list and cancellation settles a hung reader', async t => {
-  const { PAGE_TIMEOUT_MS } = await server.ssrLoadModule('/src/store/listing.ts')
+  const { PAGE_TIMEOUT_MS } = await server.ssrLoadModule('/src/store/listing.svelte.ts')
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const { listing, requests } = delayedListing()
   const saved = { posts: [post('a')], cursor: 't3_a', phase: 'ready' }
@@ -454,7 +475,7 @@ test('a timed out refresh preserves the previous list and cancellation settles a
   const refresh = listing.load('refresh')
   t.mock.timers.tick(PAGE_TIMEOUT_MS)
   assert.equal((await refresh).kept, true)
-  assert.deepEqual(get(listing), { busy: null, list: { ...saved, phase: 'paused' } })
+  assert.deepEqual(snapshot(listing), { busy: null, list: { ...saved, phase: 'paused' } })
   const retry = listing.load('gesture')
   listing.reset(space)
   await retry
@@ -462,7 +483,7 @@ test('a timed out refresh preserves the previous list and cancellation settles a
   const first = listing.load('auto')
   t.mock.timers.tick(PAGE_TIMEOUT_MS)
   await first
-  assert.deepEqual(get(listing), { busy: null, list: { posts: [], cursor: '', phase: 'failed' } })
+  assert.deepEqual(snapshot(listing), { busy: null, list: { posts: [], cursor: '', phase: 'failed' } })
 })
 
 test('a failed write retries the same value and a recovery writes only the latest edit', async () => {
@@ -476,7 +497,7 @@ test('a failed write retries the same value and a recovery writes only the lates
       saved = value
     }
   }
-  const value = storedValue(storage, 'counter', 0, raw => raw)
+  const value = storedValue(storage, 'counter', { current: 0 }, raw => raw)
   await value.ready
   value.set(2)
   await flush()
@@ -531,9 +552,83 @@ test('browser preferences keep the most recent failed write until storage recove
   assert.deepEqual(await webStorage.get({ key: 'theme.v2' }), { value: null })
 })
 
+test('a stale toast action or timeout cannot affect a replacement, including one opened by an action', async t => {
+  const { showToast, currentToast, runToastAction, dismissToast } = await server.ssrLoadModule('/src/store/toast.svelte.ts')
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  t.after(dismissToast)
+  showToast('old', { label: 'old', run: () => assert.fail('stale action') }, 100)
+  const old = currentToast()
+  showToast('new', { label: 'next', run: () => showToast('last', undefined, 20) }, 200)
+  const next = currentToast()
+  runToastAction(old.id)
+  t.mock.timers.tick(100)
+  assert.equal(currentToast(), next)
+  runToastAction(next.id)
+  runToastAction(next.id)
+  assert.equal(currentToast().message, 'last')
+  t.mock.timers.tick(20)
+  assert.equal(currentToast(), null)
+})
+
+test('early preference edits merge with persisted fields and leave unchanged snapshots alone', async t => {
+  const { webStorage } = await server.ssrLoadModule('/src/utils/preferences.ts')
+  const read = Promise.withResolvers()
+  const records = {
+    'theme.v2': { scheme: 'light', accent: 'sky', customAccent: '#123456' },
+    subreddits: ['Moon', ' moon ', 'ocean'], searches: ['stars'], covers: {}
+  }
+  const writes = []
+  t.mock.method(webStorage, 'get', async ({ key }) => {
+    await read.promise
+    return { value: JSON.stringify(records[key]) }
+  })
+  t.mock.method(webStorage, 'set', async ({ key, value }) => {
+    records[key] = JSON.parse(value)
+    writes.push([key, records[key]])
+  })
+  const { theme } = await server.ssrLoadModule('/src/store/theme.ts')
+  const user = await server.ssrLoadModule('/src/store/user.ts')
+  theme.setScheme('dark')
+  user.rememberSearch('  Moon ')
+  user.rememberSubreddit('space')
+  assert.deepEqual(user.recent.searches, ['moon'])
+  assert.equal(theme.current.scheme, 'dark')
+  assert.deepEqual(writes, [])
+  read.resolve()
+  await flush()
+  assert.deepEqual(theme.current, { ...records['theme.v2'], scheme: 'dark' })
+  assert.deepEqual(user.recent.subreddits, ['space', 'moon', 'ocean'])
+  const searches = user.recent.searches
+  assert.deepEqual(searches, ['moon', 'stars'])
+  assert.deepEqual(Object.fromEntries(writes), {
+    'theme.v2': theme.current, subreddits: user.recent.subreddits, searches
+  })
+  user.rememberSearch('Moon')
+  user.rememberSubreddit('space')
+  user.restoreSubreddit('moon', 0)
+  await flush()
+  assert.equal(writes.length, 3)
+  assert.equal(user.recent.searches, searches)
+  user.forgetSearch('stars')
+  user.forgetSubreddit('moon')
+  user.restoreSubreddit('moon', 1)
+  user.rememberCover('Moon', 'https://images.example/moon.jpg')
+  theme.setAccent('lime')
+  assert.equal(theme.current.customAccent, '')
+  theme.setCustom('#abcabc')
+  assert.equal(theme.current.customAccent, '#abcabc')
+  theme.reset()
+  await flush()
+  assert.deepEqual(searches, ['moon', 'stars'])
+  assert.deepEqual(Object.fromEntries(writes), {
+    'theme.v2': { scheme: 'system', accent: 'rose', customAccent: '' },
+    subreddits: ['space', 'moon', 'ocean'], searches: ['moon'], covers: { moon: 'https://images.example/moon.jpg' }
+  })
+})
+
 test('the storage retry action flushes every failed key and leaves recovered keys alone', async t => {
-  const { webValue, retryStorage } = await server.ssrLoadModule('/src/store/persistence.ts')
-  const { toast, dismissToast } = await server.ssrLoadModule('/src/store/toast.ts')
+  const { webValue, retryStorage } = await server.ssrLoadModule('/src/store/webValue.svelte.ts')
+  const { currentToast, dismissToast, runToastAction } = await server.ssrLoadModule('/src/store/toast.svelte.ts')
   const { webStorage } = await server.ssrLoadModule('/src/utils/preferences.ts')
   t.after(dismissToast)
   const data = new Map()
@@ -553,9 +648,17 @@ test('the storage retry action flushes every failed key and leaves recovered key
   history.update(items => ['latest', ...items])
   await flush()
   assert.equal(data.size, 0)
-  assert.equal(get(toast).action.label, '重试')
+  assert.equal(currentToast().action.label, '重试')
+  const first = currentToast()
+  await retryStorage()
+  assert.equal(currentToast(), first, 'background retries must not restart the toast timer')
+  runToastAction(first.id)
+  await flush()
+  assert.match(currentToast().message, /仍有更改/)
+  assert.equal(currentToast().action.label, '重试')
   blocked = false
-  get(toast).action.run()
+  runToastAction(currentToast().id)
+  assert.equal(currentToast(), null)
   await flush()
   assert.equal(data.get('settings'), '1')
   assert.deepEqual(JSON.parse(data.get('history')), ['latest', 'earlier'])
@@ -563,4 +666,189 @@ test('the storage retry action flushes every failed key and leaves recovered key
   retryStorage()
   await flush()
   assert.equal(data.get('settings'), '2')
+})
+
+test('storage events re-read only the affected key, and pagehide commits a queued edit once', async t => {
+  const isolated = await createModuleServer()
+  t.after(() => isolated.close())
+  const { webValue, syncStorage, finishStorage } = await isolated.ssrLoadModule('/src/store/webValue.svelte.ts')
+  const { storedKey } = await isolated.ssrLoadModule('/src/utils/preferences.ts')
+  const records = new Map()
+  const writes = []
+  const area = {
+    getItem: name => records.get(name) ?? null,
+    setItem(name, value) { records.set(name, value); writes.push(value) }
+  }
+  const lock = Promise.withResolvers()
+  const locks = { request: (_key, work) => lock.promise.then(work) }
+  for (const [key, value] of Object.entries({ localStorage: area, window: { navigator: { locks } } })) {
+    const previous = Object.getOwnPropertyDescriptor(globalThis, key)
+    Object.defineProperty(globalThis, key, { value, configurable: true })
+    t.after(() => {
+      if (previous) Object.defineProperty(globalThis, key, previous)
+      else delete globalThis[key]
+    })
+  }
+  const one = webValue('one', 0, raw => raw)
+  const two = webValue('two', 0, raw => raw)
+  await Promise.all([one.ready, two.ready])
+  records.set(storedKey('one'), '5')
+  records.set(storedKey('two'), '7')
+  syncStorage({ storageArea: {}, key: storedKey('two') })
+  syncStorage({ storageArea: area, key: storedKey('one'), newValue: '2' })
+  await flush()
+  assert.deepEqual([one.current, two.current], [5, 0])
+  records.clear()
+  syncStorage({ storageArea: area, key: null })
+  await flush()
+  assert.deepEqual([one.current, two.current], [0, 0])
+  assert.deepEqual(writes, [])
+  one.update(n => n + 1)
+  one.update(n => n + 1)
+  records.set(storedKey('one'), '10')
+  await flush()
+  assert.deepEqual(writes, [])
+  finishStorage()
+  await flush()
+  assert.equal(one.current, 12)
+  assert.deepEqual(writes, ['12'])
+  lock.resolve()
+  await flush()
+  assert.deepEqual(writes, ['12'])
+})
+
+test('an initial read can recover without an edit and a clean retry never rewrites another tab', async () => {
+  let saved = '{broken'
+  const value = storedValue({
+    async get() { return { value: saved } },
+    async set() { assert.fail('a read must not write') }
+  }, 'searches', { current: [] }, raw => raw)
+  await value.ready
+  assert.equal(value.failure, 'read')
+  assert.equal(value.unsaved, false)
+  saved = '["moon"]'
+  await value.retry()
+  assert.equal(value.failure, null)
+  assert.deepEqual(value.current, ['moon'])
+  const snapshot = value.current
+  await value.sync()
+  assert.equal(value.current, snapshot)
+  saved = '["stars"]'
+  await value.retry()
+  assert.equal(value.current, snapshot)
+  await value.sync()
+  assert.deepEqual(value.current, ['stars'])
+  saved = null
+  await value.sync()
+  assert.deepEqual(value.current, [])
+})
+
+test('failed edits rebase on the latest record without replaying successful edits or duplicating entries', async () => {
+  let saved = '["old"]'
+  let blocked = false
+  const value = storedValue({
+    async get() { return { value: saved } },
+    async set({ value }) {
+      if (blocked) throw Error('quota exceeded')
+      saved = value
+    }
+  }, 'searches', { current: [] }, raw => raw)
+  await value.ready
+  value.update(items => [...items, 'saved'])
+  await flush()
+  blocked = true
+  value.update(items => items.filter(item => item !== 'old'))
+  value.update(items => [...items, 'local'])
+  await flush()
+  assert.equal(value.failure, 'write')
+  assert.deepEqual(value.current, ['saved', 'local'])
+  saved = '["old","remote"]'
+  await value.retry()
+  assert.deepEqual(value.current, ['remote', 'local'])
+  assert.equal(saved, '["old","remote"]')
+  saved = '{broken'
+  await value.retry()
+  assert.equal(value.failure, 'read')
+  assert.equal(value.unsaved, true)
+  assert.equal(saved, '{broken')
+  blocked = false
+  saved = '["newer","old"]'
+  await value.retry()
+  assert.equal(saved, '["newer","local"]')
+  assert.equal(value.unsaved, false)
+  assert.equal(value.failure, null)
+})
+
+test('an edit arriving during a locked write survives a queued external notification', async () => {
+  let saved = '["base"]'
+  const writing = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  let locked = false
+  const writes = []
+  const value = storedValue({
+    async exclusive(key, work) {
+      assert.equal(key, 'visits')
+      assert.equal(locked, false)
+      locked = true
+      try { await work() } finally { locked = false }
+    },
+    async get() { return { value: saved } },
+    async set({ value }) {
+      assert.ok(locked)
+      writes.push(value)
+      saved = value
+      if (writes.length === 1) {
+        writing.resolve()
+        await release.promise
+      }
+    }
+  }, 'visits', { current: [] }, raw => raw)
+  await value.ready
+  value.update(items => [...items, 'one'])
+  await writing.promise
+  value.update(items => [...items, 'two'])
+  const synced = value.sync()
+  saved = '["one","remote"]'
+  release.resolve()
+  await synced
+  assert.deepEqual(writes, ['["base","one"]', '["one","remote","two"]'])
+  assert.deepEqual(value.current, ['one', 'remote', 'two'])
+})
+
+test('a delayed collision is repaired once, even if the first verification read fails', async () => {
+  const initial = '["base"]'
+  let saved = initial
+  let blocked = false
+  const writes = []
+  const value = storedValue({
+    async get() {
+      if (blocked) throw Error('unavailable')
+      return { value: saved }
+    },
+    async set({ value }) { saved = value; writes.push(value) }
+  }, 'visits', { current: [] }, raw => raw)
+  await value.ready
+  value.update(items => [...items, 'local'])
+  await flush()
+  assert.equal(saved, '["base","local"]')
+
+  // The other tab wrote first, but our tab still read "base" under its lock.
+  const earlier = { oldValue: initial, newValue: '["base","other"]' }
+  blocked = true
+  await value.sync(earlier)
+  assert.equal(value.failure, 'read')
+  blocked = false
+  await value.retry()
+  assert.equal(value.failure, null)
+  assert.equal(saved, '["base","other","local"]')
+  const snapshot = value.current
+  await value.sync(earlier)
+  assert.equal(value.current, snapshot)
+  assert.deepEqual(writes, ['["base","local"]', '["base","other","local"]'])
+
+  // A delayed event must never replace a newer record already in storage.
+  saved = '["latest"]'
+  await value.sync({ oldValue: writes[0], newValue: '["older"]' })
+  assert.deepEqual(value.current, ['latest'])
+  assert.equal(writes.length, 2)
 })

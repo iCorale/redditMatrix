@@ -1,6 +1,6 @@
 import { onDestroy, tick, untrack } from 'svelte'
 import { feedControls } from '@store/feed.svelte'
-import { showToast } from '@store/toast'
+import { showToast } from '@store/toast.svelte'
 import { useNavigation } from '@utils/navigation.svelte'
 import type { Post } from '@utils/feed/model'
 import type { PagePhase } from '@utils/feed/paging'

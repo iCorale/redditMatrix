@@ -1,17 +1,13 @@
 <script lang="ts">
-  import { searches } from '@store/user'
+  import { forgetSearch, recent } from '@store/user'
   import { matchHistory } from '@utils/search'
   import CList from './CancellableList.svelte'
 
   let { input, onpick }: { input: string; onpick: (item: string) => void } = $props()
-  const items = $derived(matchHistory($searches, input))
-
-  function removeItem(item: string) {
-    searches.update(items => items.filter(i => item !== i))
-  }
+  const items = $derived(matchHistory(recent.searches, input))
 </script>
 
-<CList {items} {removeItem} {onpick}>
+<CList {items} removeItem={forgetSearch} {onpick}>
   {#snippet children(item)}
     <span class="item">{item}</span>
   {/snippet}

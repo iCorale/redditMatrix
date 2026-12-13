@@ -1,8 +1,34 @@
 // Web installations already use this namespace. Reuse the keys in place so
 // switching versions needs no copy, deletion or extra storage quota.
-const storedKey = (key: string) => 'CapacitorStorage.' + key
+export const storedKey = (key: string) => 'CapacitorStorage.' + key
+
+// A navigation may discard the document before the browser grants a lock.
+// Start any outstanding merges on pagehide, once, using the latest record.
+const waiting = new Set<() => void>()
+
+export function flushPendingWrites() {
+  for (const start of waiting) start()
+}
 
 export const webStorage = {
+  async exclusive(key: string, work: () => Promise<void>) {
+    // Serialize the whole read/merge/write across tabs when Web Locks are
+    // available. Local HTTP previews still re-read before every write.
+    const locks = typeof window === 'undefined' ? undefined : window.navigator.locks
+    if (!locks) return work()
+    return new Promise<void>(resolve => {
+      function start() {
+        if (!waiting.delete(start)) return
+        const done = work()
+        resolve(done)
+        return done
+      }
+      waiting.add(start)
+      // Some browser contexts expose Web Locks but deny access. If work
+      // already ran and failed, the guard also prevents an implicit retry.
+      void locks.request(storedKey(key), start).catch(() => { start() })
+    })
+  },
   async get({ key }: { key: string }) {
     return { value: localStorage.getItem(storedKey(key)) }
   },

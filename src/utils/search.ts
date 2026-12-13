@@ -1,5 +1,5 @@
 // Only saved search terms are matched. Keep history order within each tier.
-export function matchHistory(history: string[], input: string): string[] {
+export function matchHistory(history: readonly string[], input: string): readonly string[] {
   const pattern = input.trim().toLowerCase()
   if (!pattern) return history
   const limit = 20

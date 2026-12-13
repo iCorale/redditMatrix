@@ -31,7 +31,7 @@
   import { PHOTO_PRIORITY } from '@utils/photo/grid'
   import { watchPhoto, retryPhoto, photoDisplayError } from '@utils/photo/photos'
   import PhotoDetail from './PhotoDetail.svelte'
-  import { showToast } from '@store/toast'
+  import { showToast } from '@store/toast.svelte'
 
   interface Props {
     posts: Post[]

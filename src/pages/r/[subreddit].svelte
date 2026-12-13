@@ -5,11 +5,11 @@
   import { useNavigation } from '@utils/navigation.svelte'
   import { savedSort } from '@store/ordering.svelte'
   import { feedControls } from '@store/feed.svelte'
-  import { createListing, type FeedSource } from '@store/listing'
+  import { createListing, type FeedSource } from '@store/listing.svelte'
   import type { PageIntent } from '@utils/feed/paging'
   import type { GridPosition } from '@utils/feed/position'
   import { rememberCover, rememberSubreddit } from '@store/user'
-  import { showToast } from '@store/toast'
+  import { showToast } from '@store/toast.svelte'
   import { getPosts } from '@utils/api'
   import type { SortType, TopRange } from '@utils/feed/model'
   import { readPreference, writePreference } from '@utils/preferences'
@@ -89,7 +89,8 @@
     // and explicit ordering changes should trigger the next switch.
     if (route.kind === 'feed') untrack(() => switchFeed(route, sort, topRange))
   })
-  const { list, busy } = $derived($listing)
+  const list = $derived(listing.list)
+  const busy = $derived(listing.busy)
   const refreshing = $derived(busy === 'refresh')
   const offset = $derived(list.offset ?? 0)
   const feedDone = $derived(list.phase === 'ended')

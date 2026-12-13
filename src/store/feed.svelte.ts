@@ -2,7 +2,7 @@ import { createContext } from 'svelte'
 import { createVisits } from './visits'
 import { createOrdering } from './ordering.svelte'
 import { createSelection, type Choice } from './selection'
-import { createJumpControls } from './jump'
+import { createJumpControls } from './jump.svelte'
 
 type Mode = 'idle' | 'selection' | 'search' | 'viewer'
 type FeedPage = { readonly hasPosts: boolean; refresh(): void }
@@ -55,7 +55,7 @@ function createFeedControls() {
   return {
     visits: createVisits(),
     ordering: createOrdering(),
-    ...createJumpControls(),
+    jump: createJumpControls(),
     attachPage,
     get hasPosts() { return page?.hasPosts ?? false },
     requestRefresh: () => page?.refresh(),

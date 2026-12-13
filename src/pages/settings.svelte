@@ -16,24 +16,8 @@
     amber: '琥珀'
   }
 
-  function setScheme(scheme: Scheme) {
-    theme.update(value => ({ ...value, scheme }))
-  }
-
-  function setAccent(accent: Accent) {
-    theme.update(value => ({ ...value, accent, customAccent: '' }))
-  }
-
-  function setCustom(e: Event) {
-    const customAccent = (e.currentTarget as HTMLInputElement).value
-    theme.update(value => ({ ...value, customAccent }))
-  }
-
-  function reset() {
-    $theme = { scheme: 'system', accent: 'rose', customAccent: '' }
-  }
-
-  const isDefault = $derived($theme.scheme === 'system' && $theme.accent === 'rose' && !$theme.customAccent)
+  const { scheme, accent: selected, customAccent } = $derived(theme.current)
+  const isDefault = $derived(scheme === 'system' && selected === 'rose' && !customAccent)
 </script>
 
 <svelte:head><title>外观 · RMatrix</title></svelte:head>
@@ -46,9 +30,9 @@
         <button
           type="button"
           role="radio"
-          aria-checked={$theme.scheme === option.value}
-          class:active={$theme.scheme === option.value}
-          onclick={() => setScheme(option.value)}>{option.label}</button
+          aria-checked={scheme === option.value}
+          class:active={scheme === option.value}
+          onclick={() => theme.setScheme(option.value)}>{option.label}</button
         >
       {/each}
     </div>
@@ -63,23 +47,23 @@
           type="button"
           class="swatch"
           data-accent={accent}
-          class:active={!$theme.customAccent && $theme.accent === accent}
-          onclick={() => setAccent(accent)}
+          class:active={!customAccent && selected === accent}
+          onclick={() => theme.setAccent(accent)}
         >
           <span class="dot">
-            {#if !$theme.customAccent && $theme.accent === accent}<Check />{/if}
+            {#if !customAccent && selected === accent}<Check />{/if}
           </span>
           {accentNames[accent]}
         </button>
       {/each}
-      <label class="swatch" class:active={!!$theme.customAccent}>
+      <label class="swatch" class:active={!!customAccent}>
         <span
           class="dot"
-          class:rainbow={!$theme.customAccent}
-          style={$theme.customAccent ? `background:${$theme.customAccent};color:${solidText($theme.customAccent)}` : undefined}
+          class:rainbow={!customAccent}
+          style={customAccent ? `background:${customAccent};color:${solidText(customAccent)}` : undefined}
         >
-          {#if $theme.customAccent}<Check />{/if}
-          <input type="color" value={$theme.customAccent || '#ff4d8d'} oninput={setCustom} />
+          {#if customAccent}<Check />{/if}
+          <input type="color" value={customAccent || '#ff4d8d'} oninput={event => theme.setCustom(event.currentTarget.value)} />
         </span>
         自定义
       </label>
@@ -97,7 +81,7 @@
   </section>
 
   {#if !isDefault}
-    <button type="button" class="reset" onclick={reset}>恢复默认</button>
+    <button type="button" class="reset" onclick={theme.reset}>恢复默认</button>
   {/if}
 </main>
 

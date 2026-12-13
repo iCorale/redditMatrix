@@ -1,5 +1,4 @@
-import { get } from 'svelte/store'
-import { webValue } from './persistence'
+import { webValue } from './webValue.svelte'
 import { webStorage } from '@utils/preferences'
 
 function stringList(raw: unknown): string[] {
@@ -7,16 +6,24 @@ function stringList(raw: unknown): string[] {
   return [...new Set(raw.filter((item): item is string => typeof item === 'string' && !!item.trim()))]
 }
 
-export const subreddits = webValue<string[]>('subreddits', [], raw =>
+const subreddits = webValue<string[]>('subreddits', [], raw =>
   [...new Set(stringList(raw).map(item => item.trim().toLowerCase()).filter(name => /^[a-z0-9_]{2,21}$/.test(name)))]
 )
 
 /** First picture last seen in each subreddit, keyed by lower-case name. */
-export const covers = webValue<Record<string, string>>('covers', {}, raw =>
+const covers = webValue<Record<string, string>>('covers', {}, raw =>
   raw && typeof raw === 'object' && !Array.isArray(raw)
     ? Object.fromEntries(Object.entries(raw).filter(([, value]) => typeof value === 'string' && value.startsWith('https://')))
     : {}
 )
+
+const searches = webValue<string[]>('searches', [], stringList)
+
+export const recent = {
+  get subreddits(): readonly string[] { return subreddits.current },
+  get covers(): Readonly<Record<string, string>> { return covers.current },
+  get searches(): readonly string[] { return searches.current }
+}
 
 export function removeLegacyAvatars() {
   webStorage.remove('avatars')
@@ -41,12 +48,19 @@ export function forgetSubreddit(name: string) {
 
 export function restoreSubreddit(name: string, index: number) {
   const key = name.trim().toLowerCase()
-  if (get(subreddits).includes(key)) return
-  subreddits.update((items) => {
-    const rest = items.filter((item) => item !== key)
+  subreddits.update(items => {
+    if (items.includes(key)) return items
+    const rest = [...items]
     rest.splice(Math.min(Math.max(0, index), rest.length), 0, key)
     return rest
   })
 }
 
-export const searches = webValue<string[]>('searches', [], stringList)
+export function rememberSearch(text: string) {
+  const key = text.trim().toLowerCase()
+  if (key) searches.update(items => items.includes(key) ? items : [...items, key].sort())
+}
+
+export function forgetSearch(key: string) {
+  searches.update(items => items.filter(item => item !== key))
+}

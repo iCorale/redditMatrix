@@ -1,12 +1,11 @@
 import assert from 'node:assert/strict'
 import { after, before, test } from 'node:test'
-import { get } from 'svelte/store'
 import { createModuleServer } from './support/modules.mjs'
 
 let server, createListing, buildLayout, reflowLayout, mountedCards, restoredTop
 before(async () => {
   server = await createModuleServer()
-  ;({ createListing } = await server.ssrLoadModule('/src/store/listing.ts'))
+  ;({ createListing } = await server.ssrLoadModule('/src/store/listing.svelte.ts'))
   ;({ buildLayout, reflowLayout, mountedCards } = await server.ssrLoadModule('/src/utils/photo/window.ts'))
   ;({ restoredTop } = await server.ssrLoadModule('/src/utils/feed/position.ts'))
 })
@@ -42,14 +41,14 @@ for (const count of [10_000, 50_000]) {
     let first
     while (received < count) {
       await listing.load('auto')
-      const { list } = get(listing)
+      const { list } = listing
       const previous = layout.byIndex.at(-1)
       reflowLayout(layout, list.posts, sizes)
       if (previous) assert.equal(layout.byIndex[previous.index], previous)
       first ??= list
     }
     const appended = performance.now()
-    const saved = get(listing).list
+    const saved = listing.list
     assert.equal(layout.byIndex.length, count)
     assert.equal(saved.posts.length, count)
     assert.equal(first.posts.length, pageSize, 'older snapshots must stay immutable')
@@ -65,7 +64,7 @@ for (const count of [10_000, 50_000]) {
     const switchStart = performance.now()
     listing.reset({ ...source, query: 'moon' })
     listing.reset(source, saved)
-    const restored = get(listing).list
+    const restored = listing.list
     const resized = buildLayout(restored.posts, 1440, sizes)
     assert.equal(restoredTop(position, resized, restored.posts, 80), resized.byIndex[count - 10].top + 65)
     const end = performance.now()
@@ -74,7 +73,7 @@ for (const count of [10_000, 50_000]) {
     assert.equal(restoredTop({ ...position, anchor: 'missing' }, resized, restored.posts, 80), position.y)
     await listing.load('auto')
     assert.equal(saved.posts.length, count)
-    const updated = get(listing).list
+    const updated = listing.list
     assert.equal((updated.offset ?? 0) + updated.posts.length, count + pageSize)
     assert.equal(updated.posts.at(-1).id, 'p' + (count + pageSize - 1))
     if (count === 50_000) assert.equal(updated.offset, 10_000)
@@ -115,7 +114,7 @@ test('six large visits retain the latest two lists without truncating either', a
 })
 
 test('150,000 sequential cards keep a bounded active list, including after restore', async t => {
-  const { MAX_ACTIVE_POSTS } = await server.ssrLoadModule('/src/store/listing.ts')
+  const { MAX_ACTIVE_POSTS } = await server.ssrLoadModule('/src/store/listing.svelte.ts')
   const start = heap()
   let received = 0, compactions = 0, peak = 0
   const listing = createListing(async (_, cursor) => {
@@ -128,7 +127,7 @@ test('150,000 sequential cards keep a bounded active list, including after resto
   listing.reset(source)
   for (let i = 0; i < 150_000 / pageSize; i++) {
     await listing.load('auto')
-    const { list } = get(listing)
+    const { list } = listing
     const offset = list.offset ?? 0
     peak = Math.max(peak, list.posts.length)
     assert.equal(list.posts.length + offset, (i + 1) * pageSize)
@@ -156,18 +155,18 @@ test('a returning reader defers eviction and a later trim keeps a gallery togeth
   })
   listing.reset(source, saved)
   await listing.load('auto')
-  assert.equal(get(listing).list.posts[0].id, 'p0')
+  assert.equal(listing.list.posts[0].id, 'p0')
   await listing.load('auto')
   assert.deepEqual(trims, [10_000, 10_003])
-  assert.equal(get(listing).list.posts[0].id, 'p10003')
+  assert.equal(listing.list.posts[0].id, 'p10003')
   assert.equal(saved.posts.length, 50_000)
   await listing.load('auto')
-  assert.equal(get(listing).list.phase, 'repeated')
+  assert.equal(listing.list.phase, 'repeated')
   await listing.load('gesture')
-  assert.equal(get(listing).list.phase, 'failed')
+  assert.equal(listing.list.phase, 'failed')
   await listing.load('gesture')
-  assert.equal(get(listing).list.phase, 'ended')
-  assert.equal(get(listing).list.offset, 10_003)
+  assert.equal(listing.list.phase, 'ended')
+  assert.equal(listing.list.offset, 10_003)
   await listing.load('refresh')
-  assert.deepEqual(get(listing).list, { posts: [post(0)], cursor: 't3_0', phase: 'ready' })
+  assert.deepEqual(listing.list, { posts: [post(0)], cursor: 't3_0', phase: 'ready' })
 })

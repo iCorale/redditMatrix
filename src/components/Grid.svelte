@@ -1,12 +1,12 @@
 <script lang="ts">
   import { onDestroy, onMount, tick, untrack } from 'svelte'
   import { feedControls } from '@store/feed.svelte'
-  import { createJump, jumpTarget, type JumpDir } from '@store/jump'
+  import { createJump, jumpTarget, type JumpDir } from '@store/jump.svelte'
   import { canLoadPage, nearViewerEnd, needsPage, type PageIntent, type PagePhase, type RequestKind } from '@utils/feed/paging'
   import Card from '@components/Card.svelte'
 
   import type { Post } from '@utils/feed/model'
-  import { showToast } from '@store/toast'
+  import { showToast } from '@store/toast.svelte'
   import { createViewerSession, type Viewer } from './lightbox/session.svelte'
   import { focusCard, preserveCardFocus } from '@utils/feed/return'
   import { captureGrid, restoredTop, type GridPosition } from '@utils/feed/position'
@@ -96,7 +96,7 @@
       sawFetch = false
       retryGesture = false
       retries.finish()
-      jump.finishRequest()
+      untrack(jump.finishRequest)
       scheduleMaintain()
     }
   })
@@ -351,7 +351,7 @@
       if (layout?.container !== masonry.clientWidth) onResize()
     })
     observer.observe(masonry)
-    const unbind = feed.bindFeedJump(onJump, jump.status)
+    const unbind = feed.jump.bind(onJump, jump)
     if (pendingPosition) void restorePosition(pendingPosition)
     else scheduleMaintain()
     return () => {

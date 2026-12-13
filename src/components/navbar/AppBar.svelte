@@ -11,7 +11,7 @@
   }
 
   let { mode = 'auto', lead, title, actions, below }: Props = $props()
-  const { jumpStatus } = feedControls()
+  const { jump } = feedControls()
   const TRAVEL = 12
 
   let height = $state(0)
@@ -31,7 +31,7 @@
       travel = 0
       return
     }
-    if ($jumpStatus === 'leaping') return
+    if (jump.status === 'leaping') return
     if (Math.sign(delta) !== Math.sign(travel)) travel = 0
     travel += delta
     if (travel > TRAVEL) hidden = true

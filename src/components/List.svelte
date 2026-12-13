@@ -3,8 +3,8 @@
   import ChevronLeft from '~icons/mdi/chevron-left'
   import ChevronRight from '~icons/mdi/chevron-right'
 
-  import { covers, forgetSubreddit, restoreSubreddit, subreddits } from '@store/user'
-  import { showToast } from '@store/toast'
+  import { forgetSubreddit, recent, restoreSubreddit } from '@store/user'
+  import { showToast } from '@store/toast.svelte'
   import { reducedMotion } from '@utils/motion'
   import { hueFor } from '@utils/subreddit'
 
@@ -15,7 +15,7 @@
   let canForward = $state(false)
   let lastFilter = ''
 
-  const shown = $derived(filter ? $subreddits.filter(name => name.includes(filter)) : $subreddits)
+  const shown = $derived(filter ? recent.subreddits.filter(name => name.includes(filter)) : recent.subreddits)
   $effect(() => {
     if (!shown.length) editing = false
   })
@@ -29,7 +29,7 @@
   })
 
   function remove(name: string) {
-    const index = $subreddits.indexOf(name)
+    const index = recent.subreddits.indexOf(name)
     forgetSubreddit(name)
     showToast(`已移除 r/${name}`, {
       label: '撤销',
@@ -84,7 +84,7 @@
     <div class="rail" bind:this={rail} use:observe onscroll={measure}>
       <div class="track">
         {#each shown as name (name)}
-          {@const image = $covers[name]}
+          {@const image = recent.covers[name]}
           <div class="tile">
             <button type="button" class="cover" title="r/{name}" disabled={editing}
               style="--hue: {hueFor(name)}"

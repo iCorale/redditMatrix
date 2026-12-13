@@ -1,4 +1,3 @@
-import { writable } from 'svelte/store'
 import { canLoadPage, type PageIntent, type PagePhase, type RequestKind } from '../utils/feed/paging'
 import type { Post, SortType, TopRange } from '@utils/feed/model'
 
@@ -60,38 +59,37 @@ function trimCount(posts: Post[], incoming: number) {
 export function createListing(
   readPage: ReadPage, onRefresh?: () => void, prepareTrim?: (count: number) => boolean
 ) {
-  let list: Listing = { posts: [], cursor: '', phase: 'ready' }
+  // Visits retain immutable snapshots. Loading a page must not proxy its posts
+  // or invalidate consumers that only read the previous list.
+  let list = $state.raw<Listing>({ posts: [], cursor: '', phase: 'ready' })
+  let busy = $state<RequestKind>(null)
   let ids = new Set<string>()
   let source: FeedSource | undefined
   let request: AbortController | undefined
-  let busy: RequestKind = null
-  const state = writable<{ list: Listing; busy: RequestKind }>({ list, busy })
 
-  function abort() {
+  function cancel() {
     request?.abort()
     request = undefined
     busy = null
   }
 
   function reset(next: FeedSource, saved?: Listing) {
-    abort()
+    cancel()
     source = next
     list = saved ?? { posts: [], cursor: '', phase: 'ready' }
     ids = new Set()
     for (const post of list.posts) ids.add(post.id)
-    state.set({ list, busy })
   }
 
   async function load(intent: PageIntent) {
     if (!source || !canLoadPage(list.phase, busy, intent)) return
     const refresh = intent === 'refresh'
-    if (refresh) abort()
+    if (refresh) cancel()
 
     const after = refresh ? '' : list.cursor
     const controller = new AbortController()
     request = controller
     busy = refresh ? 'refresh' : 'next'
-    state.set({ list, busy })
 
     const page = await readWithTimeout(readPage, source, after, controller)
     if (controller !== request) return
@@ -102,7 +100,6 @@ export function createListing(
       const kept = refresh && list.posts.length > 0
       const phase = kept ? (list.phase === 'ready' ? 'paused' : list.phase) : 'failed'
       list = { ...list, phase }
-      state.set({ list, busy })
       return { kept, refreshed: false, first: false }
     }
 
@@ -129,14 +126,12 @@ export function createListing(
     }
     // Replace the grid and its data in the same render, including a shorter refresh.
     if (refresh) onRefresh?.()
-    state.set({ list, busy })
     return { kept: false, refreshed: refresh, first: !after && !!fresh.length }
   }
 
-  function cancel() {
-    abort()
-    state.set({ list, busy })
+  return {
+    get list() { return list },
+    get busy() { return busy },
+    reset, load, cancel
   }
-
-  return { subscribe: state.subscribe, reset, load, cancel }
 }

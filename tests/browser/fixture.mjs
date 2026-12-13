@@ -31,14 +31,15 @@ export const rows = (count, prefix = 'sky') => Array.from({ length: count }, (_,
 }))
 
 export async function fixture(t, listing = () => rows(60), touch = false, directory = []) {
-  const page = await browser.newPage({
+  const context = await browser.newContext({
     viewport: { width: 900, height: 650 }, reducedMotion: 'reduce', hasTouch: touch
   })
+  const page = await context.newPage()
   page.setDefaultTimeout(5000)
   const calls = [], errors = []
-  page.on('pageerror', error => errors.push(error.message))
+  context.on('weberror', error => errors.push(error.error().message))
   t.after(async () => {
-    await page.close()
+    await context.close()
     assert.deepEqual(errors, [])
   })
   await page.context().route('**/*', async route => {
@@ -70,7 +71,13 @@ export function afterPaint(page) {
 
 export const homeUrl = () => origin + '/redditMatrix/'
 export const homeInput = 'input[aria-label="版块名或链接"]'
-export const recent = page => page.evaluate(() => JSON.parse(localStorage.getItem('CapacitorStorage.subreddits') || '[]'))
+export const recent = page => page.evaluate(() => {
+  // The UI updates optimistically. Queue the assertion behind the submitted
+  // write, so it still checks the exact saved list without a sleep.
+  const key = 'CapacitorStorage.subreddits'
+  const read = () => JSON.parse(localStorage.getItem(key) || '[]')
+  return navigator.locks ? navigator.locks.request(key, read) : read()
+})
 
 export async function searchFor(page, text) {
   await page.keyboard.press('/')

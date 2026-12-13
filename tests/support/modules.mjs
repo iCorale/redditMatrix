@@ -1,11 +1,14 @@
 import { createServer } from 'vite'
+import { svelte } from '@sveltejs/vite-plugin-svelte'
 
-// Unit tests load individual TypeScript modules via SSR. Scanning the HTML
-// entry would also load browser-only routes without the app's Vite aliases.
+// Compile .svelte.ts modules with the app's runes configuration, without
+// starting the browser entry or scanning the HTML for dependencies.
 export function createModuleServer() {
   return createServer({
     configFile: false,
     appType: 'custom',
+    plugins: [svelte()],
+    resolve: { tsconfigPaths: true },
     server: { middlewareMode: true, hmr: false, ws: false },
     optimizeDeps: { noDiscovery: true }
   })

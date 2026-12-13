@@ -1,6 +1,153 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { build } from 'vite'
+import { svelte } from '@sveltejs/vite-plugin-svelte'
 import { afterPaint, fixture, homeUrl, recent, rows } from './fixture.mjs'
+
+test('client runes preserve raw cards and only invalidate consumers of changed state', async t => {
+  const { page } = await fixture(t)
+  // Compile separately so no test globals or instrumentation ship in the app.
+  const [{ output }] = await build({
+    configFile: false, logLevel: 'error', plugins: [svelte()],
+    build: {
+      write: false,
+      lib: { entry: 'tests/support/runes.svelte.ts', name: 'RunesTest', formats: ['iife'] }
+    }
+  })
+  await page.addScriptTag({ content: output[0].code })
+  const measured = await page.evaluate(() => window.RunesTest.measure())
+  assert.deepEqual(measured, {
+    sameSnapshot: true, sameCards: true, sizes: [1, 2], busy: [null, 'next', null],
+    jumps: ['idle', 'preparing', 'idle', 'unbound'], messages: [null, 'last', null]
+  })
+})
+
+test('changing custom colours keeps a single system listener until the scheme changes', async t => {
+  const { page } = await fixture(t)
+  await page.addInitScript(() => {
+    const match = window.matchMedia.bind(window)
+    window.themeListeners = { added: 0, removed: 0 }
+    window.matchMedia = query => {
+      const media = match(query)
+      if (query === '(prefers-color-scheme: light)') {
+        for (const [method, field] of [['addEventListener', 'added'], ['removeEventListener', 'removed']]) {
+          const original = media[method].bind(media)
+          media[method] = (...args) => {
+            window.themeListeners[field]++
+            return original(...args)
+          }
+        }
+      }
+      return media
+    }
+  })
+  await page.goto(homeUrl() + 'settings')
+  const color = page.locator('input[type=color]')
+  await color.waitFor({ state: 'attached' })
+  const listeners = () => page.evaluate(() => window.themeListeners)
+  assert.deepEqual(await listeners(), { added: 1, removed: 0 })
+  for (const hex of ['#abcabc', '#123456', '#efefef']) {
+    await color.evaluate((node, hex) => {
+      node.value = hex
+      node.dispatchEvent(new Event('input', { bubbles: true }))
+    }, hex)
+    await afterPaint(page)
+  }
+  assert.deepEqual(await listeners(), { added: 1, removed: 0 })
+  await page.getByRole('radio', { name: '深色' }).click()
+  assert.deepEqual(await listeners(), { added: 1, removed: 1 })
+  await page.getByRole('radio', { name: '跟随系统' }).click()
+  assert.deepEqual(await listeners(), { added: 2, removed: 1 })
+})
+
+test('a blocked initial settings read recovers on focus without saving the fallback', async t => {
+  const { page } = await fixture(t)
+  await page.addInitScript(() => {
+    const key = 'CapacitorStorage.theme.v2'
+    localStorage.setItem(key, JSON.stringify({ scheme: 'dark', accent: 'sky' }))
+    const read = Storage.prototype.getItem
+    const write = Storage.prototype.setItem
+    window.blocked = true
+    window.themeWrites = 0
+    Storage.prototype.getItem = function (name) {
+      if (window.blocked && key === name) throw Error('unavailable')
+      return read.call(this, name)
+    }
+    Storage.prototype.setItem = function (name, value) {
+      if (key === name) window.themeWrites++
+      write.call(this, name, value)
+    }
+  })
+  await page.goto(homeUrl() + 'settings')
+  await page.getByRole('radio', { name: '跟随系统', checked: true }).waitFor()
+  await page.evaluate(() => {
+    window.blocked = false
+    window.dispatchEvent(new Event('focus'))
+  })
+  await page.waitForSelector('html[data-scheme="dark"][data-accent="sky"]')
+  assert.equal(await page.evaluate(() => window.themeWrites), 0)
+})
+
+test('concurrent edits to different fields merge even when both tabs started with the same theme', async t => {
+  const { page } = await fixture(t)
+  const other = await page.context().newPage()
+  other.setDefaultTimeout(5000)
+  for (const tab of [page, other]) {
+    await tab.goto(homeUrl() + 'settings')
+    await tab.getByRole('radio', { name: '跟随系统', checked: true }).waitFor()
+  }
+  // Hold the shared key until both tabs have enqueued their edits.
+  await page.evaluate(() => new Promise(resolve => {
+    navigator.locks.request('CapacitorStorage.theme.v2', () => new Promise(release => {
+      window.releaseTheme = release
+      resolve()
+    }))
+  }))
+  try {
+    await Promise.all([
+      page.getByRole('radio', { name: '浅色' }).click(),
+      other.getByRole('button', { name: '天空' }).click()
+    ])
+    assert.equal(await page.evaluate(() => localStorage.getItem('CapacitorStorage.theme.v2')), null)
+  } finally {
+    await page.evaluate(() => window.releaseTheme())
+  }
+  for (const tab of [page, other]) {
+    await tab.waitForSelector('html[data-scheme="light"][data-accent="sky"]')
+  }
+  assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('CapacitorStorage.theme.v2'))),
+    { scheme: 'light', accent: 'sky', customAccent: '' })
+})
+
+test('a repeated retry failure remains actionable and recovery merges a second tab’s accent', async t => {
+  const { page } = await fixture(t)
+  const other = await page.context().newPage()
+  other.setDefaultTimeout(5000)
+  await Promise.all([page.goto(homeUrl() + 'settings'), other.goto(homeUrl() + 'settings')])
+  await other.getByRole('radio', { name: '跟随系统' }).waitFor()
+  await page.evaluate(() => {
+    const write = Storage.prototype.setItem
+    window.recover = () => { Storage.prototype.setItem = write }
+    Storage.prototype.setItem = function (key, value) {
+      if (key === 'CapacitorStorage.theme.v2') throw Error('full')
+      write.call(this, key, value)
+    }
+  })
+  await page.getByRole('radio', { name: '深色' }).click()
+  const retry = page.getByRole('button', { name: '重试' })
+  await retry.click()
+  await page.getByText('仍有更改未能保存到浏览器').waitFor()
+  await other.getByRole('button', { name: '天空' }).click()
+  await page.waitForSelector('html[data-scheme="dark"][data-accent="sky"]')
+  await page.evaluate(() => window.recover())
+  await retry.click()
+  await other.waitForSelector('html[data-scheme="dark"][data-accent="sky"]')
+  await page.locator('.toast').waitFor({ state: 'detached' })
+  assert.deepEqual(await other.evaluate(() => JSON.parse(localStorage.getItem('CapacitorStorage.theme.v2'))),
+    { scheme: 'dark', accent: 'sky', customAccent: '' })
+  await other.evaluate(() => localStorage.removeItem('CapacitorStorage.theme.v2'))
+  await page.waitForSelector('html:not([data-scheme]):not([data-accent])')
+})
 
 test('the web build reads existing settings in place and persists edits across reloads', async t => {
   const { page, open } = await fixture(t)
@@ -27,7 +174,58 @@ test('the web build reads existing settings in place and persists edits across r
   assert.deepEqual(data, ['https://images.example/old.jpg', ['stars']])
 })
 
-test('a full store retains the latest edit and retries it on focus without another edit', async t => {
+test('system theme follows the OS, manual choices stay fixed and reset restores live updates', async t => {
+  const { page } = await fixture(t)
+  const checkScheme = scheme => page.waitForFunction(expected => {
+    const style = getComputedStyle(document.documentElement)
+    return style.colorScheme === expected &&
+      document.querySelector('meta[name="theme-color"]').content === style.getPropertyValue('--background-color').trim()
+  }, scheme)
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await page.goto(homeUrl() + 'settings')
+  await page.getByRole('radio', { name: '跟随系统' }).waitFor()
+  await checkScheme('dark')
+  await page.emulateMedia({ colorScheme: 'light' })
+  await checkScheme('light')
+  assert.equal(await page.evaluate(() => localStorage.getItem('CapacitorStorage.theme.v2')), null)
+  await page.getByRole('radio', { name: '深色' }).click()
+  await page.getByRole('button', { name: '天空' }).click()
+  await page.waitForSelector('html[data-accent="sky"][data-scheme="dark"]')
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await page.emulateMedia({ colorScheme: 'light' })
+  await checkScheme('dark')
+  await page.getByRole('button', { name: '恢复默认' }).click()
+  await checkScheme('light')
+  await page.waitForSelector('html:not([data-scheme]):not([data-accent])')
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await checkScheme('dark')
+  assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('CapacitorStorage.theme.v2'))),
+    { scheme: 'system', accent: 'rose', customAccent: '' })
+})
+
+test('removing a filtered search updates the open dialog and survives reload without another feed request', async t => {
+  const { page, open, calls } = await fixture(t)
+  await page.addInitScript(() => {
+    if (!localStorage.getItem('CapacitorStorage.searches')) {
+      localStorage.setItem('CapacitorStorage.searches', JSON.stringify(['moon', 'stars']))
+    }
+  })
+  await open()
+  await page.waitForSelector('#card-0 .shown')
+  await page.keyboard.press('/')
+  await page.fill('#searchbar', 'moon')
+  await page.getByRole('button', { name: '删除这条记录' }).click()
+  await page.getByText('回车搜索').waitFor()
+  await page.fill('#searchbar', '')
+  assert.equal(await page.locator('dialog .pick').innerText(), 'stars')
+  assert.equal(calls.length, 1)
+  await page.reload()
+  await page.waitForSelector('#card-0 .shown')
+  await page.keyboard.press('/')
+  assert.equal(await page.locator('dialog .pick').innerText(), 'stars')
+})
+
+test('full browser storage retains the latest edit and retries it on focus without another edit', async t => {
   const { page } = await fixture(t)
   await page.goto(homeUrl() + 'settings')
   await page.getByRole('radio', { name: '浅色' }).waitFor()

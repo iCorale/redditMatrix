@@ -1,25 +1,21 @@
 <script lang="ts">
   import { reducedMotion } from '@utils/motion'
+  import { onDestroy } from 'svelte'
   import { fly } from 'svelte/transition'
-  import { toast, dismissToast } from '@store/toast'
+  import { currentToast, dismissToast, runToastAction } from '@store/toast.svelte'
 
-  function runAction() {
-    const action = $toast?.action
-    dismissToast()
-    action?.run()
-  }
+  const toast = $derived(currentToast())
+  onDestroy(dismissToast)
 </script>
 
-{#if $toast}
-  {#key $toast.id}
-    <div class="toast" role="status" in:fly={{ y: 16, duration: reducedMotion() ? 0 : 220 }} out:fly={{ y: 8, duration: reducedMotion() ? 0 : 160 }}>
-      <span>{$toast.message}</span>
-      {#if $toast.action}
-        <button type="button" onclick={runAction}>{$toast.action.label}</button>
-      {/if}
-    </div>
-  {/key}
-{/if}
+{#each toast ? [toast] : [] as item (item.id)}
+  <div class="toast" role="status" in:fly={{ y: 16, duration: reducedMotion() ? 0 : 220 }} out:fly={{ y: 8, duration: reducedMotion() ? 0 : 160 }}>
+    <span>{item.message}</span>
+    {#if item.action}
+      <button type="button" onclick={() => runToastAction(item.id)}>{item.action.label}</button>
+    {/if}
+  </div>
+{/each}
 
 <style lang="scss">
   .toast {

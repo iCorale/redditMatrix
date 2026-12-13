@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte'
   import { feedControls } from '@store/feed.svelte'
-  import { showToast } from '@store/toast'
+  import { showToast } from '@store/toast.svelte'
 
   // icons
   import Copy from '~icons/mdi/content-copy'

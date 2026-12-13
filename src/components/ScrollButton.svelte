@@ -4,14 +4,14 @@
   import ChevronDown from '~icons/mdi/chevron-down'
   import HubOutline from '~icons/mdi/hub-outline'
   import { reducedMotion } from '@utils/motion'
-  import { LEAP_SCREENS } from '@store/jump'
+  import { LEAP_SCREENS } from '@store/jump.svelte'
   import { useNavigation } from '@utils/navigation.svelte'
   import { feedPath } from '@utils/routes'
   import { feedControls } from '@store/feed.svelte'
 
   const navigation = useNavigation()
   const feed = feedControls()
-  const { jumpStatus, requestFeedJump } = feed
+  const { jump } = feed
 
   const relatedCommunities = createRelatedCommunities(() => navigation.route.subreddit)
   const related = $derived(relatedCommunities.names)
@@ -26,13 +26,13 @@
   let direction = $state<'down' | 'up'>('down')
 
   // Until there are cards, a local jump has no destination.
-  const feedBound = $derived($jumpStatus !== 'unbound')
+  const feedBound = $derived(jump.status !== 'unbound')
   const showJump = $derived(feedBound ? feed.hasPosts : scrollY > SHOW_THRESHOLD)
   const segments = $derived((related.length ? 1 : 0) + (showJump ? 1 : 0))
-  const goingUp = $derived(scrollY > 0 && ($jumpStatus === 'ended' || direction === 'up'))
+  const goingUp = $derived(scrollY > 0 && (jump.status === 'ended' || direction === 'up'))
   const withinOneLeap = $derived(scrollY <= viewportHeight * LEAP_SCREENS)
   const label = $derived(
-    $jumpStatus === 'preparing' && !goingUp
+    jump.status === 'preparing' && !goingUp
       ? '正在准备下一段'
       : goingUp
         ? !feedBound || withinOneLeap
@@ -51,7 +51,7 @@
       direction = 'down'
       prevScrollY = 0
       accumulated = 0
-    } else if ($jumpStatus === 'leaping' || Math.abs(scrollY - prevScrollY) > viewportHeight) {
+    } else if (jump.status === 'leaping' || Math.abs(scrollY - prevScrollY) > viewportHeight) {
       prevScrollY = scrollY
       accumulated = 0
     } else {
@@ -73,7 +73,7 @@
   }
 
   function handleClick() {
-    if ($jumpStatus === 'preparing' && !goingUp) return
+    if (jump.status === 'preparing' && !goingUp) return
     if (!feedBound) {
       const top = goingUp ? 0 : document.documentElement.scrollHeight
       window.scrollTo({ top, behavior: reducedMotion() ? 'instant' : 'smooth' })
@@ -82,7 +82,7 @@
     direction = goingUp ? 'up' : 'down'
     accumulated = 0
     prevScrollY = scrollY
-    requestFeedJump(direction)
+    jump.request(direction)
   }
 
   // ── Related subreddits ────────────────────────────────────────────────────
@@ -154,9 +154,9 @@
         onclick={handleClick}
         title={label}
         aria-label={label}
-        aria-busy={$jumpStatus === 'preparing'}
+        aria-busy={jump.status === 'preparing'}
       >
-        {#if $jumpStatus === 'preparing' && !goingUp}
+        {#if jump.status === 'preparing' && !goingUp}
           <span class="spin" aria-hidden="true"></span>
         {:else if goingUp}
           <ChevronUp />

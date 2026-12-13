@@ -2,13 +2,17 @@
   import 'normalize.css'
   import './global.scss'
   import { onMount } from 'svelte'
-  import { mountTheme } from '@store/theme'
+  import { syncTheme, theme, watchSystemTheme } from '@store/theme'
   import { removeLegacyAvatars } from '@store/user'
-  import { retryStorage } from '@store/persistence'
+  import { finishStorage, retryStorage, syncStorage } from '@store/webValue.svelte'
   import Layout from './pages/_layout.svelte'
   import { provideNavigation } from '@utils/navigation.svelte'
 
-  onMount(mountTheme)
+  const followSystem = $derived(theme.current.scheme === 'system')
+  $effect(syncTheme)
+  $effect(() => {
+    if (followSystem) return watchSystemTheme()
+  })
   onMount(removeLegacyAvatars)
   const navigation = provideNavigation()
   const pages = {
@@ -21,7 +25,7 @@
   const load = $derived(pages[navigation.route.kind])
 </script>
 
-<svelte:window onfocus={retryStorage} onpagehide={retryStorage} />
+<svelte:window onstorage={syncStorage} onfocus={retryStorage} onpagehide={finishStorage} />
 <svelte:document onvisibilitychange={retryStorage} />
 
 <Layout>

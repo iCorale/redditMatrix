@@ -9,10 +9,9 @@
   import SubredditNav from './navbar/SubredditNav.svelte'
   import Results from './Results.svelte'
 
-  // props/stores
   import { feedControls } from '@store/feed.svelte'
   import { useNavigation } from '@utils/navigation.svelte'
-  import { searches } from '@store/user'
+  import { rememberSearch } from '@store/user'
   import { feedPath } from '@utils/routes'
 
   const navigation = useNavigation()
@@ -29,8 +28,7 @@
 
   function submitSearch(input: string) {
     const text = input.trim()
-    const key = text.toLowerCase()
-    if (key) searches.update(items => items.includes(key) ? items : [...items, key].sort())
+    rememberSearch(text)
     navigation.navigate(feedPath(navigation.route.subreddit, text))
     feed.dismiss()
   }

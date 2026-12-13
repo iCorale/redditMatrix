@@ -1,4 +1,4 @@
-import { webValue } from './persistence'
+import { webValue } from './webValue.svelte'
 
 export type Scheme = 'system' | 'dark' | 'light'
 export const ACCENTS = ['rose', 'violet', 'sky', 'lime', 'amber'] as const
@@ -14,7 +14,7 @@ export type Theme = {
 // The old `theme` key stored the colours read at first launch. Applying those
 // would pin the page to whichever scheme the system had back then.
 const defaultTheme: Theme = { scheme: 'system', accent: 'rose', customAccent: '' }
-export const theme = webValue<Theme>('theme.v2', defaultTheme, raw => {
+const saved = webValue<Theme>('theme.v2', defaultTheme, raw => {
   if (!raw || typeof raw !== 'object') return defaultTheme
   const { scheme, accent, customAccent } = raw as Partial<Theme>
   return {
@@ -23,6 +23,20 @@ export const theme = webValue<Theme>('theme.v2', defaultTheme, raw => {
     customAccent: typeof customAccent === 'string' && /^#[\da-f]{6}$/i.test(customAccent) ? customAccent : ''
   }
 })
+
+export const theme = {
+  get current(): Readonly<Theme> { return saved.current },
+  setScheme(scheme: Scheme) {
+    saved.update(value => ({ ...value, scheme }))
+  },
+  setAccent(accent: Accent) {
+    saved.update(value => ({ ...value, accent, customAccent: '' }))
+  },
+  setCustom(customAccent: string) {
+    saved.update(value => ({ ...value, customAccent }))
+  },
+  reset() { saved.set(defaultTheme) }
+}
 
 function channels(hex: string) {
   // Production CSS can shorten the theme's background to #rgb.
@@ -59,7 +73,8 @@ function readableAccent(picked: string, background: string) {
   return solidText(background)
 }
 
-function applyTheme(value: Theme) {
+export function syncTheme() {
+  const value = theme.current
   const root = document.documentElement
   if (value.scheme === 'system') delete root.dataset.scheme
   else root.dataset.scheme = value.scheme
@@ -83,20 +98,10 @@ function applyTheme(value: Theme) {
   if (meta && background) meta.setAttribute('content', background)
 }
 
-// Match the lifetime of the root component, including remounts in development.
-export function mountTheme() {
+// The listener lives for the whole time we follow the OS. Read the latest
+// accent when the event arrives, without tracking it during registration.
+export function watchSystemTheme() {
   const systemLight = window.matchMedia('(prefers-color-scheme: light)')
-  let current = defaultTheme
-  const unsubscribe = theme.subscribe(value => {
-    current = value
-    applyTheme(value)
-  })
-  function updateSystemTheme() {
-    if (current.scheme === 'system') applyTheme(current)
-  }
-  systemLight.addEventListener('change', updateSystemTheme)
-  return () => {
-    unsubscribe()
-    systemLight.removeEventListener('change', updateSystemTheme)
-  }
+  systemLight.addEventListener('change', syncTheme)
+  return () => systemLight.removeEventListener('change', syncTheme)
 }

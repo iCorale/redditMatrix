@@ -7,7 +7,7 @@
   import History from '~icons/mdi/history'
 
   interface Props {
-    items: string[]
+    items: readonly string[]
     onpick: (item: string) => void
     removeItem: (item: string) => void
     children: Snippet<[string]>

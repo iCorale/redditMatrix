@@ -1,7 +1,7 @@
 <script lang="ts">
   import Check from '~icons/mdi/check-circle'
   import { feedControls } from '@store/feed.svelte'
-  import { showToast } from '@store/toast'
+  import { showToast } from '@store/toast.svelte'
   import { videoSource } from '@utils/videoSource'
   import { longpress, releaseImage } from '@utils/actions'
   import { getRedgifsMedia, peekRedgifsMedia, redgifsSlug, sharpCover } from '@utils/api'

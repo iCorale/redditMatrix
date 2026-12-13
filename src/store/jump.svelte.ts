@@ -1,5 +1,3 @@
-import { readonly, writable, type Readable } from 'svelte/store'
-
 export type JumpDir = 'up' | 'down'
 type JumpTarget = number | 'end' | 'wait'
 type JumpStatus = 'idle' | 'preparing' | 'leaping' | 'ended'
@@ -17,7 +15,7 @@ export function jumpTarget(dir: JumpDir, bottom: number | null, vh: number, done
 // One instance per grid. Waiting can only change the button's appearance.
 // There is no fetch callback and no destination retained for a future page.
 export function createJump(move: Move) {
-  const status = writable<JumpStatus>('idle')
+  let status = $state<JumpStatus>('idle')
   let motion: AbortController | undefined
   let paused = false
 
@@ -25,12 +23,12 @@ export function createJump(move: Move) {
     if (motion) return
     if (target === 'wait') {
       if (!pending) return 'short'
-      status.set('preparing')
+      status = 'preparing'
       return
     }
     const current = new AbortController()
     motion = current
-    status.set('leaping')
+    status = 'leaping'
     let ended = false
     try {
       const arrived = await move(target, current.signal)
@@ -40,20 +38,20 @@ export function createJump(move: Move) {
       if (ended) return 'end'
     } finally {
       motion = undefined
-      status.set(ended ? 'ended' : 'idle')
+      status = ended ? 'ended' : 'idle'
     }
   }
 
   return {
-    status: readonly(status),
+    get status() { return status },
     get moving() { return !!motion },
     get paused() { return paused },
     run,
     finishRequest() {
-      status.update(state => state === 'preparing' ? 'idle' : state)
+      if (status === 'preparing') status = 'idle'
     },
     leaveEnd() {
-      status.update(state => state === 'ended' ? 'idle' : state)
+      if (status === 'ended') status = 'idle'
     },
     resume() { paused = false },
     cancel() { motion?.abort() }
@@ -63,27 +61,20 @@ export function createJump(move: Move) {
 // The navigation bar and dock observe only the mounted grid. Unbinding a
 // previous grid after a route change must not disconnect its replacement.
 export function createJumpControls() {
-  const status = writable<JumpStatus | 'unbound'>('unbound')
-  let request: ((direction: JumpDir) => void) | undefined
-  let unsubscribe: (() => void) | undefined
+  type Binding = { request: (direction: JumpDir) => void; source: { readonly status: JumpStatus } }
+  let active = $state.raw<Binding>()
 
-  function bindFeedJump(handler: (direction: JumpDir) => void, source: Readable<JumpStatus>) {
-    unsubscribe?.()
-    request = handler
-    const detach = source.subscribe(status.set)
-    unsubscribe = detach
+  function bind(request: Binding['request'], source: Binding['source']) {
+    const binding = { request, source }
+    active = binding
     return () => {
-      if (unsubscribe !== detach) return
-      detach()
-      request = undefined
-      unsubscribe = undefined
-      status.set('unbound')
+      if (active === binding) active = undefined
     }
   }
 
   return {
-    jumpStatus: readonly(status),
-    bindFeedJump,
-    requestFeedJump: (direction: JumpDir) => request?.(direction)
+    get status() { return active?.source.status ?? 'unbound' },
+    bind,
+    request: (direction: JumpDir) => active?.request(direction)
   }
 }
