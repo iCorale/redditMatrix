@@ -78,6 +78,35 @@ for (const count of [10_000, 50_000]) {
     const mib = (heap() - before) / 2 ** 20
     t.diagnostic(JSON.stringify({ count, peak, appendMs: +(appended - start).toFixed(1),
       restoreMs: +(end - switchStart).toFixed(1), heapDeltaMiB: global.gc ? +mib.toFixed(1) : undefined }))
+    if (global.gc) assert.ok(mib < 8 + count * 1.5 / 1024, 'list and two layouts exceed heap budget')
     listing.cancel()
   })
 }
+
+test('six large visits retain the latest two lists without truncating either', async t => {
+  const { createVisits } = await server.ssrLoadModule('/src/store/visits.ts')
+  const visits = createVisits()
+  const start = heap()
+  const read = id => visits.readVisit(String(id), 'space', '', false)
+  function save(id, count) {
+    const posts = Array.from({ length: count }, (_, i) => post(i))
+    const list = { posts, cursor: posts.at(-1).postName, phase: 'ready' }
+    visits.saveVisit(String(id), { source, list, position: { y: id, sizes: new Map() } })
+  }
+  for (let i = 0; i < 6; i++) save(i, 50_000)
+  for (let i = 0; i < 4; i++) assert.equal(read(i), undefined)
+  for (const i of [4, 5]) {
+    assert.equal(read(i).list.posts.length, 50_000)
+    assert.equal(read(i).list.cursor, 't3_49999')
+    assert.equal(read(i).position.y, i)
+  }
+  const mib = (heap() - start) / 2 ** 20
+  if (global.gc) t.diagnostic(JSON.stringify({ visits: 6, retained: 2, heapDeltaMiB: +mib.toFixed(1) }))
+  if (global.gc) assert.ok(mib < 55, 'history exceeds retained heap budget')
+  save(6, 100_001)
+  assert.equal(read(5), undefined)
+  assert.equal(read(6).list.posts.length, 100_001)
+  save(6, 50)
+  save(7, 50)
+  assert.equal(read(6).list.posts.length, 50)
+})

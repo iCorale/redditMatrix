@@ -7,10 +7,11 @@
 
   import type { Post } from '@utils/feed/model'
   import { showToast } from '@store/toast'
-  import { createViewerSession, type Viewer } from '@utils/viewer/session.svelte'
+  import { createViewerSession, type Viewer } from './lightbox/session.svelte'
   import { preserveCardFocus } from '@utils/feed/return'
   import { captureGrid, restoredTop, type GridPosition } from '@utils/feed/position'
   import { buildLayout, reflowLayout, mountedCards, GAP, MIN_CARD_HEIGHT, type Dimensions, type Layout, type Placement } from '@utils/photo/window'
+  import { createGridScheduler } from '@utils/feed/scheduler'
   import { createRetryGate } from '@utils/feed/retry'
   import { planPictures } from '@utils/feed/visibility'
   import { frame, moveGrid } from '@utils/feed/landing'
@@ -51,8 +52,9 @@
   let layout: Layout | null = null
   let destroyed = false
   let sawFetch = false
-  let pendingFrame: number | undefined
-  let checkPaging = false
+  let visible = $state(!document.hidden)
+  const scheduler = createGridScheduler(maintain)
+  const { resetMotion } = scheduler
   let leapFocus: number | null = null
   let changedFrom = Infinity
   let retryGesture = false
@@ -75,7 +77,7 @@
   const lightboxIndex = $derived(viewer.index)
 
   $effect(() => {
-    if (nearViewerEnd(lightboxIndex, posts.length) && canLoadPage(phase, busy, 'auto')) {
+    if (visible && nearViewerEnd(lightboxIndex, posts.length) && canLoadPage(phase, busy, 'auto')) {
       untrack(() => onneedmore('auto'))
     }
   })
@@ -129,6 +131,7 @@
   }
 
   function releaseRetry() {
+    if (document.hidden) return
     viewer.anchor.release()
     if (jump.moving || lightboxIndex !== null || feed.mode === 'search') return
     resumeAfterJump()
@@ -137,51 +140,20 @@
     scheduleMaintain()
   }
 
-  // Image loads can change the pixel budget without changing the grid.
-  // Merge them with scroll/resize, but never promote them to a paging signal.
   function scheduleMaintain(work: 'grid' | 'pictures' = 'grid') {
-    if (destroyed || restoringPosition || jump.moving) return
-    if (work === 'grid') checkPaging = true
-    if (pendingFrame !== undefined) return
-    pendingFrame = requestAnimationFrame(() => {
-      pendingFrame = undefined
-      const paging = checkPaging
-      checkPaging = false
-      maintain(paging)
-    })
+    if (destroyed || restoringPosition || jump.moving || document.hidden) return
+    scheduler.schedule(work)
   }
 
-  function invalidateLayout() {
-    layout = null
+  // currentLayout compares the container width. A height-only resize or
+  // resuming the page can reuse the existing column placements.
+  function onResize() {
     scheduleMaintain()
-  }
-
-  let previousY = 0, previousTime = -Infinity
-  let forecast = 0
-  let settle: ReturnType<typeof setTimeout>
-  function resetMotion() {
-    clearTimeout(settle)
-    forecast = 0
-    previousTime = -Infinity
   }
 
   function onScroll() {
-    if (jump.moving || lightboxIndex !== null) return
-    const now = performance.now()
-    const y = window.scrollY
-    const dt = now - previousTime
-    const velocity = dt > 0 && dt < 100 ? (y - previousY) / dt : 0
-    previousY = y
-    previousTime = now
-    // Only fast gestures warrant moving work ahead of the normal ready window.
-    const limit = innerHeight * 3.5
-    forecast = Math.abs(velocity) > innerHeight / 250 ? Math.max(-limit, Math.min(limit, velocity * 200)) : 0
-    clearTimeout(settle)
-    settle = setTimeout(() => {
-      resetMotion()
-      scheduleMaintain('pictures')
-    }, 100)
-    scheduleMaintain()
+    if (destroyed || restoringPosition || jump.moving || document.hidden || lightboxIndex !== null) return
+    scheduler.scroll(window.scrollY, performance.now(), innerHeight)
   }
 
   function currentLayout() {
@@ -214,9 +186,12 @@
   }
 
   async function restorePosition(saved: GridPosition) {
-    const measured = currentLayout()
+    currentLayout()
     await tick()
     await frame()
+    if (destroyed) return
+    const measured = currentLayout()
+    await tick()
     if (destroyed) return
     const origin = window.scrollY + masonry.getBoundingClientRect().top
     window.scrollTo(0, restoredTop(saved, measured, posts, origin))
@@ -284,7 +259,7 @@
       mounted = next
     }
     targetWidth = Math.ceil((measured.columns.length === 1 ? innerWidth : measured.width) * devicePixelRatio)
-    const plan = planPictures(measured, posts, top, vh, focus, restoring, restoring || jump.moving ? 0 : forecast, targetWidth)
+    const plan = planPictures(measured, posts, top, vh, focus, restoring, restoring || jump.moving ? 0 : scheduler.forecast, targetWidth)
     if (!sameActivity(active, plan.active)) active = plan.active
     syncPrimes(plan.primes)
     return measured.height + origin
@@ -298,8 +273,13 @@
   })
 
   async function onVisibilityChange() {
+    visible = !document.hidden
+    if (!visible) {
+      scheduler.cancel()
+      retryGesture = false
+    }
     refreshActive()
-    if (!document.hidden) { invalidateLayout(); return }
+    if (visible) { scheduleMaintain(); return }
     await tick()
     if (document.hidden) { clearIdlePhotos(); clearRecent() }
   }
@@ -337,7 +317,7 @@
 
   onMount(() => {
     const observer = new ResizeObserver(() => {
-      if (layout?.container !== masonry.clientWidth) invalidateLayout()
+      if (layout?.container !== masonry.clientWidth) onResize()
     })
     observer.observe(masonry)
     const unbind = feed.bindFeedJump(onJump, jump.status)
@@ -351,10 +331,9 @@
 
   onDestroy(() => {
     destroyed = true
-    if (pendingFrame !== undefined) cancelAnimationFrame(pendingFrame)
+    scheduler.cancel()
     viewer.anchor.release()
     jump.cancel()
-    resetMotion()
     clearRecent()
     syncPrimes([])
   })
@@ -363,7 +342,7 @@
 <svelte:document onvisibilitychange={onVisibilityChange} />
 <svelte:window
   onscroll={onScroll}
-  onresize={invalidateLayout}
+  onresize={onResize}
   onpointerdown={onPointerDown}
   onkeydown={onNavigationKey}
   onwheel={onWheelGesture}

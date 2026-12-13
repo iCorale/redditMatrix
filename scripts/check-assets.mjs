@@ -1,6 +1,11 @@
 import { readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 
+export function assetReferences(html) {
+  const references = [...html.matchAll(/<(?:script|link)\b[^>]*?\b(?:src|href)=["']([^"']+)["']/gi)]
+  return references.map(match => match[1])
+}
+
 // Resolve references the same way as a browser, then map the public URL back
 // to the build directory. A path under the wrong base fails even if it exists.
 export async function checkAssets(dir, base) {
@@ -22,8 +27,7 @@ export async function checkAssets(dir, base) {
     }
   }
 
-  const references = [...html.matchAll(/<(?:script|link)\b[^>]*?\b(?:src|href)=["']([^"']+)["']/gi)]
-  for (const [, reference] of references) await check(reference)
+  for (const reference of assetReferences(html)) await check(reference)
   for (const extension of ['.js', '.css', '.webmanifest']) {
     if (![...checked].some(path => path.endsWith(extension))) throw new Error('Missing entry ' + extension)
   }

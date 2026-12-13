@@ -1,5 +1,6 @@
 import { tick } from 'svelte'
 import { reducedMotion } from '../motion'
+import { frame as nextFrame } from './landing'
 import { smoothScrollTo } from './scroll'
 
 function flashCard(el: HTMLElement) {
@@ -61,7 +62,7 @@ export function createReturnAnchor() {
 
 export async function scrollToCard(idx: number, current: () => boolean, arrived: (el: HTMLElement) => void) {
   for (let frame = 0; frame <= 10; frame++) {
-    await new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
+    await nextFrame()
     if (!current()) return
     const el = document.getElementById(`card-${idx}`)
     const rect = el?.getBoundingClientRect()

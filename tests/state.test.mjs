@@ -360,3 +360,60 @@ test('navigation encodes search terms once and preserves the community spelling'
   assert.deepEqual(parseRoute(url, '/'), { kind: 'feed', subreddit: 'Night_Sky', q })
   assert.equal(feedPath('space', ''), '/r/space')
 })
+
+test('the grid batches layout per frame and a prediction settling never requests a page', async t => {
+  const { createGridScheduler } = await server.ssrLoadModule('/src/utils/feed/scheduler.ts')
+  const frames = new Map(), checks = []
+  let id = 0
+  const raf = globalThis.requestAnimationFrame, cancel = globalThis.cancelAnimationFrame
+  globalThis.requestAnimationFrame = callback => {
+    frames.set(++id, callback)
+    return id
+  }
+  globalThis.cancelAnimationFrame = key => frames.delete(key)
+  t.after(() => {
+    if (raf) globalThis.requestAnimationFrame = raf
+    else delete globalThis.requestAnimationFrame
+    if (cancel) globalThis.cancelAnimationFrame = cancel
+    else delete globalThis.cancelAnimationFrame
+  })
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const scheduler = createGridScheduler(paging => checks.push(paging))
+  function paint() {
+    assert.equal(frames.size, 1)
+    const [key, callback] = frames.entries().next().value
+    frames.delete(key)
+    callback()
+  }
+  scheduler.schedule('pictures')
+  scheduler.scroll(100, 0, 400)
+  scheduler.scroll(900, 16, 400)
+  scheduler.schedule('pictures')
+  assert.equal(scheduler.forecast, 1400)
+  paint()
+  t.mock.timers.tick(100)
+  assert.equal(scheduler.forecast, 0)
+  paint()
+  assert.deepEqual(checks, [true, false])
+  scheduler.scroll(900, 180, 400)
+  scheduler.scroll(0, 190, 400)
+  assert.equal(scheduler.forecast, -1400)
+  scheduler.cancel()
+  t.mock.timers.tick(150)
+  assert.equal(frames.size, 0)
+  assert.equal(scheduler.forecast, 0)
+  scheduler.schedule('pictures')
+  paint()
+  assert.deepEqual(checks, [true, false, false])
+})
+
+test('timeline drag owns viewer shortcuts until cancelled, except browser shortcuts', () => {
+  const dragging = { draggingTimeline: true, isZoomed: false, photo: false, video: true }
+  let prevented = 0
+  const key = { key: 'Escape', preventDefault() { prevented++ } }
+  assert.equal(viewerShortcut({ ...key, metaKey: true }, dragging), undefined)
+  assert.equal(viewerShortcut({ ...key, key: 'ArrowLeft' }, dragging), undefined)
+  assert.equal(viewerShortcut(key, dragging), 'cancel')
+  assert.equal(prevented, 2)
+  assert.equal(viewerShortcut(key, { ...dragging, draggingTimeline: false }), 'close')
+})

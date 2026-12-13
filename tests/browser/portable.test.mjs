@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { fixture, rows } from './fixture.mjs'
+import { afterPaint, fixture, rows } from './fixture.mjs'
 
 test('failure and repeated pages wait for a gesture, only an empty page ends the feed', async t => {
   const results = [rows(2), 502, rows(2).reverse(), []]
@@ -262,7 +262,7 @@ test('switching sort while preparing a jump leaves the new grid in control', asy
     tab.click()
   })
   await page.waitForSelector('#card-0 img.shown[alt="new0"]')
-  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+  await afterPaint(page)
   assert.equal(await page.evaluate(() => scrollY), 0)
   assert.notEqual(await page.evaluate(() => document.documentElement.style.overflowAnchor), 'none')
   await jump.click()
@@ -275,7 +275,7 @@ test('virtual grid measures once per frame for bursts of scrolling and image loa
   await open()
   await page.waitForSelector('#card-8 .shown')
   const counts = await page.locator('.masonry').evaluate(async grid => {
-    const frame = () => new Promise(resolve => requestAnimationFrame(resolve))
+    const frame = () => new Promise(resolve => void requestAnimationFrame(resolve))
     await frame()
     const rect = grid.getBoundingClientRect.bind(grid)
     let reads = 0

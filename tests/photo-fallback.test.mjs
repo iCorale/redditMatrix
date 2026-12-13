@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { setImmediate as flush, setTimeout as delay } from 'node:timers/promises'
 import { after, before, test } from 'node:test'
 import { createModuleServer } from './support/modules.mjs'
 
@@ -263,7 +264,7 @@ test('a failed prefetch can be attempted again after leaving its window', async 
   const a = 'https://images.example/first.jpg', b = 'https://images.example/second.jpg'
   for (const window of [[a], [b, a], [a, b], [b], [a, b], []]) {
     sync(window)
-    await new Promise(resolve => setImmediate(resolve))
+    await flush()
   }
   assert.deepEqual(requests, [a, b, a])
 })
@@ -299,7 +300,7 @@ test('batching puts visible photos first and resumes the nearest prefetch as soo
   t.after(async () => {
     for (const stop of stops) stop()
     for (const url of [near, mid, far]) photos.releasePrime(url)
-    await new Promise(resolve => setTimeout(resolve, 0))
+    await delay(0)
     photos.clearIdlePhotos()
   })
   const sync = photos.createPrimeWindow()
@@ -309,10 +310,10 @@ test('batching puts visible photos first and resumes the nearest prefetch as soo
   assert.deepEqual([...inFlight].sort(), visible)
   sync([near, mid, far])
   resolvers.get(visible[0])()
-  await new Promise(resolve => setTimeout(resolve, 0))
+  await delay(0)
   assert.deepEqual([...inFlight].sort(), [near, visible[1], visible[2]].sort())
   resolvers.get(near)()
-  await new Promise(resolve => setTimeout(resolve, 0))
+  await delay(0)
   assert.deepEqual([...inFlight].sort(), [mid, visible[1], visible[2]].sort())
   // A cached file must be decodable while all three network slots are busy.
   const photo = await nextPhoto(near)
@@ -342,7 +343,7 @@ test('a card takes a download slot from an off-screen prime', async t => {
   await Promise.resolve()
   assert.equal(started, 3)
   const pending = nextPhoto('https://images.example/slot-visible.jpg')
-  for (let i = 0; i < 20 && started < 4; i++) await new Promise(resolve => setTimeout(resolve, 0))
+  for (let i = 0; i < 20 && started < 4; i++) await delay(0)
   assert.equal(started, 4)
   for (const done of finish) done()
   const photo = await pending
@@ -548,7 +549,7 @@ test('removing a window of photos queues one cleanup and preserves a transferred
   const urls = Array.from({ length: 64 }, (_, i) => 'https://images.example/batch-' + i + '.jpg')
   const stops = urls.map(url => photos.watchPhoto(url, 2).subscribe(() => {}))
   const originals = await Promise.all(urls.map(url => nextPhoto(url)))
-  await new Promise(resolve => setImmediate(resolve))
+  await flush()
   const queued = t.mock.method(globalThis, 'queueMicrotask')
   const revoked = t.mock.method(URL, 'revokeObjectURL')
   for (const stop of stops) stop()
@@ -606,4 +607,61 @@ test('a decoder that throws before returning a promise releases its queue slot',
   const { signal } = new AbortController()
   await assert.rejects(schedule({}, signal, () => { throw Error('invalid input') }), /invalid input/)
   assert.equal(await schedule({}, signal, async () => 'ready'), 'ready')
+})
+
+async function blockedDecodes(t, limit) {
+  const { createPhotoCache } = await server.ssrLoadModule('/src/utils/photo/cache.ts')
+  const { createPhotoScheduler } = await server.ssrLoadModule('/src/utils/photo/scheduler.ts')
+  const cache = createPhotoCache(1024)
+  const gate = Promise.withResolvers()
+  t.after(() => gate.resolve())
+  const requests = []
+  t.mock.method(globalThis, 'fetch', async url => {
+    requests.push(url)
+    return new Response(TINY_JPEG)
+  })
+  const pump = createPhotoScheduler(cache, async entry => {
+    await gate.promise
+    return { kind: 'native', src: entry.url }
+  }, limit)
+  return { cache, gate, pump, requests }
+}
+
+test('slow decodes block speculative downloads but allow visible demand and resume on completion', async t => {
+  const { cache, gate, pump, requests } = await blockedDecodes(t, 1)
+  const slow = cache.recentEntry('https://images.example/slow.jpg')
+  slow.browserOnly = true
+  slow.listeners.set(() => {}, grid.PHOTO_PRIORITY.visible)
+  const speculative = cache.recentEntry('https://images.example/ahead.jpg')
+  speculative.wantPrime = true
+  pump()
+  await flush()
+  assert.ok(slow.task)
+  assert.deepEqual(requests, [])
+  const visible = cache.recentEntry('https://images.example/demand.jpg')
+  visible.listeners.set(() => {}, grid.PHOTO_PRIORITY.visible)
+  pump()
+  await flush()
+  assert.deepEqual(requests, [visible.url])
+  gate.resolve()
+  await flush()
+  assert.deepEqual(requests, [visible.url, speculative.url])
+  assert.ok(speculative.cached)
+})
+
+test('a predicted download counts lower-priority decodes from the same batch', async t => {
+  const { cache, gate, pump, requests } = await blockedDecodes(t, 2)
+  const predicted = cache.recentEntry('https://images.example/predicted.jpg')
+  predicted.listeners.set(() => {}, grid.PHOTO_PRIORITY.predicted)
+  for (const name of ['a', 'b']) {
+    const ahead = cache.recentEntry('https://images.example/' + name + '.jpg')
+    ahead.cached = { file: new Blob([TINY_JPEG]) }
+    ahead.listeners.set(() => {}, 0.9)
+  }
+  pump()
+  await flush()
+  assert.deepEqual(requests, [])
+  gate.resolve()
+  await flush()
+  assert.deepEqual(requests, [predicted.url])
 })

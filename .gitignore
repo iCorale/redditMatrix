@@ -17,3 +17,5 @@ package-lock.json
 .pnpm-debug.log
 /fuzzy_complete/target/
 /fuzzy_complete/pkg/
+
+/coverage/

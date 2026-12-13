@@ -1,34 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { fixture, rows, searchFor } from './fixture.mjs'
-
-test('overlapping prefetch windows only retry a refused file when it becomes visible', async t => {
-  const { page, open } = await fixture(t, () => rows(120))
-  await page.addInitScript(() => {
-    const fetchImage = window.fetch
-    window.refused = 0
-    window.fetch = (url, options) => {
-      if (String(url).endsWith('/sky20.svg')) {
-        window.refused++
-        return Promise.reject(new TypeError('unreadable image bytes'))
-      }
-      return fetchImage(url, options)
-    }
-  })
-  await open()
-  await page.waitForFunction(() => window.refused === 1)
-  for (const y of [450, 100, 450, 100]) {
-    // Separate slow scrolls. A fling reverses the prefetch direction and
-    // legitimately removes sky20 from the window before it comes back.
-    await page.waitForTimeout(130)
-    await page.evaluate(y => window.scrollTo(0, y), y)
-    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
-  }
-  assert.equal(await page.evaluate(() => window.refused), 1)
-  await page.evaluate(() => window.scrollTo(0, 3300))
-  await page.waitForSelector('#card-20 img.shown')
-  assert.equal(await page.evaluate(() => window.refused), 2)
-})
+import { afterPaint, fixture, rows, searchFor } from './fixture.mjs'
 
 test('virtual cards unmount and keep the selected originals across a long scroll', async t => {
   const { page, open } = await fixture(t, n => n === 1 ? rows(400) : [])
@@ -240,7 +212,7 @@ for (const userScroll of [false, true]) {
     const y = await page.evaluate(() => scrollY)
     release()
     await page.waitForFunction(() => [42, 43].every(i => document.getElementById('card-' + i)?.offsetHeight > 1300))
-    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    await afterPaint(page)
     if (userScroll) {
       assert.equal(await page.evaluate(() => scrollY), y)
     } else {

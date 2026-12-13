@@ -32,8 +32,15 @@
   const HINT_KEY = 'redditMatrix:hint:longpress'
   let hintTimer: ReturnType<typeof setTimeout> | undefined
 
-  // Capture before the header changes height or the grid is destroyed.
-  navigation.beforeNavigate(() => {
+  let destination: ReturnType<typeof readVisit>
+
+  // Read the destination first. Saving the departing feed may evict exactly
+  // the visit that Back or clearing a search is about to restore.
+  navigation.beforeNavigate(next => {
+    const clearing = source?.subreddit === next.subreddit && !!source.query && !next.q
+    destination = next.kind === 'feed' ? readVisit(next.entry, next.subreddit, next.q, clearing) : undefined
+
+    // Capture before the header changes height or the grid is destroyed.
     // An empty or failed first page also supersedes the previous sort. Back
     // must restore its phase, including the requirement for a fresh gesture.
     if (grid && source) {
@@ -47,8 +54,9 @@
     let saved: ReturnType<typeof readVisit>
     if (navigating) {
       entry = route.entry
-      const clearing = source?.subreddit === subreddit && !!source.query && !query
-      saved = readVisit(entry, subreddit, query, clearing)
+      // A newly mounted feed has no outgoing page to capture its destination.
+      saved = source ? destination : readVisit(entry, subreddit, query, false)
+      destination = undefined
       // Back/Forward belongs to the original sort, even if the user chose
       // another one while searching. Do not rewrite their saved preference.
       order = saved?.source.sort ?? (source?.subreddit === subreddit ? order : savedSort(subreddit))

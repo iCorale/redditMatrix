@@ -130,19 +130,32 @@ export function createPhotoScheduler(
   }
 
   function pump() {
-    const waiting: Entry[] = [], running: Entry[] = []
+    const ready: Entry[] = [], waiting: Entry[] = [], running: Entry[] = []
+    let preparing = 0
     for (const entry of entries.values()) {
       if (entry.fileAbort) running.push(entry)
-      else if (!entry.task && !entry.result && (entry.listeners.size || entry.wantPrime)) waiting.push(entry)
+      else if (entry.task) preparing++
+      else if (!entry.result && (entry.listeners.size || entry.wantPrime)) {
+        if (entry.cached || entry.browserOnly || !/^https?:\/\//i.test(entry.url)) {
+          if (entry.listeners.size) ready.push(entry)
+        } else waiting.push(entry)
+      }
     }
+    // Account for the whole batch, even when an uncached prediction outranks
+    // a file that is already here. Neither queue depends on subscription order.
+    ready.sort((a, b) => priority(b) - priority(a))
+    for (const entry of ready) run(entry)
+    preparing += ready.length
+    if (!waiting.length) return
+
     waiting.sort((a, b) => priority(b) - priority(a))
     running.sort((a, b) => priority(a) - priority(b))
     let free = downloadLimit - running.length
     for (const entry of waiting) {
-      if (entry.cached || entry.browserOnly || !/^https?:\/\//i.test(entry.url)) {
-        if (entry.listeners.size) run(entry)
-        continue
-      }
+      // When decoders fall behind, stop pulling speculative files into
+      // memory. Completion schedules another pass. Visible cards never wait
+      // for an unrelated decode before claiming a network slot.
+      if (priority(entry) < PHOTO_PRIORITY.visible && preparing >= free) break
       if (free > 0) {
         download(entry)
         free--

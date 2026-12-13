@@ -3,7 +3,7 @@ import { cardsBetween, type Layout } from '../photo/window'
 import { glide } from './scroll'
 
 export function frame() {
-  return new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
+  return new Promise<void>(resolve => void requestAnimationFrame(() => resolve()))
 }
 
 function cardReady(index: number) {

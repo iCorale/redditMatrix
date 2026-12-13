@@ -1,14 +1,14 @@
 import { onDestroy, tick, untrack } from 'svelte'
 import { feedControls } from '@store/feed.svelte'
 import { showToast } from '@store/toast'
-import { useNavigation } from '../navigation.svelte'
-import type { Post } from '../feed/model'
-import type { PagePhase } from '../feed/paging'
-import type { Layout } from '../photo/window'
-import { createReturnAnchor, focusCard, scrollToCard } from '../feed/return'
-import { waitForScreen } from '../feed/landing'
-import { holdWheelUntilQuiet } from '../feed/scroll'
-import { canMorph, morphPhoto } from './transition'
+import { useNavigation } from '@utils/navigation.svelte'
+import type { Post } from '@utils/feed/model'
+import type { PagePhase } from '@utils/feed/paging'
+import type { Layout } from '@utils/photo/window'
+import { createReturnAnchor, focusCard, scrollToCard } from '@utils/feed/return'
+import { waitForScreen } from '@utils/feed/landing'
+import { holdWheelUntilQuiet } from '@utils/feed/scroll'
+import { canMorph, morphPhoto } from '@utils/viewer/transition'
 
 export type Viewer = typeof import('@components/Lightbox.svelte').default
 

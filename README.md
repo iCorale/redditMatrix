@@ -59,19 +59,23 @@
 | `src/store/persistence.ts`、`user.ts`、`theme.ts` | 持久化最近浏览、封面、搜索记录和主题。根组件挂载时应用主题，卸载时移除监听 |
 | `src/utils/api.ts`、`src/utils/feed/model.ts` | 校验 JSON 字段，展开图集并转换成通用帖子类型。排序选项和帖子类型独立于请求实现 |
 | `src/utils/photo/window.ts`、`src/utils/feed/` | 瀑布流几何布局、可见范围、图片加载优先级、跳跃和返回定位 |
+| `src/utils/feed/scheduler.ts` | 合并帧内任务、计算快速滚动的预测距离、取消过期任务，区分图片更新和翻页检查 |
 | `src/components/Grid.svelte`、`Card.svelte` | 挂载附近卡片，按原图地址加载图片，报告真实尺寸和用户操作 |
 | `src/utils/photo/file.ts`、`scheduler.ts`、`cache.ts`、`photos.ts` | 分别处理原文件读取、下载与解码排队、缓存预算与资源释放、图片准备与订阅 |
-| `src/utils/viewer/session.svelte.ts` | 每个网格有独立的灯箱会话，负责按需加载、操作取消、换图、焦点和进出动画 |
-| `src/components/Lightbox.svelte`、`lightbox/Caption.svelte`、`src/utils/viewer/touch.svelte.ts`、`photoZoom.svelte.ts` | 灯箱界面、图片说明、触摸手势、缩放与平移 |
+| `src/components/lightbox/session.svelte.ts` | 每个网格有独立的灯箱会话，负责按需加载、操作取消、换图、焦点和进出动画 |
+| `src/components/Lightbox.svelte`、`lightbox/Caption.svelte`、`Navigation.svelte`、`hints.svelte.ts` | 灯箱界面、图片说明、翻页控件和按时消失的提示 |
+| `src/utils/viewer/touch.svelte.ts`、`photoZoom.svelte.ts` | 触摸手势、缩放与平移 |
 | `VideoPlayer.svelte`、`VideoTimeline.svelte` | 播放状态、拖动进度和画面同步 |
 | `src/utils/search.ts` | 只匹配本地搜索历史，空输入显示完整历史 |
+
+构建时，`scripts/check-architecture.mjs` 读取 Vite 解析后的运行时依赖，检查入口可达的 TypeScript 和 Svelte 模块，包括动态导入。依赖方向为 `pages → components → store → utils`，可直接引用更低层。允许同层引用，发现循环或反向依赖时构建失败。纯类型导入不参与检查。灯箱会话需要页面状态和组件，放在 `components/lightbox`。滚动预测、布局等无界面的算法放在 `utils`。
 
 ### 列表和导航
 
 - 每次只请求一页。切换数据来源会中止旧请求。即使旧请求稍后返回，也无法改写当前列表。
 - 只有空数组表示结束。请求失败时保留游标，整页重复时按最后一条帖子的 `postName` 更新游标。两种情况都等待新的滑动手势或灯箱末尾翻页，布局变化不会重试。
 - 再次点击当前排序会刷新第一页。等待时保留原列表，成功后替换，失败后仍可从原游标继续翻页。
-- 浏览器历史只记录访问标识 `rmFeed` 与灯箱中的图片 ID `rmLightbox`。最近 6 次访问的列表和锚点保留在内存中，包括空结果和首屏失败状态。快速前进或后退时，尚未完成的定位不会覆盖原锚点。恢复时优先保留图片相对视口的位置，找不到时使用原滚动位置。
+- 浏览器历史只记录访问标识 `rmFeed` 与灯箱中的图片 ID `rmLightbox`。内存最多保留 6 次访问，包括空结果和首屏失败状态。快照合计超过 10 万帖时，按保存顺序整份移除最早的记录。最新一份即使单独超限也会完整保留，避免截断游标与锚点。切换列表时先读取即将恢复的记录，再保存离开页。若目标在导航前已被移除，则需要重新加载。快速前进或后退时，尚未完成的定位不会覆盖原锚点。恢复时优先保留图片相对视口的位置，找不到时使用原滚动位置。
 - 多选按图片 ID 保存，按列表顺序复制。卡片卸载不影响已选项目。切换列表或刷新成功才重置选择。
 - 读取存储失败时，新操作暂存在内存中，后续修改会触发重读。读到旧数据后合并修改并串行写入。若始终不能读取，关闭页面后未保存的修改会丢失。
 
@@ -107,11 +111,18 @@ pnpm dev:start
 
 ```sh
 pnpm validate
+pnpm run lint
+pnpm run format:check
+pnpm run test:coverage
 pnpm test
 pnpm run test:browser
 ```
 
 `validate` 检查 Svelte 和 TypeScript，错误和警告都会使检查失败。`test` 覆盖列表状态、存储、图片解码、手势和构建资源检查。未设置 `MATRIX_PARSER` 时跳过外部解析器用例。浏览器测试默认在临时目录构建，使用独立浏览器会话和模拟数据。
+
+`lint` 使用 ESLint 检查源码、脚本和通用测试，包含未使用变量、显式 `any`、重复导入、行尾空白和 Svelte 编译问题。`format:check` 使用 Prettier 检查项目、Lint 和 CI 配置。
+
+`test:coverage` 运行一次 `test:core`，通过 c8 为 `src/**/*.ts` 输出文本、HTML、LCOV 和 JSON 摘要。可打开 `coverage/index.html` 检查各模块。该指标只反映 Node 测试执行到的代码，包含未执行的 TypeScript 文件，受 Vite 转换影响。浏览器中的组件模板、交互、Worker 和原生端验证不计入这项覆盖率。
 
 #### 跨浏览器回归
 
@@ -123,13 +134,15 @@ pnpm run test:chromium
 MATRIX_BROWSER=webkit pnpm run test:portable
 ```
 
-`test:core` 检查列表、存储、图片、手势和构建发布逻辑。`test:portable` 用同一批模拟数据检查翻页重试、灯箱、跳跃、多选、滚动、搜索历史恢复、404 页面和原生构建入口。它还会在 390px 和 900px 宽的窗口中检查网格间距，并采样截图像素，确认网格和灯箱都显示原图。完整的 `test:browser` 包含依赖 Chrome 调试协议的手势用例，只适合 Chrome 或 Chromium。
+`test:core` 检查列表、存储、图片、手势和构建发布逻辑。`test:portable` 用同一批模拟数据检查翻页重试、灯箱、跳跃、多选、滚动、搜索历史恢复、404 页面和原生构建入口。两种内核均模拟断网与慢响应、后台切换、预取失败、触屏横竖屏切换和缩放。测试通过触发页面可见性事件模拟后台状态。还会在 390px 和 900px 宽的窗口中检查网格间距，并采样截图像素，确认网格和灯箱都显示原图。完整的 `test:browser` 包含依赖 Chrome 调试协议的手势用例，只适合 Chrome 或 Chromium。
 
 `test:chromium` 在可移植测试的基础上增加列表、交互和虚拟网格测试。设置 `MATRIX_SOAK=1` 可把 2,000 张图片的滚动测试从 1 轮延长到 10 轮，共 240 次滚动。日志报告挂载卡片数和存活的图片 Blob URL 数量峰值。Chromium 还会通过弱引用抽样图片节点，在强制垃圾回收后检查已卸载的图片是否仍被持有。真机内存占用仍需单独测量。
 
-`test:scale` 在 Node 中按每页 50 条追加 1 万和 5 万条模拟帖子，检查增量布局、窗口规模、历史快照隔离和锚点恢复。耗时与堆内存增量仅用于同环境对比，不包含实际网络请求、浏览器绘制或图片解码。
+`test:scale` 在 Node 中按每页 50 条追加 1 万和 5 万条模拟帖子，检查增量布局、窗口规模、历史快照隔离和锚点恢复。单个列表及两套布局的堆增量须低于 8 MiB 加每帖 1.5 KiB。另一个用例依次保存 6 份各 5 万帖的快照，检查仅保留最后两份且游标完整，堆增量低于 55 MiB。测试使用 Node 显式垃圾回收，未计入浏览器绘制和图片解码。耗时只用于同环境比较。
 
-GitHub Actions 在推送普通分支和提交拉取请求时执行静态检查、核心测试、规模测试和双内核回归。分支推送还会运行 Chromium 长滚动测试。两个内核通过 `MATRIX_TEST_BUILD` 共用本次构建的 Pages 产物。构建后可运行 `pnpm run report:size` 查看脚本、样式和 WebAssembly 的原始与 gzip 体积，CI 将结果写入任务摘要。总量包含按需加载的模块。工作流只读仓库，不执行部署。
+GitHub Actions 在推送普通分支和提交拉取请求时执行静态检查、核心测试、规模测试和双内核回归。分支推送在 Chromium 和 WebKit 各运行 10 轮长滚动测试。两个内核通过 `MATRIX_TEST_BUILD` 共用本次构建的 Pages 产物。CI 将核心覆盖率和构建体积写入任务摘要。工作流只读仓库，不执行部署。
+
+在 `pnpm run build:app` 后运行 `pnpm run report:size` 查看构建体积。入口 HTML 直接引用的 JS 和 CSS 去重后按 gzip 合计不超过 55 KiB。`assets/` 下全部 JS、CSS 和 WebAssembly 合计不超过 205 KiB，含按需加载的模块。超过任一项时检查失败。
 
 ### 构建目标
 
@@ -156,7 +169,9 @@ pnpm exec cap add android
 pnpm exec cap add ios
 ```
 
-之后用 `pnpm run build:android` 或 `pnpm run build:ios` 重新生成资源、同步并打开对应 IDE。`capacitor.config.json` 的 `webDir` 指向 `dist-native`。Chrome 冒烟测试覆盖根路径下的页面启动和路由，平台插件、签名和设备端行为仍需在模拟器或真机上验证。
+之后用 `pnpm run build:android` 或 `pnpm run build:ios` 重新生成资源、同步并打开对应 IDE。`capacitor.config.json` 的 `webDir` 指向 `dist-native`。Chromium 和 WebKit 冒烟测试覆盖根路径下的页面启动和路由。构建仅生成 Web 资源，平台插件、签名和设备端行为仍需在模拟器或真机上验证。
+
+当前保留 Capacitor 3。项目使用启动屏和存储插件。`@capacitor/storage` 在锁文件中标为已弃用。升级时需配套验证平台工程和插件版本，并用已有安装检查 `theme.v2`、`subreddits`、`covers` 和 `searches` 的读取、写回及重启恢复。移动端还需在真机上测量长滚动内存，检查后台恢复、旋转、缩放和返回。
 
 ## 注意事项
 
@@ -175,7 +190,7 @@ pnpm exec cap add ios
 ### 滚动与定位
 
 - 按宽高比将图片放入当前最短的列，用二分查找确定视口附近的卡片。卡片最小高度为 48 像素，极宽图片完整显示，多选标记也能放在卡片内。
-- 同一帧内的滚动、窗口变化和图片加载合并处理。图片尺寸已知时只需重新计算显示和预取范围，不触发翻页。
+- 同一帧内的滚动、窗口变化和图片加载合并处理。图片尺寸已知时只需重新计算显示和预取范围，不触发翻页。仅视口高度变化时复用列布局。隐藏页面会取消待处理帧和滚动预测，暂停网格和灯箱自动翻页。
 - 远处的组件会卸载。键盘焦点前后的卡片会保留，让 Tab 和 Shift+Tab 可以跨列浏览。窗口宽度变化时保留原卡片的焦点。
 - 常规滚动保留上方 1 屏和下方 3 屏的图片，下方预取原文件至第 5 屏。快速滑动时按方向调整预取范围。仍在预取范围内的图片只更新排队优先级，预取失败后等到卡片需要显示或重新进入预取范围时才重试。
 - 跳跃按钮最多跨 6 屏，只使用本地列表。缓冲不足时等待用户再次点击。跳跃后，图片加载带来的滚动位置变化不会触发翻页。
@@ -187,6 +202,6 @@ pnpm exec cap add ios
 
 渐进式 JPEG 等浏览器解码路径串行生成概览。单张网格卡片直接使用缓存画布。放大时优先复用仍在缓存的原文件，浏览器无法解码时回退到原图地址。卡片批量卸载后统一核对图片订阅和清理缓存。切到后台时清理空闲缓存，关闭或缩小灯箱后释放细节画面。
 
-触屏设备最多同时下载 2 个原文件，其他设备最多同时下载 3 个。空闲缓存预算分别为 24 和 64 MiB。网格活动画面的像素预算折合约 96 和 192 MiB，超过预算时优先保留可见图和跳跃落点。浏览器自身的解码、压缩文件、灯箱和 GPU 还会占用额外内存。
+触屏设备最多同时下载 2 个原文件，其他设备最多同时下载 3 个。图片准备任务和下载任务占满相应并发额度时，暂停发起屏外下载，任务结束后重新按当前优先级排队。可见图片和灯箱仍可使用空闲下载位。空闲缓存最多保留 48 项，预算分别为 24 和 64 MiB。网格活动画面的像素预算折合约 96 和 192 MiB，超过预算时优先保留可见图和跳跃落点。浏览器自身的解码、压缩文件、灯箱和 GPU 还会占用额外内存。
 
 解码器随静态站点发布。修改 C 源码后可用 `native/jpeg/build.sh` 重建 WebAssembly 文件。This software is based in part on the work of the Independent JPEG Group.

@@ -12,10 +12,10 @@ export function provideNavigation() {
 function createNavigation() {
   const browser = createAppHistory(window, import.meta.env.BASE_URL)
   let route = $state.raw(browser.read())
-  const listeners = new Set<() => void>()
+  const listeners = new Set<(next: Visit) => void>()
   let viewerChanged: (() => void) | undefined
 
-  function beforeNavigate(callback: () => void) {
+  function beforeNavigate(callback: (next: Visit) => void) {
     listeners.add(callback)
     onDestroy(() => listeners.delete(callback))
   }
@@ -29,7 +29,7 @@ function createNavigation() {
   }
 
   function activate(next: Visit) {
-    for (const capture of listeners) capture()
+    for (const capture of listeners) capture(next)
     route = next
     if (next.kind === 'settings' || next.kind === 'missing') window.scrollTo(0, 0)
   }

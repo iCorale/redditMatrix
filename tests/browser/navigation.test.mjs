@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { fixture, origin, rows, searchFor } from './fixture.mjs'
+import { afterPaint, fixture, origin, rows, searchFor } from './fixture.mjs'
 
 test('navigation replaces an earlier snapshot when a new sort returns no posts', async t => {
   const { page, calls, open } = await fixture(t, (_, url) =>
@@ -85,7 +85,7 @@ test('rapid Forward interrupts a viewer close without blanking the photo or reta
   const photo = page.locator('[data-photo][alt="sky50"].visible')
   await photo.waitFor()
   await interruptRestore(page, 'ArrowRight')
-  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+  await afterPaint(page)
   assert.equal(await page.evaluate(() => history.state.rmLightbox), 't3_sky50')
   assert.equal(await photo.count(), 1)
   assert.equal(await page.locator('.masonry img').count(), 0)
@@ -261,7 +261,7 @@ test('navigation cancels a pending viewer with Escape without leaving a history 
   const loaded = page.waitForResponse(viewerChunk)
   finish()
   await loaded
-  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+  await afterPaint(page)
   assert.equal(await page.locator('.overlay').count(), 0)
   assert.equal(await page.evaluate(() => history.length), before)
   await page.locator('#card-1 .img').click()
@@ -420,7 +420,7 @@ test('navigation cancels a pending viewer even when a local jump finishes first'
   viewer.finish()
   await loaded
   await page.locator('.masonry[aria-busy="false"]').waitFor()
-  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+  await afterPaint(page)
   assert.equal(await page.locator('.overlay').count(), 0)
   assert.equal(await page.evaluate(() => history.state?.rmLightbox), undefined)
   assert.equal(await page.evaluate(() => scrollY), 3900)
@@ -535,7 +535,7 @@ test('navigation opening then dismissing search invalidates an earlier viewer im
   const loaded = page.waitForResponse(viewerChunk)
   viewer.finish()
   await loaded
-  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+  await afterPaint(page)
   assert.equal(await page.locator('.overlay').count(), 0)
   assert.equal(await page.evaluate(() => history.state?.rmLightbox), undefined)
   await page.locator('#card-1 .img').click()
@@ -563,4 +563,23 @@ test('navigation restores an offscreen viewer target even when the grid kept its
     return rect.top >= 0 && rect.bottom <= innerHeight
   })
   assert.equal(calls.length, 1)
+})
+
+test('navigation reads the last cached destination before saving the departing feed', async t => {
+  const { page, open, calls } = await fixture(t, (_, url) =>
+    rows(60, url.searchParams.get('q') || 'sky'))
+  await open()
+  await page.waitForSelector('#card-0 img.shown[alt="sky0"]')
+  await page.evaluate(() => window.scrollTo(0, 1200))
+  await page.waitForFunction(() => scrollY === 1200)
+  for (let i = 1; i <= 6; i++) {
+    await searchFor(page, 'moon' + i)
+    await page.waitForSelector('#card-0 img.shown[alt="moon' + i + '0"]')
+  }
+  assert.equal(calls.length, 7)
+  // Saving search 6 now evicts the original visit from the six-entry cache.
+  await page.evaluate(() => history.go(-6))
+  await page.waitForSelector('#card-8 img.shown[alt="sky8"]')
+  assert.equal(await page.evaluate(() => scrollY), 1200)
+  assert.equal(calls.length, 7)
 })

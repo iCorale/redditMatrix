@@ -62,6 +62,12 @@ export async function fixture(t, listing = () => rows(60), touch = false, direct
   return { page, calls, open }
 }
 
+export function afterPaint(page) {
+  return page.evaluate(() => new Promise(resolve => {
+    requestAnimationFrame(() => requestAnimationFrame(resolve))
+  }))
+}
+
 export const homeUrl = () => origin + '/redditMatrix/'
 export const homeInput = 'input[aria-label="版块名或链接"]'
 export const recent = page => page.evaluate(() => JSON.parse(localStorage.getItem('CapacitorStorage.subreddits') || '[]'))

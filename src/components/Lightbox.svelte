@@ -1,10 +1,8 @@
 <script lang="ts">
-  import { onDestroy, onMount, untrack } from 'svelte'
+  import { onDestroy, onMount } from 'svelte'
   import { on } from 'svelte/events'
 
   import Close from '~icons/mdi/close'
-  import ChevronLeft from '~icons/mdi/chevron-left'
-  import ChevronRight from '~icons/mdi/chevron-right'
   import Reddit from '~icons/mdi/reddit'
   import ShareVariant from '~icons/mdi/share-variant-outline'
   import LinkVariant from '~icons/mdi/link-variant'
@@ -14,6 +12,8 @@
   import VolumeHigh from '~icons/mdi/volume-high'
   import Fullscreen from '~icons/mdi/fullscreen'
   import Caption from './lightbox/Caption.svelte'
+  import Navigation from './lightbox/Navigation.svelte'
+  import { createViewerHints } from './lightbox/hints.svelte'
 
   import { getRedgifsMedia, peekRedgifsMedia, redgifsSlug, sharpCover } from '@utils/api'
   import type { Post } from '@utils/feed/model'
@@ -50,7 +50,6 @@
 
   const done = $derived(phase === 'ended')
   const edge = $derived(viewerEdge(phase, busy, currentIndex, posts.length))
-  const atEnd = $derived(edge !== 'away')
   const current = $derived(posts[currentIndex])
   let player = $state.raw<ReturnType<typeof VideoPlayer>>()
   const draggingTimeline = $derived(player?.status.dragging ?? false)
@@ -118,28 +117,14 @@
     if (postUrl) window.open(postUrl, '_blank', 'noopener,noreferrer')
   }
 
-  // ── Edge hints ────────────────────────────────────────────────────────────
-  let hint = $state('')
-  let edgeHint = $state(false)
-  let hintTimer: ReturnType<typeof setTimeout> | undefined
-
-  function flashHint(text: string, ms = 1400, edge = false) {
-    edgeHint = edge
-    hint = text
-    clearTimeout(hintTimer)
-    hintTimer = setTimeout(() => {
-      hint = ''
-    }, ms)
-  }
-
   /** The user pushed past either end. Past the last one it asks the parent for more. */
   function hitEdge(dir: -1 | 1) {
     if (dir < 0) {
-      flashHint('已经是第一张')
+      hints.flash('已经是第一张')
       return
     }
     if (busy) return
-    showEdgeNotice(edgeNotice)
+    hints.repeat()
     if (!done) onedge()
   }
 
@@ -301,26 +286,7 @@
   // A mouse gets whole side strips to click. Clips keep plain arrows so the strips never cover the scrub bar.
   const useZones = $derived(finePointer && !embedUrl)
   const arrowsHidden = $derived(!finePointer && swipedOnce)
-  const atStart = $derived(currentIndex <= 0)
-  const edgeNotice = $derived(isZoomed ? ''
-    : edge === 'ended' ? '已经是最后一张'
-    : edge === 'failed' ? '下一页未能载入，再向后翻重试'
-    : edge === 'repeated' ? '本页没有新增图片，再向后翻继续'
-    : '')
-  // Show the outcome in the viewer, then uncover the picture again. A retry
-  // or moving away clears the previous message as soon as its state changes.
-  $effect(() => {
-    const notice = edgeNotice
-    untrack(() => showEdgeNotice(notice))
-  })
-  function showEdgeNotice(text: string) {
-    if (text) flashHint(text, done ? 1600 : 3500, true)
-    else if (edgeHint) {
-      clearTimeout(hintTimer)
-      hint = ''
-      edgeHint = false
-    }
-  }
+  const hints = createViewerHints(() => isZoomed ? undefined : edge)
   const showCaption = $derived(!!current && !embedUrl)
 
   function prev() {
@@ -343,9 +309,9 @@
     const offMove = on(overlayEl, 'touchmove', swipeMove, { passive: false })
     const offWheel = on(overlayEl, 'wheel', e => wheel.handle(e, isZoomed, draggingTimeline), { passive: false })
     wake()
-    if (!edgeNotice && finePointer && !embedUrl && !readFlag(KEYS_HINT_KEY)) {
+    if (!hints.notice && finePointer && !embedUrl && !readFlag(KEYS_HINT_KEY)) {
       writeFlag(KEYS_HINT_KEY, true)
-      flashHint('← → 或滚轮翻页 · Z 放大 · C 复制链接 · O 原帖 · Esc 关闭', 4200)
+      hints.flash('← → 或滚轮翻页 · Z 放大 · C 复制链接 · O 原帖 · Esc 关闭', 4200)
     }
     return () => {
       offMove()
@@ -357,7 +323,6 @@
   onDestroy(() => {
     wheel.destroy()
     clearTimeout(idleTimer)
-    clearTimeout(hintTimer)
   })
 
   function handleKeydown(event: KeyboardEvent) {
@@ -423,33 +388,8 @@
     />
   {/if}
 
-  <!-- Navigation arrows — hidden while zoomed -->
-  {#if !isZoomed && useZones}
-    <button class="nav-zone left chrome" class:end={atStart} onclick={prev} title="上一张" aria-label="上一张">
-      <span class="nav-face"><ChevronLeft /></span>
-    </button>
-    {#if edge === 'loading'}
-      <div class="nav-zone right loading" role="status" aria-label="正在加载更多">
-        <span class="nav-face"><span class="btn-spinner"></span></span>
-      </div>
-    {:else}
-      <button class="nav-zone right chrome" class:end={atEnd} onclick={next} title="下一张" aria-label="下一张">
-        <span class="nav-face"><ChevronRight /></span>
-      </button>
-    {/if}
-  {:else if !isZoomed}
-    <button class="nav-btn left chrome" class:end={atStart} onclick={prev} title="上一张" aria-label="上一张">
-      <ChevronLeft />
-    </button>
-    {#if edge === 'loading'}
-      <button class="nav-btn right" disabled title="正在加载更多" aria-label="正在加载更多">
-        <span class="btn-spinner"></span>
-      </button>
-    {:else}
-      <button class="nav-btn right chrome" class:end={atEnd} onclick={next} title="下一张" aria-label="下一张">
-        <ChevronRight />
-      </button>
-    {/if}
+  {#if !isZoomed}
+    <Navigation {useZones} atStart={currentIndex <= 0} {edge} {prev} {next} />
   {/if}
 
   <div class="top-actions chrome">
@@ -499,8 +439,8 @@
     </div>
   {/if}
 
-  {#if hint}
-    <div class="hint" class:edge-notice={edgeHint} role="status">{hint}</div>
+  {#if hints.text}
+    <div class="hint" class:edge-notice={hints.edgeHint} role="status">{hints.text}</div>
   {/if}
 
   <!-- Content -->
@@ -743,7 +683,6 @@
   }
   @keyframes spin { to { transform: rotate(360deg); } }
 
-  /* ── Navigation arrows ── */
   /* Dark glass reads on bright skies and snow as well as on night shots. */
   .overlay {
     --lb-glass: rgb(14 14 16 / 0.46);
@@ -756,111 +695,7 @@
     .overlay { --lb-btn: 2.75rem; }
   }
 
-  .nav-btn,
-  .nav-face {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    width: 3rem;
-    height: 3rem;
-    box-sizing: border-box;
-    border: 1px solid var(--lb-line);
-    border-radius: 50%;
-    background: var(--lb-glass);
-    backdrop-filter: blur(12px) saturate(1.5);
-    -webkit-backdrop-filter: blur(12px) saturate(1.5);
-    color: #fff;
-    font-size: 1.6rem;
-    box-shadow: 0 4px 16px rgb(0 0 0 / 0.25);
-  }
-
-  .nav-btn {
-    position: fixed;
-    top: 50%;
-    transform: translateY(-50%);
-    z-index: 10;
-    cursor: pointer;
-    transition: opacity 0.2s, background 0.15s, transform 0.15s;
-    animation: enter 0.18s ease;
-
-    &.left  { left:  0.75rem; }
-    &.right { right: 0.75rem; }
-    &:hover { background: var(--lb-glass-hover); }
-    &:active { transform: translateY(-50%) scale(0.92); }
-    &:disabled { cursor: default; }
-    &:disabled:hover { background: var(--lb-glass); }
-    &.end { opacity: 0.35; }
-  }
-
-  @media (max-width: 720px) {
-    .nav-btn {
-      top: auto;
-      bottom: calc(0.9rem + env(safe-area-inset-bottom));
-      transform: none;
-      &.left  { left:  0.6rem; }
-      &.right { right: 0.6rem; }
-      &:active { transform: scale(0.92); }
-    }
-  }
-
-  .overlay.arrows-hidden .nav-btn.chrome { display: none; }
-  .has-timeline .nav-btn {
-    top: 50%;
-    bottom: auto;
-    transform: translateY(-50%);
-    &:active { transform: translateY(-50%) scale(0.92); }
-  }
   .has-timeline.chrome-off .hint:not(.edge-notice) { display: none; }
-
-  /* Mouse: each side strip turns the page; the arrow brightens under the pointer. */
-  .nav-zone {
-    position: fixed;
-    top: calc(4.25rem + env(safe-area-inset-top));
-    bottom: 6.5rem;
-    z-index: 9;
-    width: clamp(4.5rem, 14vw, 9rem);
-    display: flex;
-    align-items: center;
-    padding: 0 0.75rem;
-    border: none;
-    background: none;
-    cursor: pointer;
-    transition: opacity 0.25s;
-    animation: enter 0.18s ease;
-
-    &.left  { left: 0;  justify-content: flex-start; }
-    &.right { right: 0; justify-content: flex-end; }
-
-    .nav-face {
-      opacity: 0.55;
-      transition: opacity 0.2s, transform 0.2s var(--ease-out), background 0.15s;
-    }
-    &:hover .nav-face,
-    &:focus-visible .nav-face {
-      opacity: 1;
-      background: var(--lb-glass-hover);
-    }
-    &.left:hover .nav-face  { transform: translateX(-2px); }
-    &.right:hover .nav-face { transform: translateX(2px); }
-    &:active .nav-face { transform: scale(0.92); }
-
-    &.end { cursor: default; }
-    &.end .nav-face,
-    &.end:hover .nav-face { opacity: 0.25; transform: none; background: var(--lb-glass); }
-
-    &.loading { cursor: default; }
-    &.loading .nav-face { opacity: 1; }
-  }
-
-  .btn-spinner {
-    display: block;
-    width: 1rem;
-    height: 1rem;
-    border: 2px solid rgba(255,255,255,0.25);
-    border-top-color: var(--accent-color);
-    border-radius: 50%;
-    animation: spin 0.7s linear infinite;
-  }
 
   /* ── Top buttons: actions on the right, close beside them (left on touch) ── */
   /* Actions share one capsule; close stands apart at the capsule's height. */
