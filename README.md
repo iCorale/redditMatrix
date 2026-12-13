@@ -1,6 +1,6 @@
 # Reddit Matrix
 
-一个以瀑布流图片墙形式浏览 Reddit 图片版块（subreddit）的应用，同时提供 GitHub Pages 和 Capacitor 两种 Web 构建。
+在网页中以瀑布流形式浏览 Reddit 图片版块（subreddit）。支持桌面和手机浏览器，构建产物为静态网页。
 
 ---
 
@@ -11,7 +11,6 @@
 - [技术栈](#技术栈)
 - [本地开发](#本地开发)
 - [部署到 GitHub Pages](#部署到-github-pages)
-- [原生移动端构建](#原生移动端构建)
 - [注意事项](#注意事项)
 
 ---
@@ -35,10 +34,9 @@
 | **最近浏览** | 成功读到帖子的版块会移到最前，封面用这一页里第一张能显示的图。删除记录支持撤销。 |
 | **首页筛选** | 输入版块名或 Reddit 版块、帖子链接即可筛选「最近」与「发现」，返回首页时保留输入。 |
 | **模糊搜索** | 用 TypeScript 在本地搜索历史中匹配关键词 |
-| **PWA 安装支持** | 可安装到桌面/手机主屏幕（通过 Web App Manifest，无 Service Worker） |
+| **网页快捷方式** | 可将网页添加到主屏幕，保留 Web App Manifest 和站点图标 |
 | **版块列表** | Surge 脚本处理 Reddit 的列表页面，前端读取 JSON |
 | **深色/浅色主题** | 自动跟随系统 `prefers-color-scheme` |
-| **原生移动端** | 通过 Capacitor 封装为 iOS / Android 应用 |
 
 ---
 
@@ -52,7 +50,7 @@
 | --- | --- |
 | `src/App.svelte`、`src/utils/routes.ts`、`navigation.svelte.ts` | 按需加载页面，解析路径与查询参数，处理前进和后退 |
 | `src/pages/r/[subreddit].svelte` | 按版块、搜索词、排序和时间范围创建列表，协调导航和刷新 |
-| `src/store/listing.ts` | 管理请求、取消、去重、游标、重试和结束状态 |
+| `src/store/listing.ts` | 管理单页请求、超时、取消、去重、游标、重试和长列表回收 |
 | `src/utils/history.ts` | 统一读写页面和灯箱的浏览器历史条目 |
 | `src/store/visits.ts`、`src/utils/feed/position.ts` | 按布局实例保存最近访问的列表，记录和恢复滚动锚点、偏移与图片尺寸 |
 | `src/store/feed.svelte.ts`、`ordering.svelte.ts`、`selection.ts` | 通过布局上下文共享搜索和多选模式、排序、选中项以及刷新和跳跃操作 |
@@ -72,18 +70,19 @@
 
 ### 列表和导航
 
-- 每次只请求一页。切换数据来源会中止旧请求。即使旧请求稍后返回，也无法改写当前列表。
+- 每次只请求一页。请求超过 50 秒会中止并按失败处理，灯箱的加载动画随之停止。切换数据来源会中止旧请求。即使旧请求稍后返回，也无法改写当前列表。
 - 只有空数组表示结束。请求失败时保留游标，整页重复时按最后一条帖子的 `postName` 更新游标。两种情况都等待新的滑动手势或灯箱末尾翻页，布局变化不会重试。
 - 再次点击当前排序会刷新第一页。等待时保留原列表，成功后替换，失败后仍可从原游标继续翻页。
 - 浏览器历史只记录访问标识 `rmFeed` 与灯箱中的图片 ID `rmLightbox`。内存最多保留 6 次访问，包括空结果和首屏失败状态。快照合计超过 10 万帖时，按保存顺序整份移除最早的记录。最新一份即使单独超限也会完整保留，避免截断游标与锚点。切换列表时先读取即将恢复的记录，再保存离开页。若目标在导航前已被移除，则需要重新加载。快速前进或后退时，尚未完成的定位不会覆盖原锚点。恢复时优先保留图片相对视口的位置，找不到时使用原滚动位置。
 - 多选按图片 ID 保存，按列表顺序复制。卡片卸载不影响已选项目。切换列表或刷新成功才重置选择。
-- 读取存储失败时，新操作暂存在内存中，后续修改会触发重读。读到旧数据后合并修改并串行写入。若始终不能读取，关闭页面后未保存的修改会丢失。
+- 主题、最近访问、搜索记录和封面直接使用同源 `localStorage`，沿用旧网页的键名，避免复制或覆盖已有数据。域名、协议或端口发生变化时，浏览器会隔离存储。
+- 暂时无法读取时，新操作在内存中等待读取成功，再合并并串行写入。损坏的记录不会被直接覆盖。写入失败后保留最新值。主题、访问记录、搜索记录和封面保存失败时会显示重试提示。重新保存相同值也会重试。窗口获得焦点、页面切换可见性或离开时也会重试。若浏览器始终拒绝存储，关闭页面后未写入的数据会丢失。
 
 ## 技术栈
 
-Svelte 5、TypeScript、Vite 8、Sass 和 Capacitor 3。图标来自 `unplugin-icons` 和 `@iconify-json/mdi`。JPEG 局部解码器使用独立的 Worker 和随仓库提供的 WebAssembly 文件。
+Svelte 5、TypeScript、Vite 8 和 Sass。图标来自 `unplugin-icons` 和 `@iconify-json/mdi`。JPEG 局部解码器使用独立的 Worker 和随仓库提供的 WebAssembly 文件。
 
-入口使用 `mount`，`svelte.config.js` 对全部组件启用 runes 模式。组件通过 `$props` 接收数据和回调，通过 snippet 组合布局。列表请求、图片订阅和持久化仍使用 Svelte store，继续由订阅生命周期管理资源。
+入口使用 `mount`，`svelte.config.js` 对全部组件启用 runes 模式。组件通过 `$props` 接收数据和回调，通过 snippet 组合布局。列表请求和持久化使用可独立测试的 store。图片的 `readable` 订阅负责获取和释放资源。布局内的交互状态使用 `.svelte.ts`、`$state`、`$derived` 和上下文。新增状态按生命周期选择所有者，避免在 store 和 runes 之间双向同步同一份数据。
 
 ### 响应式状态与组件通信
 
@@ -122,7 +121,9 @@ pnpm run test:browser
 
 `lint` 使用 ESLint 检查源码、脚本和通用测试，包含未使用变量、显式 `any`、重复导入、行尾空白和 Svelte 编译问题。`format:check` 使用 Prettier 检查项目、Lint 和 CI 配置。
 
-`test:coverage` 运行一次 `test:core`，通过 c8 为 `src/**/*.ts` 输出文本、HTML、LCOV 和 JSON 摘要。可打开 `coverage/index.html` 检查各模块。该指标只反映 Node 测试执行到的代码，包含未执行的 TypeScript 文件，受 Vite 转换影响。浏览器中的组件模板、交互、Worker 和原生端验证不计入这项覆盖率。
+`test:coverage` 运行一次 `test:core`，通过 c8 为 `src/**/*.ts` 输出文本、HTML、LCOV 和 JSON 摘要。可打开 `coverage/index.html` 检查各模块。该指标只反映 Node 测试执行到的代码，包含未执行的 TypeScript 文件，受 Vite 转换影响。浏览器中的组件模板、交互和 Worker 执行不计入这项覆盖率。
+
+`scripts/report-coverage.mjs` 检查行、函数和分支覆盖率，最低分别为 53%、66% 和 75%。`src/store/listing.ts` 和 `src/store/persistence.ts` 各自的行覆盖率还要达到 90%。报告缺失或未达标会使检查失败。
 
 #### 跨浏览器回归
 
@@ -134,44 +135,27 @@ pnpm run test:chromium
 MATRIX_BROWSER=webkit pnpm run test:portable
 ```
 
-`test:core` 检查列表、存储、图片、手势和构建发布逻辑。`test:portable` 用同一批模拟数据检查翻页重试、灯箱、跳跃、多选、滚动、搜索历史恢复、404 页面和原生构建入口。两种内核均模拟断网与慢响应、后台切换、预取失败、触屏横竖屏切换和缩放。测试通过触发页面可见性事件模拟后台状态。还会在 390px 和 900px 宽的窗口中检查网格间距，并采样截图像素，确认网格和灯箱都显示原图。完整的 `test:browser` 包含依赖 Chrome 调试协议的手势用例，只适合 Chrome 或 Chromium。
+`test:core` 检查列表、存储、图片、手势和构建发布逻辑。`test:portable` 用同一批模拟数据检查翻页重试、灯箱、跳跃、多选、滚动、搜索历史恢复、404 页面、旧数据兼容、存储恢复和 5 万张图片的列表回收。两种内核均模拟断网与慢响应、后台切换、预取失败、触屏横竖屏切换和缩放。测试通过触发页面可见性事件模拟后台状态。还会在 390px 和 900px 宽的窗口中检查网格间距，并采样截图像素，确认网格和灯箱都显示原图。完整的 `test:browser` 包含依赖 Chrome 调试协议的手势用例，只适合 Chrome 或 Chromium。
 
 `test:chromium` 在可移植测试的基础上增加列表、交互和虚拟网格测试。设置 `MATRIX_SOAK=1` 可把 2,000 张图片的滚动测试从 1 轮延长到 10 轮，共 240 次滚动。日志报告挂载卡片数和存活的图片 Blob URL 数量峰值。Chromium 还会通过弱引用抽样图片节点，在强制垃圾回收后检查已卸载的图片是否仍被持有。真机内存占用仍需单独测量。
 
-`test:scale` 在 Node 中按每页 50 条追加 1 万和 5 万条模拟帖子，检查增量布局、窗口规模、历史快照隔离和锚点恢复。单个列表及两套布局的堆增量须低于 8 MiB 加每帖 1.5 KiB。另一个用例依次保存 6 份各 5 万帖的快照，检查仅保留最后两份且游标完整，堆增量低于 55 MiB。测试使用 Node 显式垃圾回收，未计入浏览器绘制和图片解码。耗时只用于同环境比较。
+`test:scale` 在 Node 中按每页 50 条追加 1 万和 5 万条模拟帖子，检查增量布局、窗口规模、历史快照隔离和锚点恢复。单个列表及两套布局的堆增量须低于 8 MiB 加每帖 1.5 KiB。另一个用例依次保存 6 份各 5 万帖的快照，检查仅保留最后两份且游标完整，堆增量低于 55 MiB。连续追加 15 万张的用例检查游标、活动列表规模和恢复后的位置序号，堆增量低于 35 MiB。测试使用 Node 显式垃圾回收，未计入浏览器绘制和图片解码。耗时只用于同环境比较。
 
 GitHub Actions 在推送普通分支和提交拉取请求时执行静态检查、核心测试、规模测试和双内核回归。分支推送在 Chromium 和 WebKit 各运行 10 轮长滚动测试。两个内核通过 `MATRIX_TEST_BUILD` 共用本次构建的 Pages 产物。CI 将核心覆盖率和构建体积写入任务摘要。工作流只读仓库，不执行部署。
 
-在 `pnpm run build:app` 后运行 `pnpm run report:size` 查看构建体积。入口 HTML 直接引用的 JS 和 CSS 去重后按 gzip 合计不超过 55 KiB。`assets/` 下全部 JS、CSS 和 WebAssembly 合计不超过 205 KiB，含按需加载的模块。超过任一项时检查失败。
+在 `pnpm run build` 后运行 `pnpm run report:size` 查看构建体积。入口 HTML 直接引用的 JS 和 CSS 去重后按 gzip 合计不超过 55 KiB。`assets/` 下全部 JS、CSS 和 WebAssembly 合计不超过 205 KiB，含按需加载的模块。超过任一项时检查失败。
 
-### 构建目标
+### 网页构建
 
-| 命令 | 资源根路径 | 输出目录 |
-| --- | --- | --- |
-| `pnpm run build:app` | `/redditMatrix/` | `dist-pages/` |
-| `pnpm run build:native` | `/` | `dist-native/` |
+使用 `pnpm run build` 生成 `dist-pages/`，资源根路径为 `/redditMatrix/`。原有的 `pnpm run build:app` 仍可作为同一命令的别名。开发服务器使用根路径 `/`。
 
-构建脚本检查入口 HTML 引用的脚本、样式、图标、清单，以及清单中的图标。路径错误、文件缺失或为空都会使构建失败。运行 `pnpm dev:preview` 可预览 Pages 产物。原有的 `dist/` 不参与构建和发布。
+构建时检查入口 HTML 引用的脚本、样式、图标、清单及清单内的图标。路径错误、文件缺失或为空都会使构建失败。运行 `pnpm dev:preview` 可预览生成的静态网页。
 
 ## 部署到 GitHub Pages
 
 GitHub Pages 使用 `pages` 分支根目录。运行 `pnpm run deploy` 会发布到当前仓库的 `origin`。
 
 脚本在检查和构建前记录远端 `pages` 分支的提交。通过静态检查和单元测试后，在独立临时目录生成 Pages 产物，添加 `404.html` 和 `.nojekyll`，再用 Chrome 测试这份产物。如果此时远端分支已变化，本次发布会中止。内容相同则跳过提交，其余情况基于原提交做普通快进推送。
-
-## 原生移动端构建
-
-仓库不跟踪平台工程。首次检出后先构建 Web 资源，按需创建尚不存在的平台。需要对应平台的 Android Studio 或 Xcode 环境。
-
-```sh
-pnpm run build:native
-pnpm exec cap add android
-pnpm exec cap add ios
-```
-
-之后用 `pnpm run build:android` 或 `pnpm run build:ios` 重新生成资源、同步并打开对应 IDE。`capacitor.config.json` 的 `webDir` 指向 `dist-native`。Chromium 和 WebKit 冒烟测试覆盖根路径下的页面启动和路由。构建仅生成 Web 资源，平台插件、签名和设备端行为仍需在模拟器或真机上验证。
-
-当前保留 Capacitor 3。项目使用启动屏和存储插件。`@capacitor/storage` 在锁文件中标为已弃用。升级时需配套验证平台工程和插件版本，并用已有安装检查 `theme.v2`、`subreddits`、`covers` 和 `searches` 的读取、写回及重启恢复。移动端还需在真机上测量长滚动内存，检查后台恢复、旋转、缩放和返回。
 
 ## 注意事项
 
@@ -189,6 +173,8 @@ pnpm exec cap add ios
 
 ### 滚动与定位
 
+- 活动列表以 5 万张为软上限。追加新页将超限时，通常保留上一个列表最后 4 万张及新页，整组回收较早的图集。旧卡片对应的尺寸、布局和去重记录一并释放。不会将完整列表写入本地存储。
+- 用户已滚回待释放区域、页面隐藏或定位尚未完成时，推迟到后续追加再检查。回收后按图片 ID 和相对位置恢复视口，保留灯箱当前图片、多选顺序和累计计数。已释放的图片无法直接向上滚回，重新选择当前排序可以从头浏览。
 - 按宽高比将图片放入当前最短的列，用二分查找确定视口附近的卡片。卡片最小高度为 48 像素，极宽图片完整显示，多选标记也能放在卡片内。
 - 同一帧内的滚动、窗口变化和图片加载合并处理。图片尺寸已知时只需重新计算显示和预取范围，不触发翻页。仅视口高度变化时复用列布局。隐藏页面会取消待处理帧和滚动预测，暂停网格和灯箱自动翻页。
 - 远处的组件会卸载。键盘焦点前后的卡片会保留，让 Tab 和 Shift+Tab 可以跨列浏览。窗口宽度变化时保留原卡片的焦点。
@@ -204,4 +190,4 @@ pnpm exec cap add ios
 
 触屏设备最多同时下载 2 个原文件，其他设备最多同时下载 3 个。图片准备任务和下载任务占满相应并发额度时，暂停发起屏外下载，任务结束后重新按当前优先级排队。可见图片和灯箱仍可使用空闲下载位。空闲缓存最多保留 48 项，预算分别为 24 和 64 MiB。网格活动画面的像素预算折合约 96 和 192 MiB，超过预算时优先保留可见图和跳跃落点。浏览器自身的解码、压缩文件、灯箱和 GPU 还会占用额外内存。
 
-解码器随静态站点发布。修改 C 源码后可用 `native/jpeg/build.sh` 重建 WebAssembly 文件。This software is based in part on the work of the Independent JPEG Group.
+解码器随静态站点发布。修改 C 源码后可用 `tools/jpeg/build.sh` 重建 WebAssembly 文件。This software is based in part on the work of the Independent JPEG Group.

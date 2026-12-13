@@ -83,3 +83,22 @@ test('architecture plugin follows lazy imports in the resolved build graph', asy
   graph.get(file('utils/helpers.ts')).dynamicallyImportedIds = []
   check()
 })
+
+test('coverage fails on a missing module, a local regression or a lower aggregate', async () => {
+  const { checkCoverage } = await import('../scripts/report-coverage.mjs')
+  const metric = pct => ({ total: 100, covered: pct, pct })
+  const listing = join(process.cwd(), 'src/store/listing.ts')
+  const storage = join(process.cwd(), 'src/store/persistence.ts')
+  const report = {
+    total: { lines: metric(53), functions: metric(66), branches: metric(75) },
+    [listing]: { lines: metric(90) },
+    [storage]: { lines: metric(90) }
+  }
+  assert.match(checkCoverage(report), /branches 75%/)
+  for (const key of Object.keys(report.total)) {
+    const total = { ...report.total, [key]: metric(report.total[key].pct - 1) }
+    assert.throws(() => checkCoverage({ ...report, total }), new RegExp(key))
+  }
+  assert.throws(() => checkCoverage({ ...report, [listing]: { lines: metric(89) } }), /listing.ts/)
+  assert.throws(() => checkCoverage({ ...report, [storage]: undefined }), /Missing coverage/)
+})

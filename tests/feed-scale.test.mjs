@@ -74,7 +74,10 @@ for (const count of [10_000, 50_000]) {
     assert.equal(restoredTop({ ...position, anchor: 'missing' }, resized, restored.posts, 80), position.y)
     await listing.load('auto')
     assert.equal(saved.posts.length, count)
-    assert.equal(get(listing).list.posts.length, count + pageSize)
+    const updated = get(listing).list
+    assert.equal((updated.offset ?? 0) + updated.posts.length, count + pageSize)
+    assert.equal(updated.posts.at(-1).id, 'p' + (count + pageSize - 1))
+    if (count === 50_000) assert.equal(updated.offset, 10_000)
     const mib = (heap() - before) / 2 ** 20
     t.diagnostic(JSON.stringify({ count, peak, appendMs: +(appended - start).toFixed(1),
       restoreMs: +(end - switchStart).toFixed(1), heapDeltaMiB: global.gc ? +mib.toFixed(1) : undefined }))
@@ -109,4 +112,62 @@ test('six large visits retain the latest two lists without truncating either', a
   save(6, 50)
   save(7, 50)
   assert.equal(read(6).list.posts.length, 50)
+})
+
+test('150,000 sequential cards keep a bounded active list, including after restore', async t => {
+  const { MAX_ACTIVE_POSTS } = await server.ssrLoadModule('/src/store/listing.ts')
+  const start = heap()
+  let received = 0, compactions = 0, peak = 0
+  const listing = createListing(async (_, cursor) => {
+    assert.equal(cursor, received ? 't3_' + (received - 1) : '')
+    return Array.from({ length: pageSize }, () => post(received++))
+  }, undefined, () => {
+    compactions++
+    return true
+  })
+  listing.reset(source)
+  for (let i = 0; i < 150_000 / pageSize; i++) {
+    await listing.load('auto')
+    const { list } = get(listing)
+    const offset = list.offset ?? 0
+    peak = Math.max(peak, list.posts.length)
+    assert.equal(list.posts.length + offset, (i + 1) * pageSize)
+    assert.equal(list.posts[0].id, 'p' + offset)
+    assert.equal(list.cursor, 't3_' + (received - 1))
+    if (i === 1700) listing.reset(source, list)
+  }
+  assert.ok(compactions > 1)
+  assert.ok(peak <= MAX_ACTIVE_POSTS)
+  const mib = (heap() - start) / 2 ** 20
+  t.diagnostic(JSON.stringify({ received, peak, compactions, heapDeltaMiB: global.gc ? +mib.toFixed(1) : undefined }))
+  if (global.gc) assert.ok(mib < 35, 'old post metadata should be released')
+  listing.cancel()
+})
+
+test('a returning reader defers eviction and a later trim keeps a gallery together', async () => {
+  const posts = Array.from({ length: 50_000 }, (_, i) => post(i))
+  for (const i of [10000, 10001, 10002]) posts[i].postName = 'gallery'
+  const saved = { posts, phase: 'ready', cursor: 't3_49999' }
+  const answers = [[post(50_000)], [post(50_001)], [post(49_999)], false, [], [post(0)]]
+  const trims = []
+  const listing = createListing(async () => answers.shift(), undefined, count => {
+    trims.push(count)
+    return trims.length > 1
+  })
+  listing.reset(source, saved)
+  await listing.load('auto')
+  assert.equal(get(listing).list.posts[0].id, 'p0')
+  await listing.load('auto')
+  assert.deepEqual(trims, [10_000, 10_003])
+  assert.equal(get(listing).list.posts[0].id, 'p10003')
+  assert.equal(saved.posts.length, 50_000)
+  await listing.load('auto')
+  assert.equal(get(listing).list.phase, 'repeated')
+  await listing.load('gesture')
+  assert.equal(get(listing).list.phase, 'failed')
+  await listing.load('gesture')
+  assert.equal(get(listing).list.phase, 'ended')
+  assert.equal(get(listing).list.offset, 10_003)
+  await listing.load('refresh')
+  assert.deepEqual(get(listing).list, { posts: [post(0)], cursor: 't3_0', phase: 'ready' })
 })

@@ -8,7 +8,7 @@
   import type { Post } from '@utils/feed/model'
   import { showToast } from '@store/toast'
   import { createViewerSession, type Viewer } from './lightbox/session.svelte'
-  import { preserveCardFocus } from '@utils/feed/return'
+  import { focusCard, preserveCardFocus } from '@utils/feed/return'
   import { captureGrid, restoredTop, type GridPosition } from '@utils/feed/position'
   import { buildLayout, reflowLayout, mountedCards, GAP, MIN_CARD_HEIGHT, type Dimensions, type Layout, type Placement } from '@utils/photo/window'
   import { createGridScheduler } from '@utils/feed/scheduler'
@@ -20,6 +20,7 @@
 
   interface Props {
     posts: Post[]
+    offset: number
     position?: GridPosition
     phase: PagePhase
     busy: RequestKind
@@ -27,9 +28,9 @@
     oncover: (cover: { rank: number; url: string }) => void
   }
 
-  let { posts, position, phase, busy, onneedmore, oncover }: Props = $props()
+  let { posts, offset, position, phase, busy, onneedmore, oncover }: Props = $props()
   // The parent keys a fresh grid for every restored entry or new feed.
-  const initialPosition = untrack(() => position)
+  let pendingPosition = untrack(() => position)
   let masonry: HTMLDivElement
 
   const feed = feedControls()
@@ -41,12 +42,11 @@
     })
   })
 
-  const sizes = new Map<number, Dimensions>(initialPosition?.sizes)
+  let sizes = new Map<number, Dimensions>(pendingPosition?.sizes)
   let mounted = $state.raw<Placement[]>([])
   let gridHeight = $state(0)
   let columnWidth = $state(0)
   let mountedWidth = 0
-  let restoringPosition = !!initialPosition
   let active = $state.raw(new Map<number, number>())
   let targetWidth = $state(0)
   let layout: Layout | null = null
@@ -141,7 +141,7 @@
   }
 
   function scheduleMaintain(work: 'grid' | 'pictures' = 'grid') {
-    if (destroyed || restoringPosition || jump.moving || document.hidden) return
+    if (destroyed || pendingPosition || jump.moving || document.hidden) return
     scheduler.schedule(work)
   }
 
@@ -152,7 +152,7 @@
   }
 
   function onScroll() {
-    if (destroyed || restoringPosition || jump.moving || document.hidden || lightboxIndex !== null) return
+    if (destroyed || pendingPosition || jump.moving || document.hidden || lightboxIndex !== null) return
     scheduler.scroll(window.scrollY, performance.now(), innerHeight)
   }
 
@@ -177,8 +177,39 @@
   export function capturePosition(): GridPosition {
     // Back/Forward can leave a visit before its first layout frame. The
     // temporary top-of-page scroll offset does not belong to this visit.
-    if (restoringPosition && initialPosition) return initialPosition
+    if (pendingPosition) return pendingPosition
     return captureGrid(currentLayout(), -masonry.getBoundingClientRect().top, posts, sizes)
+  }
+
+  export function prepareTrim(count: number) {
+    if (destroyed || pendingPosition || jump.moving || document.hidden) return false
+    const saved = lightboxIndex === null ? capturePosition() : undefined
+    if (saved && (saved.anchorIndex === undefined || saved.anchorIndex < count)) return false
+    if (!viewer.trimPrefix(count)) return false
+
+    const focused = document.activeElement?.closest('[id^="card-"]')
+    const focusIndex = focused ? Number(focused.id.slice(5)) - count : -1
+    const retained = new Map<number, Dimensions>()
+    for (const [i, size] of sizes) if (i >= count) retained.set(i - count, size)
+    sizes = retained
+    scheduler.cancel()
+    viewer.anchor.release()
+    layout = null
+    changedFrom = Infinity
+    mounted = []
+    active = new Map()
+    if (saved) {
+      const target = { ...saved, sizes, anchorIndex: saved.anchorIndex! - count }
+      pendingPosition = target
+      // The listing publishes the shorter array immediately after this hook.
+      void tick().then(async () => {
+        if (destroyed) return
+        await restorePosition(target)
+        await tick()
+        if (!destroyed && focusIndex >= 0 && document.activeElement === document.body) focusCard(focusIndex)
+      })
+    }
+    return true
   }
 
   export function cancelPendingViewer() {
@@ -195,7 +226,7 @@
     if (destroyed) return
     const origin = window.scrollY + masonry.getBoundingClientRect().top
     window.scrollTo(0, restoredTop(saved, measured, posts, origin))
-    restoringPosition = false
+    pendingPosition = undefined
     refreshActive()
     scheduleMaintain()
   }
@@ -231,7 +262,7 @@
 
   // Return the same geometry used to plan the window for the paging check.
   function refreshActive(index = lightboxIndex, revealing = revealingGrid, returning = viewer.returningTo): number | null {
-    if (destroyed || restoringPosition) return null
+    if (destroyed || pendingPosition) return null
     if (document.hidden || (index !== null && !revealing)) {
       if (active.size) active = new Map()
       syncPrimes([])
@@ -304,7 +335,7 @@
   function handleCardLoad(i: number, size: { url: string; width: number; height: number }) {
     const post = posts[i]
     if (!post || destroyed) return
-    oncover({ rank: i, url: size.url })
+    oncover({ rank: offset + i, url: size.url })
     const { width, height } = size
     if ((!post.width || !post.height) && !sizes.has(i) && width > 0 && height > 0) {
       sizes.set(i, { width, height })
@@ -321,7 +352,7 @@
     })
     observer.observe(masonry)
     const unbind = feed.bindFeedJump(onJump, jump.status)
-    if (initialPosition) void restorePosition(initialPosition)
+    if (pendingPosition) void restorePosition(pendingPosition)
     else scheduleMaintain()
     return () => {
       unbind()
@@ -357,7 +388,7 @@
     {@const height = cell.bottom - cell.top}
     {#if post}
       <div id="card-{i}" style:width={columnWidth + 'px'} style:height={height + 'px'}
-        style:left={cell.column * (columnWidth + GAP) + 'px'} style:top={cell.top + 'px'}>
+        style:--card-left={cell.column * (columnWidth + GAP) + 'px'} style:top={cell.top + 'px'}>
         <Card
           onmeasure={size => handleCardLoad(i, size)}
           onview={() => viewer.open(i)}
@@ -367,7 +398,7 @@
           isEmbed={!!post.embedUrl}
           priority={active.get(i) ?? 0}
           postId={post.id}
-          rank={i}
+          rank={offset + i}
           {targetWidth}
           panorama={height <= MIN_CARD_HEIGHT}
         />
@@ -384,6 +415,7 @@
   <Lightbox
     bind:this={lightbox}
     {posts}
+    {offset}
     currentIndex={lightboxIndex}
     onindexchange={viewer.change}
     {phase}
@@ -407,9 +439,14 @@
     animation: showOpening 0s 180ms backwards;
   }
   @keyframes showOpening { from { opacity: 0; } }
-  /* During a resize the previous column positions can last until the next frame. */
-  .masonry { position: relative; overflow-anchor: none; overflow-x: clip; }
-  .masonry > div { position: absolute; }
+  .masonry { position: relative; overflow-anchor: none; }
+  /* Clamp stale positions during resize. Clipping the whole grid makes
+     Chromium lose pointer hits near the end of very tall feeds. */
+  .masonry > div {
+    position: absolute;
+    left: min(100%, var(--card-left));
+    max-width: max(0px, 100% - var(--card-left));
+  }
   @keyframes -global-cardRingFlash {
     0%   { box-shadow: inset 0 0 0 0 transparent; }
     15%  { box-shadow: inset 0 0 0 3px var(--accent-color); }

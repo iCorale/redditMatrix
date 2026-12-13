@@ -35,6 +35,7 @@
 
   interface Props {
     posts: Post[]
+    offset: number
     currentIndex: number
     onindexchange: (index: number) => boolean
     phase: PagePhase
@@ -44,7 +45,7 @@
   }
 
   let {
-    posts, currentIndex, onindexchange,
+    posts, offset, currentIndex, onindexchange,
     phase, busy, onedge, onclose
   }: Props = $props()
 
@@ -120,7 +121,7 @@
   /** The user pushed past either end. Past the last one it asks the parent for more. */
   function hitEdge(dir: -1 | 1) {
     if (dir < 0) {
-      hints.flash('已经是第一张')
+      hints.flash(offset ? '更早的图片已释放' : '已经是第一张')
       return
     }
     if (busy) return
@@ -466,7 +467,7 @@
     {#if embedUrl && playback === 'video'}
       {#key current.id}
         <VideoPlayer bind:this={player} {soundOn}
-          {videoUrl} {posterUrl} {current} {currentIndex} count={posts.length} {done}
+          {videoUrl} {posterUrl} {current} currentIndex={offset + currentIndex} count={offset + posts.length} {done}
           {finePointer} hidden={chromeOff}
           onsound={(enabled, source) => {
             soundOn = enabled
@@ -541,7 +542,7 @@
   </div>
 
   {#if showCaption}
-    <Caption {posts} {currentIndex} {done} zoomed={isZoomed} hidden={chromeOff}
+    <Caption {posts} {offset} {currentIndex} {done} zoomed={isZoomed} hidden={chromeOff}
       cornerArrows={!useZones && !arrowsHidden} />
   {/if}
 </div>

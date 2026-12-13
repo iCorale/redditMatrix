@@ -1,5 +1,4 @@
-import { Storage } from '@capacitor/storage'
-import { storedValue } from './persistence'
+import { webValue } from './persistence'
 
 export type Scheme = 'system' | 'dark' | 'light'
 export const ACCENTS = ['rose', 'violet', 'sky', 'lime', 'amber'] as const
@@ -15,7 +14,7 @@ export type Theme = {
 // The old `theme` key stored the colours read at first launch. Applying those
 // would pin the page to whichever scheme the system had back then.
 const defaultTheme: Theme = { scheme: 'system', accent: 'rose', customAccent: '' }
-export const theme = storedValue<Theme>(Storage, 'theme.v2', defaultTheme, raw => {
+export const theme = webValue<Theme>('theme.v2', defaultTheme, raw => {
   if (!raw || typeof raw !== 'object') return defaultTheme
   const { scheme, accent, customAccent } = raw as Partial<Theme>
   return {

@@ -1,25 +1,25 @@
 import { get } from 'svelte/store'
-import { storedValue } from './persistence'
-import { Storage } from '@capacitor/storage'
+import { webValue } from './persistence'
+import { webStorage } from '@utils/preferences'
 
 function stringList(raw: unknown): string[] {
   if (!Array.isArray(raw)) return []
   return [...new Set(raw.filter((item): item is string => typeof item === 'string' && !!item.trim()))]
 }
 
-export const subreddits = storedValue<string[]>(Storage, 'subreddits', [], raw =>
+export const subreddits = webValue<string[]>('subreddits', [], raw =>
   [...new Set(stringList(raw).map(item => item.trim().toLowerCase()).filter(name => /^[a-z0-9_]{2,21}$/.test(name)))]
 )
 
 /** First picture last seen in each subreddit, keyed by lower-case name. */
-export const covers = storedValue<Record<string, string>>(Storage, 'covers', {}, raw =>
+export const covers = webValue<Record<string, string>>('covers', {}, raw =>
   raw && typeof raw === 'object' && !Array.isArray(raw)
     ? Object.fromEntries(Object.entries(raw).filter(([, value]) => typeof value === 'string' && value.startsWith('https://')))
     : {}
 )
 
 export function removeLegacyAvatars() {
-  void Storage.remove({ key: 'avatars' }).catch(() => {})
+  webStorage.remove('avatars')
 }
 
 export function rememberCover(name: string, url: string) {
@@ -49,4 +49,4 @@ export function restoreSubreddit(name: string, index: number) {
   })
 }
 
-export const searches = storedValue<string[]>(Storage, 'searches', [], stringList)
+export const searches = webValue<string[]>('searches', [], stringList)

@@ -26,7 +26,7 @@
   const { ordering, visits: { readVisit, saveVisit } } = feed
   const listing = createListing(
     ({ subreddit, query, sort, range }, after, signal) => getPosts(subreddit, query, after, sort, range, signal),
-    resetAfterRefresh
+    resetAfterRefresh, count => grid?.prepareTrim(count) ?? false
   )
   let coverRank = Infinity
   const HINT_KEY = 'redditMatrix:hint:longpress'
@@ -91,6 +91,7 @@
   })
   const { list, busy } = $derived($listing)
   const refreshing = $derived(busy === 'refresh')
+  const offset = $derived(list.offset ?? 0)
   const feedDone = $derived(list.phase === 'ended')
   const failed = $derived(list.phase === 'failed')
   const repeated = $derived(list.phase === 'repeated')
@@ -151,8 +152,11 @@
 <svelte:head><title>r/{navigation.route.subreddit} · RMatrix</title></svelte:head>
 
 <div class="feed">
+  {#if offset}
+    <div class="foot note">为节省内存，已释放最早的 {offset} 张图片。重新选择当前排序可从头浏览。</div>
+  {/if}
   {#key revision}
-    <Grid bind:this={grid} posts={list.posts} phase={list.phase} {position} {busy}
+    <Grid bind:this={grid} posts={list.posts} {offset} phase={list.phase} {position} {busy}
       oncover={loadedCover} onneedmore={loadPage} />
   {/key}
   {#if refreshing && !empty}
@@ -186,7 +190,7 @@
 {:else if repeated}
   <div class="foot note">这一页没有新图片，继续滑动查看更多</div>
 {:else if feedDone}
-  <div class="foot note">已经到底了 · 共 {list.posts.length} 张</div>
+  <div class="foot note">已经到底了 · 共 {offset + list.posts.length} 张</div>
 {/if}
 
 <style lang="scss">

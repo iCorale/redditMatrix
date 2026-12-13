@@ -1,21 +1,11 @@
 /node_modules/
-/public/build/
-/public
-.routify/
-android/
-ios/
 /dist
 
 package-lock.json
 .env
 .env.local
 .dev.vars
-.wrangler/
 .DS_Store
 /dist-pages/
-/dist-native/
 .pnpm-debug.log
-/fuzzy_complete/target/
-/fuzzy_complete/pkg/
-
 /coverage/

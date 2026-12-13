@@ -4,22 +4,18 @@
   "version": "2.0.0",
   "type": "module",
   "scripts": {
-    "build:app": "node scripts/build.mjs pages",
-    "build:native": "node scripts/build.mjs native",
-    "build:android": "pnpm run build:native && pnpm run cap-run:android",
-    "build:ios": "pnpm run build:native && pnpm run cap-run:ios",
-    "cap-run:android": "cap sync android && cap open android",
-    "cap-run:ios": "cap sync ios && cap open ios",
+    "build": "node scripts/build.mjs pages",
+    "build:app": "pnpm run build",
     "dev:preview": "vite preview",
     "dev:start": "vite --host",
     "validate": "svelte-check --tsconfig ./tsconfig.json --fail-on-warnings",
-    "test": "node --test --test-concurrency=1 tests/*.test.mjs native/jpeg/region.test.mjs",
-    "test:core": "node --test --test-concurrency=1 tests/build.test.mjs tests/cleanup.test.mjs tests/deploy.test.mjs tests/history.test.mjs tests/listing.test.mjs tests/photo-fallback.test.mjs tests/seek-frame.test.mjs tests/state.test.mjs tests/video-scrub.test.mjs native/jpeg/region.test.mjs",
+    "test": "node --test --test-concurrency=1 tests/*.test.mjs tools/jpeg/region.test.mjs",
+    "test:core": "node --test --test-concurrency=1 tests/build.test.mjs tests/cleanup.test.mjs tests/deploy.test.mjs tests/history.test.mjs tests/listing.test.mjs tests/photo-fallback.test.mjs tests/seek-frame.test.mjs tests/state.test.mjs tests/video-scrub.test.mjs tests/viewer.test.mjs tools/jpeg/region.test.mjs",
     "test:browser": "node --test --test-concurrency=2 tests/browser/*.test.mjs",
-    "test:portable": "node --test --test-concurrency=2 tests/browser/portable.test.mjs tests/browser/resilience.test.mjs tests/browser/navigation.test.mjs tests/browser/native.test.mjs",
+    "test:portable": "node --test --test-concurrency=2 tests/browser/portable.test.mjs tests/browser/resilience.test.mjs tests/browser/navigation.test.mjs tests/browser/web.test.mjs",
     "deploy": "./deploy.sh",
     "test:scale": "node --expose-gc --test tests/feed-scale.test.mjs",
-    "test:chromium": "MATRIX_BROWSER=chromium node --test --test-concurrency=2 tests/browser/portable.test.mjs tests/browser/resilience.test.mjs tests/browser/navigation.test.mjs tests/browser/native.test.mjs tests/browser/listing.test.mjs tests/browser/interactions.test.mjs tests/browser/grid.test.mjs",
+    "test:chromium": "MATRIX_BROWSER=chromium node --test --test-concurrency=2 tests/browser/portable.test.mjs tests/browser/resilience.test.mjs tests/browser/navigation.test.mjs tests/browser/web.test.mjs tests/browser/listing.test.mjs tests/browser/interactions.test.mjs tests/browser/grid.test.mjs",
     "report:size": "node scripts/report-size.mjs",
     "lint": "eslint --max-warnings=0 src scripts tests vite.config.ts eslint.config.mjs",
     "format:check": "prettier --check package.json tsconfig.json .prettierrc .github/workflows/tests.yml eslint.config.mjs",
@@ -47,12 +43,6 @@
     "vite": "^8.4.2"
   },
   "dependencies": {
-    "@capacitor/android": "^3.2.5",
-    "@capacitor/cli": "^3.2.5",
-    "@capacitor/core": "^3.2.5",
-    "@capacitor/ios": "^3.2.5",
-    "@capacitor/splash-screen": "^1.1.5",
-    "@capacitor/storage": "^1.2.2",
     "image-size": "2.3.0"
   }
 }

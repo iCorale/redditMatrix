@@ -6,7 +6,7 @@ export function createModuleServer() {
   return createServer({
     configFile: false,
     appType: 'custom',
-    server: { middlewareMode: true, hmr: false },
+    server: { middlewareMode: true, hmr: false, ws: false },
     optimizeDeps: { noDiscovery: true }
   })
 }

@@ -84,11 +84,11 @@ export function createViewerTouch(view: TouchView, zoom: ReturnType<typeof creat
     }, 280)
   }
 
-  function slideTo(index: number, dir: -1 | 1) {
+  function slideTo(dir: -1 | 1) {
     if (!followable || reducedMotion()) {
       dragAxis = null
       dragX = dragY = 0
-      view.go(index)
+      view.go(view.index - dir)
       return
     }
     settling = true
@@ -97,7 +97,7 @@ export function createViewerTouch(view: TouchView, zoom: ReturnType<typeof creat
     const version = motionVersion
     slideTimer = setTimeout(async () => {
       settling = false
-      view.go(index)
+      view.go(view.index - dir)
       dragX = -dir * view.width * 0.22
       await tick()
       if (version !== motionVersion) return
@@ -298,7 +298,7 @@ export function createViewerTouch(view: TouchView, zoom: ReturnType<typeof creat
       if (passed && target >= 0 && target < view.count) {
         view.markGesture()
         view.recordSwipe()
-        slideTo(target, dx < 0 ? -1 : 1)
+        slideTo(dx < 0 ? -1 : 1)
         return
       }
       if (passed) view.hitEdge(dx < 0 ? 1 : -1)

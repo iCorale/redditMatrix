@@ -6,6 +6,7 @@
 
   interface Props {
     posts: Post[]
+    offset: number
     currentIndex: number
     done: boolean
     zoomed: boolean
@@ -13,7 +14,7 @@
     cornerArrows: boolean
   }
 
-  let { posts, currentIndex, done, zoomed, hidden, cornerArrows }: Props = $props()
+  let { posts, offset, currentIndex, done, zoomed, hidden, cornerArrows }: Props = $props()
   const current = $derived(posts[currentIndex])
   const title = $derived(current.title)
   const gallery = $derived(galleryAt(posts, currentIndex))
@@ -33,7 +34,7 @@
     {/if}
   </div>
   {#if posts.length > 1}
-    <span class="counter">{currentIndex + 1} / {posts.length}{done ? '' : '+'}</span>
+    <span class="counter">{offset + currentIndex + 1} / {offset + posts.length}{done ? '' : '+'}</span>
   {/if}
 </div>
 

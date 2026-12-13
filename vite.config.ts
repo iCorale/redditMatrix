@@ -12,7 +12,7 @@ export default defineConfig(({ mode }) => ({
   ],
   publicDir: './assets/',
   build: {
-    outDir: mode === 'native' ? 'dist-native' : 'dist-pages'
+    outDir: 'dist-pages'
   },
   resolve: { tsconfigPaths: true }
 }))

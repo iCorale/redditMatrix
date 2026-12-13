@@ -417,3 +417,150 @@ test('timeline drag owns viewer shortcuts until cancelled, except browser shortc
   assert.equal(prevented, 2)
   assert.equal(viewerShortcut(key, { ...dragging, draggingTimeline: false }), 'close')
 })
+
+test('a hung page times out, keeps its cursor and waits for a fresh gesture', async t => {
+  const { PAGE_TIMEOUT_MS } = await server.ssrLoadModule('/src/store/listing.ts')
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { listing, requests } = delayedListing()
+  const saved = { posts: [post('a')], cursor: 't3_a', phase: 'ready' }
+  listing.reset(space, saved)
+  const next = listing.load('auto')
+  t.mock.timers.tick(PAGE_TIMEOUT_MS - 1)
+  assert.equal(get(listing).busy, 'next')
+  t.mock.timers.tick(1)
+  await next
+  assert.equal(requests[0].signal.aborted, true)
+  assert.deepEqual(get(listing), { busy: null, list: { ...saved, phase: 'failed' } })
+  await listing.load('auto')
+  assert.equal(requests.length, 1)
+  const retry = listing.load('gesture')
+  assert.equal(requests[1].cursor, 't3_a')
+  requests[0].resolve([])
+  await flush()
+  assert.equal(get(listing).busy, 'next')
+  requests[1].resolve([post('b')])
+  await retry
+  t.mock.timers.tick(PAGE_TIMEOUT_MS)
+  assert.equal(requests[1].signal.aborted, false)
+  assert.deepEqual(get(listing).list.posts, [post('a'), post('b')])
+})
+
+test('a timed out refresh preserves the previous list and cancellation settles a hung reader', async t => {
+  const { PAGE_TIMEOUT_MS } = await server.ssrLoadModule('/src/store/listing.ts')
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { listing, requests } = delayedListing()
+  const saved = { posts: [post('a')], cursor: 't3_a', phase: 'ready' }
+  listing.reset(space, saved)
+  const refresh = listing.load('refresh')
+  t.mock.timers.tick(PAGE_TIMEOUT_MS)
+  assert.equal((await refresh).kept, true)
+  assert.deepEqual(get(listing), { busy: null, list: { ...saved, phase: 'paused' } })
+  const retry = listing.load('gesture')
+  listing.reset(space)
+  await retry
+  assert.equal(requests[1].signal.aborted, true)
+  const first = listing.load('auto')
+  t.mock.timers.tick(PAGE_TIMEOUT_MS)
+  await first
+  assert.deepEqual(get(listing), { busy: null, list: { posts: [], cursor: '', phase: 'failed' } })
+})
+
+test('a failed write retries the same value and a recovery writes only the latest edit', async () => {
+  let blocked = true, saved = '1'
+  const attempts = []
+  const storage = {
+    async get() { return { value: saved } },
+    async set({ value }) {
+      attempts.push(value)
+      if (blocked) throw Error('quota exceeded')
+      saved = value
+    }
+  }
+  const value = storedValue(storage, 'counter', 0, raw => raw)
+  await value.ready
+  value.set(2)
+  await flush()
+  assert.equal(saved, '1')
+  blocked = false
+  value.set(2)
+  await flush()
+  assert.equal(saved, '2')
+  blocked = true
+  value.set(3)
+  value.set(4)
+  await flush()
+  blocked = false
+  await value.retry()
+  await value.retry()
+  assert.equal(saved, '4')
+  assert.deepEqual(attempts, ['2', '2', '3', '4', '4'])
+})
+
+test('browser preferences keep the most recent failed write until storage recovers', async t => {
+  const { readPreference, writePreference, retryPreferences, webStorage } =
+    await server.ssrLoadModule('/src/utils/preferences.ts')
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  const data = new Map([['sort', 'best']])
+  let blocked = true
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+    getItem: key => data.get(key) ?? null,
+    setItem(key, value) {
+      if (blocked) throw Error('full')
+      data.set(key, value)
+    },
+    removeItem: key => data.delete(key)
+  } })
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, 'localStorage', original)
+    else delete globalThis.localStorage
+  })
+  writePreference('sort', 'hot')
+  writePreference('sort', 'new')
+  assert.equal(readPreference('sort'), 'new')
+  assert.equal(data.get('sort'), 'best')
+  blocked = false
+  retryPreferences()
+  assert.equal(data.get('sort'), 'new')
+  writePreference('sort', 'top')
+  retryPreferences()
+  assert.equal(data.get('sort'), 'top')
+  await webStorage.set({ key: 'theme.v2', value: 'dark' })
+  assert.equal(data.get('CapacitorStorage.theme.v2'), 'dark')
+  assert.deepEqual(await webStorage.get({ key: 'theme.v2' }), { value: 'dark' })
+  webStorage.remove('theme.v2')
+  assert.deepEqual(await webStorage.get({ key: 'theme.v2' }), { value: null })
+})
+
+test('the storage retry action flushes every failed key and leaves recovered keys alone', async t => {
+  const { webValue, retryStorage } = await server.ssrLoadModule('/src/store/persistence.ts')
+  const { toast, dismissToast } = await server.ssrLoadModule('/src/store/toast.ts')
+  const { webStorage } = await server.ssrLoadModule('/src/utils/preferences.ts')
+  t.after(dismissToast)
+  const data = new Map()
+  let blocked = true
+  t.mock.method(webStorage, 'get', async ({ key }) => {
+    if (blocked && key === 'history') throw Error('read blocked')
+    return { value: key === 'history' ? '["earlier"]' : null }
+  })
+  t.mock.method(webStorage, 'set', async ({ key, value }) => {
+    if (blocked) throw Error('full')
+    data.set(key, value)
+  })
+  const settings = webValue('settings', 0, raw => raw)
+  const history = webValue('history', [], raw => raw)
+  await Promise.all([settings.ready, history.ready])
+  settings.set(1)
+  history.update(items => ['latest', ...items])
+  await flush()
+  assert.equal(data.size, 0)
+  assert.equal(get(toast).action.label, '重试')
+  blocked = false
+  get(toast).action.run()
+  await flush()
+  assert.equal(data.get('settings'), '1')
+  assert.deepEqual(JSON.parse(data.get('history')), ['latest', 'earlier'])
+  data.set('settings', '2')
+  retryStorage()
+  await flush()
+  assert.equal(data.get('settings'), '2')
+})

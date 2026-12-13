@@ -28,7 +28,7 @@ jobs:
       - run: pnpm run format:check
       - run: pnpm run test:coverage
       - run: pnpm run test:scale
-      - run: pnpm run build:app
+      - run: pnpm run build
       - run: pnpm run report:size
       - run: pnpm exec playwright-core install --with-deps chromium-headless-shell webkit
       - name: Chromium

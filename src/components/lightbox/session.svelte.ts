@@ -63,6 +63,18 @@ export function createViewerSession(grid: ViewerGrid) {
     viewer.close()
   }
 
+  // A pending import or close owns local card indices. Wait until it settles.
+  // An open viewer can keep its keyed photo while the local index changes.
+  function trimPrefix(count: number) {
+    if (opening || restoreId || returningTo !== null) return false
+    if (lightboxIndex === null) return openedIndex === -1
+    if (openedIndex === -1 || lightboxIndex < count) return false
+    lightboxIndex -= count
+    openedIndex = Math.max(0, openedIndex - count)
+    openedInView = false
+    return true
+  }
+
   function hideViewer() {
     lightboxIndex = null
     feed.endViewer()
@@ -236,6 +248,7 @@ export function createViewerSession(grid: ViewerGrid) {
     open: openLightbox,
     close: closeLightbox,
     change: changePhoto,
+    trimPrefix,
     cancelPending: cancelPendingViewer
   }
 }

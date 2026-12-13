@@ -4,6 +4,7 @@
   import { onMount } from 'svelte'
   import { mountTheme } from '@store/theme'
   import { removeLegacyAvatars } from '@store/user'
+  import { retryStorage } from '@store/persistence'
   import Layout from './pages/_layout.svelte'
   import { provideNavigation } from '@utils/navigation.svelte'
 
@@ -19,6 +20,9 @@
   // Keep the feed mounted when only the subreddit or search changes.
   const load = $derived(pages[navigation.route.kind])
 </script>
+
+<svelte:window onfocus={retryStorage} onpagehide={retryStorage} />
+<svelte:document onvisibilitychange={retryStorage} />
 
 <Layout>
   {#await load() then page}
