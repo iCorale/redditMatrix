@@ -4,14 +4,21 @@ import { readFile } from './file'
 import { readable } from 'svelte/store'
 import { dropSource } from '../actions'
 import { checkAbort, loadBrowserImage, makeOverview, resizedJpeg, type BrowserPhoto } from './browser'
-import { decodeJpeg, type Jpeg } from './decode'
+import { decodeJpeg, decodePng, type createJpegViewport } from './decode'
 import { fitsOnCard, overviewDenominator, overviewSize, PHOTO_PRIORITY } from './grid'
-import { viewportStrips, type ViewportRegion } from './viewport'
+import type { ViewportRegion } from './viewport'
 
 export type { LargePhoto, Photo } from './cache'
 
 const touchDevice = (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0) ||
   (typeof matchMedia !== 'undefined' && matchMedia('(pointer: coarse)').matches)
+
+// A 14000 × 13000 RGBA surface alone would require 694 MiB. Keep the
+// regional decoder and defer native detail until zoom needs more pixels.
+export function restrictFullDecode(width: number, height: number) {
+  return touchDevice && width * height > 32_000_000
+}
+
 const CACHE_BYTES = (touchDevice ? 24 : 64) * 1024 * 1024
 const cache = createPhotoCache(CACHE_BYTES)
 const { entries, recentEntry } = cache
@@ -41,8 +48,11 @@ function browserPhoto(entry: Entry, signal: AbortSignal, file?: Blob): Promise<P
   return scheduleBrowser(entry, signal, async (): Promise<Photo> => {
     checkAbort(signal)
     const info = entry.cached?.info
-    if (file && entry.cached?.nativeJpeg && info?.width && info.height && (info.orientation ?? 1) === 1) {
-      const overview = await resizedJpeg(file, info.width, info.height, entry.targetWidth, signal)
+    if (file && entry.cached?.progressiveJpeg && info?.width && info.height && (info.orientation ?? 1) === 1) {
+      // A screen-sized overview can cover modest zooms without a native decode.
+      const limited = restrictFullDecode(info.width, info.height)
+      const target = limited ? undefined : entry.targetWidth
+      const overview = await resizedJpeg(file, info.width, info.height, target, signal)
       checkAbort(signal)
       if (overview) {
         entry.original = file
@@ -74,8 +84,10 @@ function browserPhoto(entry: Entry, signal: AbortSignal, file?: Blob): Promise<P
         return { kind: 'native', src }
       }
 
-      const overview = makeOverview(image, entry.targetWidth)
+      const limited = restrictFullDecode(width, height)
+      const overview = makeOverview(image, limited ? undefined : entry.targetWidth)
       if (!overview) {
+        if (limited) throw Error('图片过大，无法生成概览')
         entry.bytes += width * height * 4
         return { kind: 'native', src }
       }
@@ -98,6 +110,7 @@ function browserPhoto(entry: Entry, signal: AbortSignal, file?: Blob): Promise<P
 
 export async function loadDetailImage(photo: LargePhoto | BrowserPhoto, signal: AbortSignal) {
   checkAbort(signal)
+  if (restrictFullDecode(photo.width, photo.height)) clearIdlePhotos()
   // A live overview can still own the complete original. Use those bytes
   // first, including offline, without waiting for a second HTTP request.
   const entry = entries.get(photo.original)
@@ -132,66 +145,51 @@ async function prepare(entry: Entry, signal: AbortSignal): Promise<Photo> {
     entry.bytes = file.size + width * height * 4
     return { kind: 'native', src: URL.createObjectURL(file) }
   }
-  if (info.type !== 'jpg' || source.nativeJpeg) return browserPhoto(entry, signal, file)
+  const limited = restrictFullDecode(width, height)
+  const png = info.type === 'png' && limited
+  const jpeg = info.type === 'jpg' && (limited || !source.progressiveJpeg)
+  if (!png && !jpeg) return browserPhoto(entry, signal, file)
   const orientation = info.orientation && info.orientation <= 8 ? info.orientation : 1
   const header = { rawWidth: width, rawHeight: height, orientation }
   const targetWidth = entry.targetWidth
   let overview: Blob
   try {
-    overview = await scheduleOverview(entry, signal, () => decodeJpeg({ ...header, file, targetWidth }, signal))
+    const request = { ...header, file, targetWidth }
+    overview = await scheduleOverview(entry, signal, () => png ? decodePng(request, signal) : decodeJpeg(request, signal))
   } catch {
     checkAbort(signal)
     return browserPhoto(entry, signal, file)
   }
   checkAbort(signal)
   entry.original = file
-  const denominator = overviewDenominator(width, height)
+  const denominator = png ? 1 : overviewDenominator(width, height)
   const w = Math.ceil((orientation >= 5 ? height : width) / denominator)
   const h = Math.ceil((orientation >= 5 ? width : height) / denominator)
   const size = overviewSize(w, h, targetWidth)
   entry.pixels = size.width * size.height
   entry.idleBytes = overview.size
   entry.bytes = overview.size + 4 * entry.pixels
-  return { kind: 'large', ...header, original: entry.url, src: URL.createObjectURL(overview),
+  return { kind: 'large', format: png ? 'png' : 'jpg', ...header, original: entry.url, src: URL.createObjectURL(overview),
     width: orientation >= 5 ? height : width,
     height: orientation >= 5 ? width : height }
 }
 
-async function decodeViewport(jpeg: Jpeg, region: ViewportRegion, signal: AbortSignal) {
-  const patch = document.createElement('canvas')
-  patch.width = region.outputWidth
-  patch.height = region.outputHeight
-  try {
-    const ctx = patch.getContext('2d')!
-    for (const strip of viewportStrips(region)) {
-      checkAbort(signal)
-      const bitmap = await decodeJpeg(jpeg, signal, strip.crop)
-      try {
-        checkAbort(signal)
-        ctx.drawImage(bitmap, region.x - strip.crop.x, strip.offset, region.width, strip.sourceHeight,
-          0, strip.top, patch.width, strip.height)
-      } finally { bitmap.close() }
-    }
-    return patch
-  } catch (error) {
-    patch.width = patch.height = 0
-    throw error
-  }
-}
-
-export async function paintRegion(photo: LargePhoto, region: ViewportRegion, canvas: HTMLCanvasElement, signal: AbortSignal) {
+export async function paintRegion(photo: LargePhoto, region: ViewportRegion, canvas: HTMLCanvasElement,
+  signal: AbortSignal, jpeg: ReturnType<typeof createJpegViewport>) {
   const entry = entries.get(photo.original)
   const file = entry?.original ?? (await readFile(photo.original, signal)).file
   checkAbort(signal)
   if (entry?.result === photo) entry.original = file
-  const image = await decodeViewport({ ...photo, file }, region, signal)
+  const image = photo.format === 'png'
+    ? await decodePng({ ...photo, file }, signal, region)
+    : await jpeg.draw({ ...photo, file }, signal, region)
   try {
     checkAbort(signal)
     canvas.width = image.width
     canvas.height = image.height
     canvas.getContext('2d')!.drawImage(image, 0, 0)
   } finally {
-    image.width = image.height = 0
+    image.close()
   }
 }
 
@@ -249,6 +247,12 @@ export function photoDisplayError(url: string, src: string) {
   // If a canvas allocation fails under memory pressure, the browser can
   // still draw the original directly in the visible card or the lightbox.
   if (photo.kind === 'browser') {
+    if (restrictFullDecode(photo.width, photo.height)) {
+      releaseResult(entry)
+      entry.result = { kind: 'error', message: '图片过大，无法显示概览' }
+      entry.listeners.forEach((_, notify) => notify(entry.result!))
+      return
+    }
     const nativeSrc = entry.original ? URL.createObjectURL(entry.original) : src
     entry.pixels = photo.width * photo.height
     entry.bytes = (entry.original?.size ?? 0) + entry.pixels * 4

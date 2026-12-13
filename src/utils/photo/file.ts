@@ -6,7 +6,7 @@ const HEADER_LIMIT = 512 * 1024
 
 // imageSize has already found the JPEG dimensions in this prefix. Walk the
 // marker lengths so marker-like bytes in EXIF data cannot misclassify a photo.
-function requiresNativeJpeg(header: Uint8Array) {
+function isProgressiveJpeg(header: Uint8Array) {
   let pos = 2
   while (pos + 4 <= header.length && header[pos++] === 0xff) {
     while (header[pos] === 0xff) pos++
@@ -73,8 +73,8 @@ async function readImageBody(response: Response) {
       catch { throw Error('无法确认这张图片的尺寸') }
     }
     if (!(info.width > 0 && info.height > 0)) throw Error('无法确认这张图片的尺寸')
-    const nativeJpeg = info.type === 'jpg' && requiresNativeJpeg(header.subarray(0, used))
-    return { file: new Blob(parts, { type: response.headers.get('content-type') || '' }), info, nativeJpeg }
+    const progressiveJpeg = info.type === 'jpg' && isProgressiveJpeg(header.subarray(0, used))
+    return { file: new Blob(parts, { type: response.headers.get('content-type') || '' }), info, progressiveJpeg }
   } finally {
     void reader.cancel().catch(() => {})
     reader.releaseLock()

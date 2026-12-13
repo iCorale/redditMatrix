@@ -1,15 +1,11 @@
 export type JumpDir = 'up' | 'down'
-type JumpTarget = number | 'end' | 'wait'
+type JumpTarget = 'start' | 'end' | 'wait'
 type JumpStatus = 'idle' | 'preparing' | 'leaping' | 'ended'
-type Move = (distance: number | 'end', signal: AbortSignal) => Promise<boolean>
+type Move = (target: 'start' | 'end', signal: AbortSignal) => Promise<boolean>
 
-export const LEAP_SCREENS = 6
-
-// Both values are measured from the top of the viewport, in CSS pixels.
-export function jumpTarget(dir: JumpDir, bottom: number | null, vh: number, done: boolean): JumpTarget {
-  if (dir === 'up') return -vh * LEAP_SCREENS
-  if (bottom === null || bottom < vh * (LEAP_SCREENS + 1)) return done ? 'end' : 'wait'
-  return vh * LEAP_SCREENS
+export function jumpTarget(dir: JumpDir, remaining: number): JumpTarget {
+  if (dir === 'up') return 'start'
+  return remaining > 1 ? 'end' : 'wait'
 }
 
 // One instance per grid. Waiting can only change the button's appearance.
@@ -50,8 +46,8 @@ export function createJump(move: Move) {
     finishRequest() {
       if (status === 'preparing') status = 'idle'
     },
-    leaveEnd() {
-      if (status === 'ended') status = 'idle'
+    syncEnd(atBottom: boolean) {
+      if (status === 'idle' || status === 'ended') status = atBottom ? 'ended' : 'idle'
     },
     resume() { paused = false },
     cancel() { motion?.abort() }

@@ -3,7 +3,7 @@ import type { Jpeg } from './decode'
 import type { readFile } from './file'
 
 type Header = Omit<Jpeg, 'file'>
-export type LargePhoto = Header & { kind: 'large'; src: string; original: string; width: number; height: number }
+export type LargePhoto = Header & { kind: 'large'; format: 'jpg' | 'png'; src: string; original: string; width: number; height: number }
 export type Photo = BrowserPhoto | LargePhoto | { kind: 'native'; src: string } | { kind: 'error'; message: string }
 
 export type Entry = {

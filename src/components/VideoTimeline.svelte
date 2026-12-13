@@ -1,9 +1,11 @@
 <script lang="ts">
+  import type { Snippet } from 'svelte'
   import Play from '~icons/mdi/play'
   import Pause from '~icons/mdi/pause'
   import { beginDrag, moveDrag } from '@utils/videoScrub'
 
   interface Props {
+    controls?: Snippet
     title: string
     author?: string
     index: number
@@ -13,6 +15,7 @@
     duration: number
     paused: boolean
     hidden: boolean
+    clean: boolean
     seeking: boolean
     waiting: boolean
     onbegin: () => void
@@ -24,7 +27,7 @@
   }
 
   let {
-    title, author, index, count, done, time, duration, paused, hidden, seeking, waiting,
+    controls, title, author, index, count, done, time, duration, paused, hidden, clean, seeking, waiting,
     onbegin, onend, onfollow, onseek, ontoggle, onwake
   }: Props = $props()
 
@@ -117,9 +120,9 @@
 
 <svelte:window onblur={cancel} onresize={cancel} />
 
-<div class="dock" class:quiet class:active={preview !== null}
+<div class="dock" inert={clean} class:quiet class:active={preview !== null}
     style:--position={position * 100 + '%'} onfocusin={onwake}>
-  <div class="details" class:off={preview !== null}>
+  <div class="details" class:compact={!!controls} class:off={preview !== null}>
     <button type="button" aria-label={paused ? '播放' : '暂停'} onclick={ontoggle}>
       {#if paused}<Play />{:else}<Pause />{/if}
     </button>
@@ -128,6 +131,9 @@
       <span>{author ? author + ' · ' : ''}{index + 1}/{count}{done ? '' : '+'}</span>
     </div>
     <span class="time">{clock(time)} <span>/ {ready ? clock(Math.round(duration)) : '--:--'}</span></span>
+    {#if controls}
+      <div class="playback-tools">{@render controls()}</div>
+    {/if}
   </div>
   <div class="scrub" bind:this={rail}
     role="slider" tabindex={ready ? 0 : -1} aria-label="播放进度"
@@ -173,6 +179,8 @@
     -webkit-user-select: none;
     font-variant-numeric: tabular-nums;
     pointer-events: none;
+    transition: opacity 150ms;
+    &[inert] { opacity: 0; }
     &::before {
       content: '';
       position: absolute;
@@ -193,6 +201,20 @@
       button { pointer-events: none; }
     }
   }
+  .details.compact {
+    display: grid;
+    grid-template-columns: 44px minmax(0, 1fr) auto;
+    gap: 0 4px;
+    .credit { grid-area: 1 / 1 / 2 / -1; margin: 0 0 4px 9px; }
+    .time { font-variant-numeric: tabular-nums; }
+    &.off .playback-tools,
+    .quiet:not(:focus-within) & .playback-tools { visibility: hidden; }
+  }
+  .playback-tools {
+    display: flex;
+    align-items: center;
+    pointer-events: auto;
+  }
   button {
     display: grid;
     place-items: center;
@@ -203,7 +225,7 @@
     border-radius: 50%;
     background: transparent;
     color: inherit;
-    font-size: 26px;
+    :global(svg) { width: 22px; height: 22px; }
     cursor: pointer;
     pointer-events: auto;
     &:hover { background: rgb(255 255 255 / 14%); }

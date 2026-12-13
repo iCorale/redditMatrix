@@ -7,6 +7,7 @@ export interface PhotoView {
   readonly box?: HTMLDivElement
   readonly viewport?: HTMLDivElement
   readonly large?: { width: number; height: number }
+  readonly huge: boolean
   readonly loaded: boolean
   readonly width: number
   readonly height: number
@@ -28,7 +29,7 @@ export function createPhotoZoom(view: PhotoView) {
   const sourceWidth = $derived(imgLoaded ? large?.width ?? intrinsicWidth(imgEl) : 0)
   const sourceHeight = $derived(imgLoaded ? large?.height ?? intrinsicHeight(imgEl) : 0)
   const levels = $derived(zoomLevels(
-    sourceWidth, sourceHeight, view.width, view.height, view.ratio, zoomWidth, imgLoaded, !!large, pixelBudget
+    sourceWidth, sourceHeight, view.width, view.height, view.ratio, zoomWidth, imgLoaded, !!large, pixelBudget, view.huge
   ))
 
   const {

@@ -31,6 +31,7 @@ export function createViewerSession(grid: ViewerGrid) {
   let returningTo = $state<number | null>(null)
   let Lightbox = $state.raw<Viewer>()
   let opening = $state(false)
+  let openingMessage = $state('')
   let lightboxIndex = $state<number | null>(null)
   let openedIndex = $state(-1)
   let openedInView = false
@@ -59,7 +60,7 @@ export function createViewerSession(grid: ViewerGrid) {
     // A viewer entry was pushed on top of the same feed. Consume it like Esc,
     // without fetching extra pages or picking an unrelated image by index.
     if (!viewer.current()) return
-    showToast('未能恢复上次查看的图片')
+    showToast('未能恢复上次查看的内容')
     viewer.close()
   }
 
@@ -86,6 +87,7 @@ export function createViewerSession(grid: ViewerGrid) {
     openedIndex = -1
     hideViewer()
     opening = false
+    openingMessage = ''
     restoreId = undefined
   }
 
@@ -119,6 +121,10 @@ export function createViewerSession(grid: ViewerGrid) {
     // Back, Escape or a different grid takes precedence over an in-flight import.
     if (!Lightbox) {
       opening = true
+      openingMessage = ''
+      const notice = setTimeout(() => {
+        if (version === viewVersion) openingMessage = grid.posts[index]?.embedUrl ? '正在打开视频…' : '正在打开图片…'
+      }, 180)
       try {
         const module = await import('@components/Lightbox.svelte')
         if (version !== viewVersion) return
@@ -129,7 +135,11 @@ export function createViewerSession(grid: ViewerGrid) {
         showToast('查看器加载失败', { label: '重新加载', run: () => location.reload() })
         return
       } finally {
-        if (version === viewVersion) opening = false
+        clearTimeout(notice)
+        if (version === viewVersion) {
+          opening = false
+          openingMessage = ''
+        }
       }
     }
     if (!viewer.sameFeed()) return
@@ -241,6 +251,7 @@ export function createViewerSession(grid: ViewerGrid) {
   return {
     get component() { return Lightbox },
     get opening() { return opening },
+    get openingMessage() { return openingMessage },
     get index() { return lightboxIndex },
     get active() { return openedIndex !== -1 },
     get returningTo() { return returningTo },

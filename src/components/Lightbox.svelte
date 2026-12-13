@@ -10,14 +10,13 @@
   import MagnifyMinus from '~icons/mdi/magnify-minus-outline'
   import VolumeOff from '~icons/mdi/volume-off'
   import VolumeHigh from '~icons/mdi/volume-high'
-  import Fullscreen from '~icons/mdi/fullscreen'
   import Caption from './lightbox/Caption.svelte'
   import Navigation from './lightbox/Navigation.svelte'
   import { createViewerHints } from './lightbox/hints.svelte'
 
   import { getRedgifsMedia, peekRedgifsMedia, redgifsSlug, sharpCover } from '@utils/api'
   import type { Post } from '@utils/feed/model'
-  import { releaseImage } from '@utils/actions'
+  import { guardMediaTouch, releaseImage } from '@utils/actions'
   import { readPreference, writePreference } from '@utils/preferences'
   import VideoPlayer from './VideoPlayer.svelte'
   import { viewerEdge, type PagePhase, type RequestKind } from '@utils/feed/paging'
@@ -29,7 +28,7 @@
   import { videoSource } from '@utils/videoSource'
   import { drawOverview, intrinsicWidth, intrinsicHeight, type PhotoSurface } from '@utils/photo/browser'
   import { PHOTO_PRIORITY } from '@utils/photo/grid'
-  import { watchPhoto, retryPhoto, photoDisplayError } from '@utils/photo/photos'
+  import { watchPhoto, retryPhoto, photoDisplayError, restrictFullDecode } from '@utils/photo/photos'
   import PhotoDetail from './PhotoDetail.svelte'
   import { showToast } from '@store/toast.svelte'
 
@@ -64,6 +63,7 @@
   const photoStore = $derived(watchPhoto(embedUrl ? '' : url, PHOTO_PRIORITY.lightbox))
   const photo = $derived($photoStore)
   const large = $derived(photo?.kind === 'large' || photo?.kind === 'browser' ? photo : undefined)
+  const huge = $derived(!!large && restrictFullDecode(large.width, large.height))
   let detailView = $state.raw<ReturnType<typeof PhotoDetail>>()
   let detailFailed = $state(false)
   let pageVisible = $state(!document.hidden)
@@ -75,7 +75,6 @@
   let videoUrl = $state('')
   let posterUrl = $state('')
   const SOUND_KEY = 'redditMatrix:sound'
-  const SWIPED_KEY = 'redditMatrix:lightbox:swiped'
   const KEYS_HINT_KEY = 'redditMatrix:hint:lightbox-keys'
 
   function readFlag(key: string) {
@@ -87,8 +86,11 @@
   }
 
   let soundOn = $state(readFlag(SOUND_KEY))
-  /** After the first swipe the touch arrows give way to the gesture. */
-  let swipedOnce = $state(readFlag(SWIPED_KEY))
+  const audible = $derived(soundOn && !player?.status.blocked)
+  let rate = $state(1)
+  let rateLocked = $state(false)
+  const boosting = $derived(player?.status.boosting ?? false)
+  const lockProgress = $derived(player?.status.lockProgress ?? 0)
 
   // ── Share / copy ──────────────────────────────────────────────────────────
   async function copyLink() {
@@ -210,7 +212,7 @@
     // A closing session can reject a move. Its keyed image then stays
     // mounted and will never fire another load event.
     if (!onindexchange(index)) return
-    if (!finePointer && posts[index]?.embedUrl) chromeHidden = false
+    if (clean || (!finePointer && posts[index]?.embedUrl)) reveal()
     imgLoaded = false
     smallPhoto = false
     zoomOut()
@@ -225,6 +227,7 @@
     get box() { return photoBox },
     get viewport() { return scrollContainer },
     get large() { return large },
+    get huge() { return huge },
     get loaded() { return imgLoaded },
     get width() { return viewW },
     get height() { return viewH },
@@ -235,12 +238,7 @@
     get count() { return posts.length },
     get index() { return currentIndex },
     go, close, hitEdge,
-    toggleChrome() { chromeHidden = !chromeHidden },
-    recordSwipe() {
-      if (swipedOnce) return
-      swipedOnce = true
-      writeFlag(SWIPED_KEY, true)
-    }
+    toggleChrome() { chromeHidden = !chromeHidden }
   }
   const zoom = createPhotoZoom(view)
   const {
@@ -265,11 +263,26 @@
   }
 
   // ── Controls hide on a tap (touch) or after the mouse rests (desktop) ─────
+  // Explicit clean mode also hides the scrub rail and stays on during mouse movement.
+  let clean = $state(false)
   let chromeHidden = $state(false)
   let idleTimer: ReturnType<typeof setTimeout> | undefined
   const finePointer =
     typeof window !== 'undefined' && window.matchMedia('(hover: hover) and (pointer: fine)').matches
   const canShare = !finePointer && typeof navigator !== 'undefined' && typeof navigator.share === 'function'
+
+  function reveal() {
+    clean = false
+    chromeHidden = false
+    wake()
+  }
+
+  function toggleClean() {
+    if (clean) return reveal()
+    if (draggingTimeline || videoError) return
+    overlayEl.focus({ preventScroll: true })
+    clean = true
+  }
 
   function wake(event?: MouseEvent) {
     if (!finePointer) return
@@ -277,16 +290,14 @@
     clearTimeout(idleTimer)
     const target = event?.target
     if (draggingTimeline || (target instanceof Element && target.closest('.scrub'))) return
-    if (target instanceof Element && target.closest('button:not(.nav-zone), a, .caption')) return
+    if (target instanceof Element && target.closest('button:not(.nav-zone), select, a, .caption')) return
     idleTimer = setTimeout(() => {
       chromeHidden = true
     }, 2800)
   }
 
-  const chromeOff = $derived(chromeHidden || touch.revealing)
-  // A mouse gets whole side strips to click. Clips keep plain arrows so the strips never cover the scrub bar.
-  const useZones = $derived(finePointer && !embedUrl)
-  const arrowsHidden = $derived(!finePointer && swipedOnce)
+  const dockControls = $derived(!finePointer || viewW < 720)
+  const chromeOff = $derived(clean || chromeHidden || touch.revealing || (boosting && lockProgress > 0))
   const hints = createViewerHints(() => isZoomed ? undefined : edge)
   const showCaption = $derived(!!current && !embedUrl)
 
@@ -327,18 +338,19 @@
   })
 
   function handleKeydown(event: KeyboardEvent) {
+    if (event.target instanceof HTMLSelectElement && !['Escape', 'm', 'M'].includes(event.key)) return
     const action = viewerShortcut(event, { draggingTimeline, isZoomed, photo: !embedUrl, video: playback === 'video' })
     if (!action) return
     if (!draggingTimeline) wake()
     switch (action) {
       case 'cancel': player?.cancelDrag(); break
       case 'fit': zoomOut(); break
-      case 'close': close(); break
+      case 'close': if (clean) reveal(); else close(); break
       case 'zoom': toggleZoom(); break
       case 'copy': void copyLink(); break
       case 'post': openPost(); break
       case 'mute': player?.toggleSound(); break
-      case 'fullscreen': player?.enterFullscreen(); break
+      case 'clean': toggleClean(); break
       case 'play': player?.togglePlay(); break
       case 'prev': prev(); break
       case 'next': next(); break
@@ -355,13 +367,34 @@
   onresize={resizeMedia}
 />
 
+{#snippet playbackControls()}
+  {#if rateLocked}
+    <button type="button" class="icon-btn speed locked" onclick={() => rateLocked = false}
+      title="解锁倍速，恢复 {rate}×" aria-label="解锁倍速，恢复 {rate}×">2x</button>
+  {:else}
+    <select class="icon-btn speed" aria-label="播放速度" title="播放速度 · 长按 2×，下滑锁定"
+      value={boosting ? 2 : rate} onchange={event => rate = Number(event.currentTarget.value)}>
+      {#each [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2] as speed}
+        <option value={speed}>{speed}×</option>
+      {/each}
+    </select>
+  {/if}
+  <button class="icon-btn" onclick={() => player?.toggleSound()} title={audible ? '静音 (M)' : '打开声音 (M)'} aria-label={audible ? '静音' : '打开声音'}>
+    {#if audible}<VolumeHigh />{:else}<VolumeOff />{/if}
+  </button>
+  <button type="button" class="icon-btn" onclick={toggleClean} title="清屏 (F) · 轻点画面恢复" aria-label="清屏">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" aria-hidden="true">
+      <path d="M13 11l8-8m-7 0h7v7M11 13l-8 8m0-7v7h7" />
+    </svg>
+  </button>
+{/snippet}
+
 <div
-  class="overlay"
+  class="overlay media-surface"
+  use:guardMediaTouch
   class:has-timeline={playback === 'video' && !videoError}
   class:chrome-off={chromeOff || draggingTimeline}
   class:idle={chromeHidden && finePointer}
-  class:arrows-hidden={arrowsHidden}
-  class:corner-arrows={!useZones && !arrowsHidden}
   role="dialog"
   aria-modal="true"
   aria-label={title || '查看图片'}
@@ -390,17 +423,12 @@
   {/if}
 
   {#if !isZoomed}
-    <Navigation {useZones} atStart={currentIndex <= 0} {edge} {prev} {next} />
+    <Navigation showArrows={finePointer && !clean} useZones={!embedUrl} atStart={currentIndex <= 0} {edge} {prev} {next} />
   {/if}
 
-  <div class="top-actions chrome">
+  <div class="top-actions chrome" inert={clean}>
     {#if playback === 'video'}
-      <button class="icon-btn" onclick={() => player?.toggleSound()} title={soundOn ? '静音 (M)' : '打开声音 (M)'} aria-label={soundOn ? '静音' : '打开声音'}>
-        {#if soundOn}<VolumeHigh />{:else}<VolumeOff />{/if}
-      </button>
-      <button class="icon-btn" onclick={() => player?.enterFullscreen()} title="全屏 (F)" aria-label="全屏">
-        <Fullscreen />
-      </button>
+      {#if !dockControls}{@render playbackControls()}{/if}
     {:else if !embedUrl}
       <button class="icon-btn original-size" class:active={originalSize}
         disabled={!imgLoaded || (!isZoomed && originalSize)} aria-label="1:1 原始大小" aria-pressed={originalSize}
@@ -430,17 +458,19 @@
       <Reddit />
     </a>
   </div>
-  <button class="icon-btn close-btn chrome" onclick={() => close()} title="关闭 (Esc)" aria-label="关闭">
+  <button class="icon-btn close-btn chrome" inert={clean} onclick={() => close()} title="关闭 (Esc)" aria-label="关闭">
     <Close />
   </button>
 
-  {#if detailFailed}
-    <div class="detail-error" role="status">细节加载失败
-      <button type="button" onclick={() => { detailFailed = false; detailView?.retry() }}>重新加载细节</button>
+  {#if isZoomed && !touch.previewing && detailFailed}
+    <div class="detail-error" role="status">原图细节加载失败
+      <button type="button" onclick={() => { detailFailed = false; detailView?.retry() }}>重试</button>
     </div>
   {/if}
 
-  {#if hints.text}
+  {#if isZoomed && huge && !touch.previewing && detailView?.status.loading}
+    <div class="hint refining" role="status">正在加载原图细节</div>
+  {:else if hints.text}
     <div class="hint" class:edge-notice={hints.edgeHint} role="status">{hints.text}</div>
   {/if}
 
@@ -464,18 +494,21 @@
     onpointerup={panEnd}
     onpointercancel={panEnd}
   >
-    {#if embedUrl && playback === 'video'}
-      {#key current.id}
-        <VideoPlayer bind:this={player} {soundOn}
-          {videoUrl} {posterUrl} {current} currentIndex={offset + currentIndex} count={offset + posts.length} {done}
-          {finePointer} hidden={chromeOff}
-          onsound={(enabled, source) => {
-            soundOn = enabled
-            if (source === 'user') writeFlag(SOUND_KEY, enabled)
-          }}
-          onbegin={() => clearTimeout(idleTimer)}
-          onwake={() => wake()} onreveal={() => { chromeHidden = false; wake() }} />
-      {/key}
+    {#if embedUrl && playback !== 'iframe'}
+      {#if !videoUrl}<div class="spinner"></div>{/if}
+      <VideoPlayer bind:this={player} {soundOn} {rateLocked} rate={rateLocked ? 2 : rate}
+        {videoUrl} {posterUrl} {current} currentIndex={offset + currentIndex} count={offset + posts.length} {done}
+        {finePointer} {clean} hidden={chromeOff} controls={dockControls ? playbackControls : undefined}
+        onsound={enabled => {
+          soundOn = enabled
+          writeFlag(SOUND_KEY, enabled)
+        }}
+        onhold={() => { touch.cancelTouch(); markGesture() }}
+        onlock={() => { rateLocked = true; chromeHidden = false; wake() }}
+        onreset={() => { rateLocked = false; rate = 1 }}
+        ontogglechrome={view.toggleChrome}
+        onbegin={() => clearTimeout(idleTimer)}
+        onwake={() => wake()} onreveal={reveal} />
     {:else if embedUrl && playback === 'iframe'}
       <iframe
         src={embedUrl}
@@ -487,8 +520,6 @@
         sandbox="allow-scripts allow-same-origin"
         class="embed-frame"
       ></iframe>
-    {:else if embedUrl}
-      <div class="spinner"></div>
     {:else}
       {#if photo?.kind === 'error'}
         <div class="photo-error" role="status">
@@ -532,7 +563,8 @@
                 />
               {/if}
               {#if large && imgLoaded && imgEl && scrollContainer && pageVisible && (isZoomed || large.width * large.height <= 32_000_000)}
-                <PhotoDetail bind:this={detailView} photo={large} image={imgEl} viewport={scrollContainer} onFailure={() => detailFailed = true} />
+                <PhotoDetail bind:this={detailView} photo={large} image={imgEl} viewport={scrollContainer}
+                  suspended={touch.previewing} onFailure={() => detailFailed = true} />
               {/if}
             </div>
           {/key}
@@ -542,8 +574,7 @@
   </div>
 
   {#if showCaption}
-    <Caption {posts} {offset} {currentIndex} {done} zoomed={isZoomed} hidden={chromeOff}
-      cornerArrows={!useZones && !arrowsHidden} />
+    <Caption {posts} {offset} {currentIndex} {done} zoomed={isZoomed} hidden={chromeOff} />
   {/if}
 </div>
 
@@ -561,6 +592,12 @@
     overscroll-behavior: none;
     outline: none;
     /* 视频在这一层里面。给它做淡入或位移，iPhone 上画面会黑。 */
+  }
+
+  .has-timeline {
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
   }
 
   /* ── Blurred background (behind everything) ── */
@@ -591,7 +628,15 @@
     z-index: 5;
   }
   .photo-error button, .detail-error button { min-height: 44px; color: inherit; padding: 0.5rem 0.8rem; background: none; border: 0; cursor: pointer; }
-  .detail-error { position: absolute; bottom: 12%; background: #222; padding: 0.5rem; border-radius: 0.5rem; }
+  .detail-error {
+    position: absolute;
+    bottom: 12%;
+    background: rgb(20 20 20 / 90%);
+    padding: 0.75rem;
+    border-radius: 0.8rem;
+    font-size: 0.875rem;
+    button { font-weight: 600; }
+  }
 
   /* ── Scroll / content container ── */
   .img-wrap {
@@ -684,66 +729,95 @@
   }
   @keyframes spin { to { transform: rotate(360deg); } }
 
-  /* Dark glass reads on bright skies and snow as well as on night shots. */
   .overlay {
-    --lb-glass: rgb(14 14 16 / 0.46);
-    --lb-glass-hover: rgb(44 44 48 / 0.66);
-    --lb-line: rgb(255 255 255 / 0.16);
-    --lb-btn: 2.5rem;
+    --lb-glass: rgb(30 30 32 / 40%);
+    --lb-glass-hover: rgb(44 44 48 / 64%);
+    --lb-line: rgb(255 255 255 / 8%);
+    --lb-btn: 36px;
+    --lb-inset: 0px;
+    --lb-top: calc(10px + env(safe-area-inset-top));
+    --lb-right: calc(12px + env(safe-area-inset-right));
   }
-
   @media (pointer: coarse) {
-    .overlay { --lb-btn: 2.75rem; }
+    .overlay {
+      --lb-btn: 44px;
+      --lb-inset: 3px;
+    }
   }
 
   .has-timeline.chrome-off .hint:not(.edge-notice) { display: none; }
 
-  /* ── Top buttons: actions on the right, close beside them (left on touch) ── */
-  /* Actions share one capsule; close stands apart at the capsule's height. */
-  .top-actions {
+  /* The glass is inset so its visible size is independent of the tap target. */
+  .top-actions, .close-btn {
     position: fixed;
-    top: calc(0.6rem + env(safe-area-inset-top));
-    right: calc(0.6rem + var(--lb-btn) + 0.35rem + 2px + 0.5rem);
+    top: var(--lb-top);
     z-index: 10;
-    display: flex;
-    gap: 0.1rem;
-    padding: 0.175rem;
-    border: 1px solid var(--lb-line);
-    border-radius: 999px;
-    background: var(--lb-glass);
-    backdrop-filter: blur(12px) saturate(1.5);
-    -webkit-backdrop-filter: blur(12px) saturate(1.5);
-    box-shadow: 0 4px 16px rgb(0 0 0 / 0.25);
-    transition: opacity 0.25s;
     animation: enter 0.18s ease;
-
-    .icon-btn {
-      border-color: transparent;
-      background: transparent;
-      box-shadow: none;
-      backdrop-filter: none;
-      -webkit-backdrop-filter: none;
-      @media (hover: hover) and (pointer: fine) {
-        &:hover:not(:disabled, .active) { background: rgb(255 255 255 / 0.14); }
-      }
-      &.active { background: var(--accent-gradient); }
+    &::before {
+      content: '';
+      position: absolute;
+      inset: var(--lb-inset);
+      z-index: -1;
+      border-radius: 999px;
+      background: var(--lb-glass);
+      backdrop-filter: blur(14px) saturate(1.3);
+      -webkit-backdrop-filter: blur(14px) saturate(1.3);
+      pointer-events: none;
     }
-    .original-size { font: 600 0.85rem/1 var(--font-sans); font-variant-numeric: tabular-nums; }
   }
 
-  .icon-btn.close-btn {
-    position: fixed;
-    top: calc(0.6rem + env(safe-area-inset-top));
-    right: 0.6rem;
-    z-index: 10;
-    width: calc(var(--lb-btn) + 0.35rem + 2px);
-    height: calc(var(--lb-btn) + 0.35rem + 2px);
-    animation: enter 0.18s ease;
+  .top-actions {
+    right: calc(var(--lb-right) + var(--lb-btn) + 8px);
+    display: flex;
+    transition: opacity 0.25s;
+    .original-size { font: 600 13px/1 var(--font-sans); font-variant-numeric: tabular-nums; }
   }
-
+  .close-btn { right: var(--lb-right); }
   @media (pointer: coarse) {
-    .top-actions { right: 0.6rem; }
-    .icon-btn.close-btn { right: auto; left: 0.6rem; }
+    .top-actions { right: var(--lb-right); }
+    .close-btn { right: auto; left: calc(12px + env(safe-area-inset-left)); }
+  }
+
+  .icon-btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: var(--lb-btn);
+    height: var(--lb-btn);
+    box-sizing: border-box;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: none;
+    color: white;
+    cursor: pointer;
+    transition: opacity 0.15s, background 0.15s;
+    text-decoration: none;
+    :global(svg) { width: 19px; height: 19px; }
+    &:disabled { opacity: 0.38; cursor: default; }
+    &.active {
+      background: rgb(255 255 255 / 22%);
+      background-clip: content-box;
+      padding: calc(2px + var(--lb-inset));
+    }
+    @media (hover: hover) and (pointer: fine) {
+      &:hover:not(:disabled, .active) { background: rgb(255 255 255 / 14%); }
+    }
+  }
+  .icon-btn.speed {
+    appearance: none;
+    width: 48px;
+    text-align: center;
+    text-align-last: center;
+    font: 600 14px/1 var(--font-sans);
+    color-scheme: dark;
+    border-radius: 2rem;
+  }
+  :global(.playback-tools) .icon-btn {
+    width: 44px;
+    height: 44px;
+    &.speed { width: 50px; font-size: 16px; }
+    :global(svg) { width: 20px; height: 20px; }
   }
 
   .overlay.idle,
@@ -772,36 +846,10 @@
     animation: hintIn 0.22s var(--ease-out);
   }
 
+  .hint.refining { animation-delay: 400ms; animation-fill-mode: backwards; }
+
   @keyframes hintIn {
     from { opacity: 0; transform: translate(-50%, -6px); }
-  }
-
-  .icon-btn {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    width: var(--lb-btn);
-    height: var(--lb-btn);
-    box-sizing: border-box;
-    border: 1px solid var(--lb-line);
-    border-radius: 50%;
-    background: var(--lb-glass);
-    backdrop-filter: blur(12px) saturate(1.5);
-    -webkit-backdrop-filter: blur(12px) saturate(1.5);
-    box-shadow: 0 4px 16px rgb(0 0 0 / 0.25);
-    color: #fff;
-    font-size: 1.15rem;
-    cursor: pointer;
-    transition: opacity 0.15s, background 0.15s;
-    text-decoration: none;
-
-    &.close-btn:hover { background: var(--lb-glass-hover); }
-    &:disabled { opacity: 0.35; cursor: default; }
-    &.active { background: var(--accent-gradient); color: var(--on-accent); }
-  }
-
-  @media (pointer: coarse) {
-    .icon-btn { font-size: 1.25rem; }
   }
 
   /* Tap (touch) or a resting mouse (desktop) hides everything but the picture. */

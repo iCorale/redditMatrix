@@ -1,3 +1,4 @@
+import { png } from './support/png.mjs'
 import assert from 'node:assert/strict'
 import { setImmediate as flush, setTimeout as delay } from 'node:timers/promises'
 import { after, before, test } from 'node:test'
@@ -177,19 +178,18 @@ test('a card keeps a screen-sized sample of a large original', () => {
 test('a large portrait fills a 3x display without lowering the JPEG sampling level', () => {
   const view = { left: 0, top: 0, right: 390, bottom: 844, width: 390, height: 844 }
   const image = { left: -293, top: -228, right: 682, bottom: 1072, width: 975, height: 1300 }
-  const region = viewport.viewportRegion(9000, 12000, image, view, 3, 64)
+  const region = viewport.viewportRegion(9000, 12000, image, view, 3, 0)
   assert.equal(region.denominator, 2)
   assert.deepEqual([region.outputWidth, region.outputHeight], [1170, 2532])
   assert.ok(region.width * region.height > viewport.MAX_PATCH_PIXELS)
   assert.equal(image.left + region.x * image.width / 4500, 0)
-  let rows = 0
-  for (const strip of viewport.viewportStrips(region)) {
-    assert.ok(strip.crop.width * strip.crop.height <= viewport.MAX_PATCH_PIXELS)
-    assert.equal(strip.top, rows)
-    assert.ok(Math.abs(strip.crop.y + strip.offset - region.y - rows * region.height / region.outputHeight) < 1e-8)
-    rows += strip.height
-  }
-  assert.equal(rows, region.outputHeight)
+  assert.ok(region.outputWidth * region.outputHeight <= viewport.MAX_PATCH_PIXELS)
+  const padded = viewport.viewportRegion(9000, 12000, image, view, 3, 64)
+  assert.equal(padded.denominator, region.denominator)
+  assert.equal(image.left + padded.x * image.width / 4500, -32)
+  assert.deepEqual([padded.outputWidth, padded.outputHeight], [1362, 2724])
+  assert.ok(padded.outputWidth > region.outputWidth && padded.outputHeight > region.outputHeight)
+  assert.ok(padded.outputWidth * padded.outputHeight <= viewport.MAX_PATCH_PIXELS)
 })
 
 const TINY_JPEG = Uint8Array.from([
@@ -664,4 +664,26 @@ test('a predicted download counts lower-priority decodes from the same batch', a
   gate.resolve()
   await flush()
   assert.deepEqual(requests, [predicted.url])
+})
+
+test('PNG scanlines reconstruct all five filters before cropping and preserve alpha', async () => {
+  const { pngPixels } = await server.ssrLoadModule('/src/utils/photo/png.ts')
+  const rawWidth = 3, rawHeight = 5
+  // All five rows represent the same three grayscale values, 20/60/80.
+  const file = new Blob([png(rawWidth, rawHeight, 0, Buffer.from([
+    0, 20, 60, 80,
+    1, 20, 40, 20,
+    2, 0, 0, 0,
+    3, 10, 20, 10,
+    4, 0, 0, 0
+  ]))])
+  const region = { x: 1, y: 0, width: 2, height: 5, denominator: 1, outputWidth: 2, outputHeight: 5 }
+  const image = await pngPixels({ file, rawWidth, rawHeight, region })
+  assert.deepEqual([...image.pixels], Array(5).fill([60, 60, 60, 255, 80, 80, 80, 255]).flat())
+  const rgba = new Blob([png(2, 1, 6, Buffer.from([0, 255, 0, 0, 255, 0, 0, 255, 0]))])
+  const result = await pngPixels({ file: rgba, rawWidth: 2, rawHeight: 1, targetWidth: 1 })
+  assert.deepEqual([...result.pixels], [255, 0, 0, 128])
+  await assert.rejects(pngPixels({ file: file.slice(0, -18), rawWidth, rawHeight }))
+  await assert.rejects(pngPixels({ file, rawWidth: 10, rawHeight }))
+  await assert.rejects(pngPixels({ file, rawWidth, rawHeight, region: { ...region, outputWidth: 1000000 } }))
 })

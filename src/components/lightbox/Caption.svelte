@@ -11,16 +11,15 @@
     done: boolean
     zoomed: boolean
     hidden: boolean
-    cornerArrows: boolean
   }
 
-  let { posts, offset, currentIndex, done, zoomed, hidden, cornerArrows }: Props = $props()
+  let { posts, offset, currentIndex, done, zoomed, hidden }: Props = $props()
   const current = $derived(posts[currentIndex])
   const title = $derived(current.title)
   const gallery = $derived(galleryAt(posts, currentIndex))
 </script>
 
-<div class="caption chrome" class:zoomed class:concealed={hidden} class:corner-arrows={cornerArrows}>
+<div class="caption chrome" class:zoomed class:concealed={hidden}>
   <div class="text">
     {#if title}<p class="title">{title}</p>{/if}
     {#if gallery || current.author || current.score != null || current.comments != null || current.createdAt}
@@ -112,10 +111,6 @@
     letter-spacing: 0.04em;
   }
   @media (max-width: 720px) {
-    .caption.corner-arrows {
-      padding-left: 4.25rem;
-      padding-right: 4.25rem;
-    }
     .caption {
       flex-direction: column;
       align-items: center;

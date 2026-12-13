@@ -24,11 +24,37 @@ export function dropSource(img: HTMLImageElement) {
   img.src = ''
 }
 
+// Delegate once per surface. Let native scrolling and pinch gestures begin
+// normally, but keep a touch hold from launching the browser's copy menu.
+export function guardMediaTouch(node: HTMLElement) {
+  if (!navigator.maxTouchPoints && !matchMedia('(any-pointer: coarse)').matches) return
+  let touch = matchMedia('(pointer: coarse)').matches
+  function remember(event: PointerEvent) {
+    touch = event.pointerType === 'touch'
+  }
+  function prevent(event: Event) {
+    if (touch || (event instanceof PointerEvent && event.pointerType === 'touch')) event.preventDefault()
+  }
+  node.addEventListener('pointerdown', remember, true)
+  node.addEventListener('contextmenu', prevent, true)
+  node.addEventListener('selectstart', prevent, true)
+  node.addEventListener('dragstart', prevent, true)
+  return {
+    destroy() {
+      node.removeEventListener('pointerdown', remember, true)
+      node.removeEventListener('contextmenu', prevent, true)
+      node.removeEventListener('selectstart', prevent, true)
+      node.removeEventListener('dragstart', prevent, true)
+    }
+  }
+}
+
 export function longpress(
   node: HTMLElement,
   { callback, delay = 700 }: { callback: () => void; delay?: number }
 ) {
   let pressed = false
+  let x = 0, y = 0
   let timer: ReturnType<typeof setTimeout> | undefined
 
   function cancelTimer() {
@@ -40,11 +66,18 @@ export function longpress(
     cancelTimer()
     if (event.touches.length !== 1 || (event.target instanceof Element && event.target.closest('button'))) return
     pressed = false
+    x = event.touches[0].clientX
+    y = event.touches[0].clientY
     timer = setTimeout(() => {
       timer = undefined
       pressed = true
       callback()
     }, delay)
+  }
+
+  function move(event: TouchEvent) {
+    const point = event.touches[0]
+    if (event.touches.length !== 1 || Math.hypot(point.clientX - x, point.clientY - y) > 10) cancelTimer()
   }
 
   function end(event: TouchEvent) {
@@ -54,22 +87,16 @@ export function longpress(
     cancelTimer()
   }
 
-  function contextMenu(event: MouseEvent) {
-    if (pressed || timer !== undefined) event.preventDefault()
-  }
-
-  node.addEventListener('contextmenu', contextMenu)
   node.addEventListener('touchstart', start, { passive: true })
-  node.addEventListener('touchmove', cancelTimer, { passive: true })
+  node.addEventListener('touchmove', move, { passive: true })
   node.addEventListener('touchend', end, { passive: false })
   node.addEventListener('touchcancel', end)
 
   return {
     destroy() {
       cancelTimer()
-      node.removeEventListener('contextmenu', contextMenu)
       node.removeEventListener('touchstart', start)
-      node.removeEventListener('touchmove', cancelTimer)
+      node.removeEventListener('touchmove', move)
       node.removeEventListener('touchend', end)
       node.removeEventListener('touchcancel', end)
     }

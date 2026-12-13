@@ -2,7 +2,7 @@ export const DETAIL_ZOOM_FACTOR = 2.5
 
 export function zoomLevels(
   sourceWidth: number, sourceHeight: number, viewW: number, viewH: number, pixelRatio: number,
-  zoomWidth: number, imgLoaded: boolean, large: boolean, pixelBudget: number
+  zoomWidth: number, imgLoaded: boolean, large: boolean, pixelBudget: number, limitToNative = false
 ) {
   const fittedWidth = sourceHeight ? Math.min(sourceWidth, viewW, viewH * sourceWidth / sourceHeight) : 0
   const nativeWidth = sourceWidth / pixelRatio
@@ -21,6 +21,7 @@ export function zoomLevels(
   /** Keep free zoom within the decode budget when the browser draws the full image. */
   function widestZoom() {
     if (!(sourceWidth > 0 && sourceHeight > 0)) return 0
+    if (limitToNative) return Math.max(fittedWidth, nativeWidth)
     if (large) return Math.max(fittedWidth, sourceWidth)
     return Math.min(8 * fittedWidth, nativeWidth * Math.sqrt(pixelBudget / (sourceWidth * sourceHeight)))
   }

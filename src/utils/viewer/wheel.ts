@@ -21,7 +21,7 @@ export function createWheel({ markGesture, next, prev, close }: WheelActions) {
     event.preventDefault()
     if (draggingTimeline) return
     const target = event.target
-    if (target instanceof Element && target.closest('button:not(.nav-zone), a, .scrub')) return
+    if (target instanceof Element && target.closest('button:not(.nav-zone), select, a, .scrub')) return
 
     if (!wheelKind) wheelKind = isMouseWheel(event) ? 'mouse' : 'pad'
     clearTimeout(wheelTimer)

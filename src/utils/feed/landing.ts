@@ -1,6 +1,5 @@
 import { tick } from 'svelte'
 import { cardsBetween, type Layout } from '../photo/window'
-import { glide } from './scroll'
 
 export function frame() {
   return new Promise<void>(resolve => void requestAnimationFrame(() => resolve()))
@@ -21,52 +20,22 @@ export async function waitForScreen(layout: Layout | null, top: number, ms: numb
   }
 }
 
+// Jump directly between two virtual windows. Never enumerate the path or
+// promote the entire masonry grid to a compositor layer.
 export async function moveGrid(
-  grid: HTMLElement, distance: number | 'end', signal: AbortSignal,
+  grid: HTMLElement, edge: 'start' | 'end', signal: AbortSignal,
   layout: () => Layout | null, prepare: (target: number) => void
 ) {
-  const root = document.documentElement
-  const prevAnchor = root.style.overflowAnchor
-  const destination = () => Math.max(0, distance === 'end'
-    ? root.scrollHeight - innerHeight
-    : window.scrollY + distance)
-  const current = () => !signal.aborted && grid.isConnected
+  const current = () => !signal.aborted && grid.isConnected && !document.hidden
+  await tick()
   if (!current()) return false
-  const cleanup = () => {
-    grid.style.willChange = ''
-    root.style.overflowAnchor = prevAnchor
-  }
-  root.style.overflowAnchor = 'none'
-  grid.style.willChange = 'transform'
-  signal.addEventListener('abort', cleanup, { once: true })
-  try {
-    const initial = destination()
-    prepare(initial)
-    await tick()
-    await frame()
-    if (!current()) return false
-    const target = destination()
-    if (target !== initial) {
-      prepare(target)
-      await tick()
-      if (!current()) return false
-    }
-    const measured = layout()
-    const start = window.scrollY
-    const top = -grid.getBoundingClientRect().top
-    const landing = top + target - start
-    const path = measured && cardsBetween(measured, Math.min(top, landing), Math.max(top, landing) + innerHeight)
-    // Animate only when every intermediate card is already mounted and painted.
-    if (path && [...path].every(card => cardReady(card.index))) {
-      await glide(grid, target, signal)
-    } else {
-      await waitForScreen(measured, landing, 200, current)
-      if (!current() || window.scrollY !== start) return false
-      window.scrollTo(0, target)
-    }
-    return current()
-  } finally {
-    signal.removeEventListener('abort', cleanup)
-    if (!signal.aborted) cleanup()
-  }
+  const start = window.scrollY
+  const target = edge === 'start' ? 0 : Math.max(0, document.documentElement.scrollHeight - innerHeight)
+  const landing = target - start - grid.getBoundingClientRect().top
+  prepare(target)
+  await tick()
+  await waitForScreen(layout(), landing, 180, current)
+  if (!current() || window.scrollY !== start) return false
+  window.scrollTo({ top: target, behavior: 'instant' })
+  return true
 }

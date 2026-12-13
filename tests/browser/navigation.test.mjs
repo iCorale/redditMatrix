@@ -195,6 +195,25 @@ async function delayChunk(t, page, chunk = viewerChunk) {
   return { finish, get requests() { return requests } }
 }
 
+test('the delayed viewer message follows the most recently tapped media type', async t => {
+  const posts = rows(60)
+  posts[0].data.url = 'https://images.example/clip.mp4'
+  const { page, open } = await fixture(t, () => posts, true)
+  const viewer = await delayChunk(t, page)
+  await page.route('**/clip.mp4', () => {})
+  await open()
+  await page.locator('#card-0 .img').tap()
+  await page.getByText('正在打开视频…').waitFor()
+  assert.equal(await page.getByText('正在打开图片…').count(), 0)
+  await page.locator('#card-1 .img').tap()
+  await page.getByText('正在打开图片…').waitFor()
+  assert.equal(await page.getByText('正在打开视频…').count(), 0)
+  await page.locator('#card-0 .img').tap()
+  viewer.finish()
+  await page.waitForSelector('.overlay video')
+  assert.equal(await page.locator('.opening').count(), 0)
+})
+
 test('navigation loads the viewer on demand and discards a late open after changing sort', async t => {
   const { page, open, calls } = await fixture(t, (_, url) =>
     rows(60, url.pathname.endsWith('/new.json') ? 'moon' : 'sky'))
@@ -415,7 +434,7 @@ test('navigation cancels a pending viewer even when a local jump finishes first'
   await page.locator('#card-0 .img').click()
   await requested
   await page.locator('.scroll-btn').click()
-  await page.waitForFunction(() => scrollY === innerHeight * 6)
+  await page.waitForFunction(() => scrollY > 0 && scrollY + innerHeight === document.documentElement.scrollHeight)
   const loaded = page.waitForResponse(viewerChunk)
   viewer.finish()
   await loaded
@@ -423,7 +442,7 @@ test('navigation cancels a pending viewer even when a local jump finishes first'
   await afterPaint(page)
   assert.equal(await page.locator('.overlay').count(), 0)
   assert.equal(await page.evaluate(() => history.state?.rmLightbox), undefined)
-  assert.equal(await page.evaluate(() => scrollY), 3900)
+  assert.equal(await page.evaluate(() => document.documentElement.scrollHeight - innerHeight - scrollY), 0)
   assert.equal(calls.length, 1)
 })
 

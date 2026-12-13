@@ -21,11 +21,37 @@ export function touchPair(event: TouchEvent) {
   }
 }
 
+// Transforming a zoomed photo box can promote the entire image to a GPU
+// layer. During a huge pinch, paint the existing overview into one screen.
+function screenPreview(image: HTMLImageElement | HTMLCanvasElement) {
+  const canvas = document.createElement('canvas')
+  const scale = Math.min(devicePixelRatio, Math.sqrt(1_000_000 / (innerWidth * innerHeight)))
+  canvas.width = Math.floor(innerWidth * scale)
+  canvas.height = Math.floor(innerHeight * scale)
+  canvas.style.cssText = 'position:fixed;inset:0;width:100%;height:100%;background:black;pointer-events:none'
+  canvas.setAttribute('aria-hidden', 'true')
+  const ctx = canvas.getContext('2d')
+  ctx?.scale(canvas.width / innerWidth, canvas.height / innerHeight)
+  return {
+    draw(x: number, y: number, w: number, h: number) {
+      if (!ctx) return
+      ctx.clearRect(0, 0, innerWidth, innerHeight)
+      ctx.drawImage(image, x, y, w, h)
+      if (!canvas.isConnected) image.closest('.img-wrap')?.appendChild(canvas)
+    },
+    clear() {
+      canvas.remove()
+      canvas.width = canvas.height = 0
+    }
+  }
+}
+
 // Both a one-thumb zoom and a pinch use the original image coordinates.
-// Until release only transform the surface, leaving the layout untouched.
-export function beginZoom(surface: HTMLElement, rect: DOMRect, start: Point, distance: number) {
+export function beginZoom(surface: HTMLElement, rect: DOMRect, start: Point, distance: number,
+  overview?: HTMLImageElement | HTMLCanvasElement) {
   let mid = start
   let scale = 1
+  const preview = overview && screenPreview(overview)
   surface.style.transition = 'none'
   surface.style.transformOrigin = (start.x - rect.left) + 'px ' + (start.y - rect.top) + 'px'
 
@@ -33,6 +59,11 @@ export function beginZoom(surface: HTMLElement, rect: DOMRect, start: Point, dis
     mid = point
     const cap = Math.max(1, maxWidth / rect.width)
     scale = Math.min(cap, Math.max(min, ratio))
+    if (preview) {
+      preview.draw(mid.x - (start.x - rect.left) * scale, mid.y - (start.y - rect.top) * scale,
+        rect.width * scale, rect.height * scale)
+      return
+    }
     surface.style.transform = `translate(${mid.x - start.x}px, ${mid.y - start.y}px) scale(${scale})`
   }
 
@@ -53,6 +84,7 @@ export function beginZoom(surface: HTMLElement, rect: DOMRect, start: Point, dis
       }
     },
     clear() {
+      preview?.clear()
       surface.style.transform = ''
       surface.style.transformOrigin = ''
       surface.style.transition = ''

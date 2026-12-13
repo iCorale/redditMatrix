@@ -4,7 +4,6 @@
   import ChevronDown from '~icons/mdi/chevron-down'
   import HubOutline from '~icons/mdi/hub-outline'
   import { reducedMotion } from '@utils/motion'
-  import { LEAP_SCREENS } from '@store/jump.svelte'
   import { useNavigation } from '@utils/navigation.svelte'
   import { feedPath } from '@utils/routes'
   import { feedControls } from '@store/feed.svelte'
@@ -30,21 +29,11 @@
   const showJump = $derived(feedBound ? feed.hasPosts : scrollY > SHOW_THRESHOLD)
   const segments = $derived((related.length ? 1 : 0) + (showJump ? 1 : 0))
   const goingUp = $derived(scrollY > 0 && (jump.status === 'ended' || direction === 'up'))
-  const withinOneLeap = $derived(scrollY <= viewportHeight * LEAP_SCREENS)
-  const label = $derived(
-    jump.status === 'preparing' && !goingUp
-      ? '正在准备下一段'
-      : goingUp
-        ? !feedBound || withinOneLeap
-          ? '回到顶部'
-          : '往上跳一段'
-        : feedBound
-          ? '往下跳一段'
-          : '滚到底部'
-  )
+  const label = $derived(jump.status === 'preparing' && !goingUp
+    ? '正在加载更多'
+    : goingUp ? '回到顶部' : feedBound ? '跳到已加载内容底部' : '滚到底部')
 
-  // The leap animation scrolls past the direction threshold. Ignore it, or one
-  // tap would flip the button before the user can tap again.
+  // Ignore the displacement of a jump when measuring manual scroll direction.
   function onScroll() {
     scrollY = window.scrollY
     if (scrollY <= 0) {

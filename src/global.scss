@@ -129,6 +129,22 @@ input {
   outline-offset: 2px;
 }
 
+/* Keep native selection in search fields and elsewhere outside media. */
+@media (any-pointer: coarse) {
+  .media-surface, .media-surface * {
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+}
+/* Keep the image itself draggable by a mouse on hybrid devices. */
+@media (pointer: coarse) and (hover: none) {
+  .media-surface img, .media-surface canvas {
+    -webkit-user-drag: none;
+    pointer-events: none;
+  }
+}
+
 @keyframes rm-spin {
   to {
     transform: rotate(360deg);

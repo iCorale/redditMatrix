@@ -4,6 +4,7 @@
   import { createJump, jumpTarget, type JumpDir } from '@store/jump.svelte'
   import { canLoadPage, nearViewerEnd, needsPage, type PageIntent, type PagePhase, type RequestKind } from '@utils/feed/paging'
   import Card from '@components/Card.svelte'
+  import { guardMediaTouch } from '@utils/actions'
 
   import type { Post } from '@utils/feed/model'
   import { showToast } from '@store/toast.svelte'
@@ -34,9 +35,9 @@
   let masonry: HTMLDivElement
 
   const feed = feedControls()
-  const jump = createJump((distance, signal) => {
+  const jump = createJump((edge, signal) => {
     resetMotion()
-    return moveGrid(masonry, distance, signal, currentLayout, target => {
+    return moveGrid(masonry, edge, signal, currentLayout, target => {
       leapFocus = target
       refreshActive()
     })
@@ -56,6 +57,7 @@
   const scheduler = createGridScheduler(maintain)
   const { resetMotion } = scheduler
   let leapFocus: number | null = null
+  let bottomPosts: Post[] | undefined
   let changedFrom = Infinity
   let retryGesture = false
 
@@ -68,7 +70,7 @@
     layout: currentLayout,
     refresh: refreshActive,
     schedule: scheduleMaintain,
-    cancelJump: jump.cancel,
+    cancelJump() { bottomPosts = undefined; jump.cancel() },
     resetMotion
   })
   const Lightbox = $derived(viewer.component)
@@ -87,6 +89,16 @@
       onneedmore('edge')
     }
   }
+
+  // Extend the grid in the same flush that removes the loading footer.
+  // Otherwise WebKit first clamps scrollY by the height of the old spinner.
+  $effect.pre(() => {
+    const next = posts
+    if (bottomPosts && bottomPosts !== next) {
+      bottomPosts = undefined
+      if (!pendingPosition && !document.hidden) untrack(currentLayout)
+    }
+  })
 
   $effect(() => {
     if (posts.length) scheduleMaintain()
@@ -109,7 +121,9 @@
   // A layout change can clamp scrollY after a jump. Only input from the
   // reader resumes automatic paging, never a scroll or resize notification.
   function resumeAfterJump() {
+    if (jump.moving) jump.cancel()
     if (!jump.paused || jump.moving || lightboxIndex !== null || feed.mode === 'search') return
+    bottomPosts = undefined
     jump.resume()
     scheduleMaintain()
   }
@@ -133,8 +147,9 @@
   function releaseRetry() {
     if (document.hidden) return
     viewer.anchor.release()
-    if (jump.moving || lightboxIndex !== null || feed.mode === 'search') return
+    if (lightboxIndex !== null || feed.mode === 'search') return
     resumeAfterJump()
+    if (jump.moving) return
     if (phase === 'ready' || !canLoadPage(phase, busy, 'gesture')) return
     retryGesture = true
     scheduleMaintain()
@@ -168,7 +183,17 @@
       reflowLayout(layout, posts, sizes, changedFrom)
     }
     changedFrom = Infinity
+    const resized = gridHeight !== layout.height
     gridHeight = layout.height
+    // A newly measured image can grow after landing. Only follow reflow
+    // within the very same list, never a subsequently appended page.
+    if (resized && bottomPosts === posts) {
+      void tick().then(() => {
+        if (!destroyed && bottomPosts === posts && !document.hidden && !jump.moving && lightboxIndex === null) {
+          window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'instant' })
+        }
+      })
+    }
     // Wait until the new absolute card positions are in the DOM.
     void tick().then(viewer.anchor.align)
     return layout
@@ -231,11 +256,6 @@
     scheduleMaintain()
   }
 
-  function gridBottom() {
-    const measured = currentLayout()
-    return measured ? measured.height + masonry.getBoundingClientRect().top : null
-  }
-
   function maintain(paging: boolean) {
     const fromGesture = retryGesture
     retryGesture = false
@@ -249,7 +269,7 @@
         onneedmore('gesture')
       }
     }
-    if (remaining !== null && remaining > 2 * vh) jump.leaveEnd()
+    jump.syncEnd(remaining !== null && remaining <= vh + 1 && window.scrollY > 0)
   }
 
   function sameActivity(a: Map<number, number>, b: Map<number, number>) {
@@ -290,7 +310,8 @@
       mounted = next
     }
     targetWidth = Math.ceil((measured.columns.length === 1 ? innerWidth : measured.width) * devicePixelRatio)
-    const plan = planPictures(measured, posts, top, vh, focus, restoring, restoring || jump.moving ? 0 : scheduler.forecast, targetWidth)
+    const limited = restoring || jump.moving
+    const plan = planPictures(measured, posts, top, vh, focus, limited, limited ? 0 : scheduler.forecast, targetWidth)
     if (!sameActivity(active, plan.active)) active = plan.active
     syncPrimes(plan.primes)
     return measured.height + origin
@@ -306,6 +327,7 @@
   async function onVisibilityChange() {
     visible = !document.hidden
     if (!visible) {
+      jump.cancel()
       scheduler.cancel()
       retryGesture = false
     }
@@ -316,18 +338,22 @@
   }
 
   async function onJump(dir: JumpDir) {
-    if (!posts.length || jump.moving || feed.mode === 'viewer' || feed.mode === 'search') return
+    if (pendingPosition || document.hidden || !posts.length || jump.moving || feed.mode === 'viewer' || feed.mode === 'search') return
     viewer.cancelPending()
     viewer.anchor.release()
-    const target = jumpTarget(dir, gridBottom(), innerHeight, phase === 'ended')
+    bottomPosts = undefined
+    const local = posts
+    const target = jumpTarget(dir, document.documentElement.scrollHeight - innerHeight - window.scrollY)
     const result = await jump.run(target, busy !== null)
     if (destroyed) return
     if (target === 'wait') {
-      if (result === 'short') showToast(phase === 'failed' ? '加载失败，继续滑动重试' : '可跳过的图片不足，继续滑动浏览')
+      if (result === 'short' && phase !== 'ended') {
+        showToast(phase === 'failed' ? '加载失败，继续滑动重试' : '已到当前底部，继续滑动加载更多')
+      }
       return
     }
     leapFocus = null
-    if (result === 'end') showToast('已经到底了')
+    if (result === 'end' && posts === local) bottomPosts = local
     refreshActive()
     scheduleMaintain()
   }
@@ -381,7 +407,7 @@
   ontouchmove={releaseRetry}
 />
 
-<div class="masonry" aria-busy={viewer.opening} bind:this={masonry} onfocusin={() => refreshActive()} style:height={gridHeight + 'px'}>
+<div class="masonry media-surface" use:guardMediaTouch aria-busy={viewer.opening} bind:this={masonry} onfocusin={() => refreshActive()} style:height={gridHeight + 'px'}>
   {#each mounted as cell (cell.index)}
     {@const i = cell.index}
     {@const post = posts[i]}
@@ -407,8 +433,8 @@
   {/each}
 </div>
 
-{#if viewer.opening}
-  <div class="opening" role="status">正在打开图片…</div>
+{#if viewer.openingMessage}
+  <div class="opening" role="status">{viewer.openingMessage}</div>
 {/if}
 
 {#if Lightbox && lightboxIndex !== null}
@@ -436,9 +462,7 @@
     border-radius: var(--radius-s);
     background: var(--surface-3);
     pointer-events: none;
-    animation: showOpening 0s 180ms backwards;
   }
-  @keyframes showOpening { from { opacity: 0; } }
   .masonry { position: relative; overflow-anchor: none; }
   /* Clamp stale positions during resize. Clipping the whole grid makes
      Chromium lose pointer hits near the end of very tall feeds. */

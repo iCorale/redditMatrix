@@ -282,16 +282,16 @@ test('UX low-contrast custom colours adapt to the theme and preserve the picker 
   }
 })
 
-test('UX a local jump explains insufficient space and never fetches another page', async t => {
+test('UX short local jumps reach either edge without fetching another page', async t => {
   const { page, calls, open } = await fixture(t, () => rows(36))
   await open()
   await page.waitForSelector('#card-8 .shown')
   await page.locator('.scroll-btn').click()
-  await page.waitForFunction(() => scrollY === innerHeight * 6)
+  await page.waitForFunction(() => scrollY > 0 && scrollY + innerHeight === document.documentElement.scrollHeight)
   await page.locator('.scroll-btn').click()
-  await page.getByText('可跳过的图片不足，继续滑动浏览').waitFor()
+  await page.waitForFunction(() => scrollY === 0)
   assert.equal(calls.length, 1)
-  assert.equal(await page.evaluate(() => scrollY), 3900)
+  await page.locator('.scroll-btn[title="跳到已加载内容底部"]').waitFor()
 })
 
 test('UX history restores sort and range even after changing the search sort', async t => {

@@ -14,7 +14,7 @@ export function viewerShortcut(e: KeyboardEvent, { draggingTimeline, isZoomed, p
     if (key === 'c') return 'copy'
     if (key === 'o') return 'post'
     if (key === 'm' && video) return 'mute'
-    if (key === 'f' && video) return 'fullscreen'
+    if (key === 'f' && video) return 'clean'
   }
   if (!isZoomed) {
     if (e.key === 'ArrowLeft') return 'prev'

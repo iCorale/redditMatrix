@@ -3,30 +3,35 @@
   import { dropSource } from '@utils/actions'
   import { loadDetailImage, paintRegion, type LargePhoto } from '@utils/photo/photos'
   import { checkAbort, intrinsicWidth, type BrowserPhoto, type PhotoSurface } from '@utils/photo/browser'
+  import { createJpegViewport } from '@utils/photo/decode'
   import { viewportRegion, type ViewportRegion } from '@utils/photo/viewport'
 
   interface Props {
     photo: LargePhoto | BrowserPhoto
     image: PhotoSurface
     viewport: HTMLElement
+    suspended: boolean
     onFailure: () => void
   }
 
-  let { photo, image, viewport, onFailure }: Props = $props()
+  let { photo, image, viewport, suspended, onFailure }: Props = $props()
   let surface: HTMLCanvasElement
   let nativeHost: HTMLDivElement
   let nativeVisible = $state(false)
   let current: ViewportRegion | undefined
   let position = $state('display:none')
   let task: AbortController | undefined
-  let pending: ViewportRegion | undefined
+  let pending = $state.raw<ViewportRegion>()
+  export const status = { get loading() { return !!pending } }
   let frame: number | undefined
   let stopped = false
 
+  const jpeg = createJpegViewport()
   let browserDetail = false
   let source: { task: AbortController; image: Promise<HTMLImageElement> } | undefined
 
   function releaseSource() {
+    jpeg.release()
     if (!source) return
     source.task.abort()
     nativeHost.replaceChildren()
@@ -38,10 +43,11 @@
   async function drawRegion(region: ViewportRegion, signal: AbortSignal) {
     if (photo.kind === 'large' && !browserDetail) {
       try {
-        await paintRegion(photo, region, surface, signal)
+        await paintRegion(photo, region, surface, signal, jpeg)
         return
       } catch {
         checkAbort(signal)
+        jpeg.release()
         browserDetail = true
       }
     }
@@ -73,7 +79,7 @@
   }
 
   async function refine() {
-    if (stopped) return
+    if (stopped || suspended) return
     const rect = image.getBoundingClientRect(), view = viewport.getBoundingClientRect()
     if (!rect.width || !rect.height || rect.width * devicePixelRatio <= intrinsicWidth(image)) {
       task?.abort()
@@ -125,12 +131,19 @@
   }
 
   function schedule() {
-    if (stopped || frame !== undefined) return
+    if (stopped || suspended || frame !== undefined) return
     frame = requestAnimationFrame(() => {
       frame = undefined
       void refine()
     })
   }
+
+  // During a pinch stop obsolete crops but keep the one native source.
+  // Rebuilding an image element for every gesture can overlap huge decodes.
+  $effect(() => {
+    if (suspended) task?.abort()
+    else schedule()
+  })
 
   onMount(() => {
     const observer = new ResizeObserver(schedule)
@@ -155,6 +168,7 @@
 
 <style>
   .detail { position: absolute; pointer-events: none; }
+  canvas.detail { background: black; }
   .native { contain: strict; overflow: hidden; }
   .native :global(img) { position: absolute; max-width: none; max-height: none; }
 </style>

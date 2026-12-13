@@ -1,7 +1,11 @@
 <script lang="ts">
-  import { onDestroy } from 'svelte'
+  import { untrack, type Snippet } from 'svelte'
+  import { fade } from 'svelte/transition'
+  import { reducedMotion } from '@utils/motion'
+  import SpeedFeedback from './lightbox/SpeedFeedback.svelte'
   import type { Post } from '@utils/feed/model'
   import { watchSeekFrame } from '@utils/seekFrame'
+  import { createVideoHold } from '@utils/viewer/videoHold.svelte'
   import VideoTimeline from './VideoTimeline.svelte'
 
   interface Props {
@@ -13,19 +17,29 @@
     posterUrl: string
     finePointer: boolean
     hidden: boolean
+    clean: boolean
+    controls?: Snippet
     soundOn: boolean
-    onsound: (enabled: boolean, source: 'user' | 'autoplay') => void
+    rate: number
+    rateLocked: boolean
+    onreset: () => void
+    onsound: (enabled: boolean) => void
+    onhold: () => void
+    onlock: () => void
+    ontogglechrome: () => void
     onbegin: () => void
     onwake: () => void
     onreveal: () => void
   }
 
   let {
-    current, currentIndex, count, done, videoUrl, posterUrl, finePointer, hidden,
-    soundOn, onsound, onbegin, onwake, onreveal
+    current, currentIndex, count, done, videoUrl, posterUrl, finePointer, hidden, clean,
+    controls, soundOn, rate, rateLocked, onreset, onsound, onhold, onlock, ontogglechrome, onbegin, onwake, onreveal
   }: Props = $props()
   let timeline = $state.raw<ReturnType<typeof VideoTimeline>>()
-  let videoEl: HTMLVideoElement | undefined
+  let videoEl = $state.raw<HTMLVideoElement>()
+  let playAttempt = 0
+  let blocked = $state(false)
   let followTarget: number | null = null
   let followIssued = -1
   let scrubFrom = 0
@@ -37,7 +51,10 @@
   let draggingTimeline = $state(false)
   let videoError = $state(false)
   export const status = {
+    get boosting() { return hold.active },
+    get lockProgress() { return hold.progress },
     get dragging() { return draggingTimeline },
+    get blocked() { return blocked },
     get failed() { return videoError }
   }
 
@@ -52,6 +69,36 @@
   const timelineActive = $derived(draggingTimeline || seekTarget !== null)
   const displayTime = $derived(seekTarget ?? currentTime)
 
+  function tapVideo() {
+    if (clean || (!finePointer && hidden)) onreveal()
+    else togglePlay()
+  }
+
+  // Long presses cover the entire stage, but taps in the letterbox still
+  // show or hide controls rather than interrupting playback.
+  const hold = createVideoHold(
+    () => {
+      if (timelineActive || videoError) return
+      if (rateLocked) return 'reset'
+      if (!paused && rate !== 2) return 'boost'
+    },
+    () => onhold(), () => onlock(), () => onreset(),
+    ({ clientX, clientY }) => {
+      if (clean) return onreveal()
+      const r = videoEl?.getBoundingClientRect()
+      if (!r) return
+      if (clientX >= r.left && clientX <= r.right && clientY >= r.top && clientY <= r.bottom) tapVideo()
+      else if (!finePointer) ontogglechrome()
+    }
+  )
+  const { gestures } = hold
+
+  $effect(() => {
+    if (!videoEl) return
+    videoEl.defaultPlaybackRate = rate
+    videoEl.playbackRate = hold.active ? 2 : rate
+  })
+
   function applySound(node: HTMLVideoElement, enabled = soundOn) {
     const muted = !enabled
     node.defaultMuted = muted
@@ -61,19 +108,24 @@
   }
 
   export function toggleSound() {
-    const enabled = !soundOn
-    onsound(enabled, 'user')
+    const enabled = blocked || !soundOn
+    blocked = false
+    playAttempt++
+    onsound(enabled)
     if (!videoEl) return
+    const playing = !videoEl.paused
     applySound(videoEl, enabled)
-    if (!videoEl.paused) videoEl.play().catch(() => {})
+    if (playing) start(videoEl)
   }
 
   /** Without a recent tap the browser refuses sound; play muted rather than not at all. */
   function start(node: HTMLVideoElement) {
+    const attempt = ++playAttempt
     node.play().catch((err) => {
       if ((err as DOMException)?.name !== 'NotAllowedError' || node.muted) return
-      if (node !== videoEl) return
-      onsound(false, 'autoplay')
+      if (node !== videoEl || attempt !== playAttempt) return
+      // Only this clip lost autoplay. The next source still gets the user's preference.
+      blocked = true
       applySound(node, false)
       node.play().catch(() => {})
     })
@@ -88,14 +140,15 @@
       return
     }
     if (video.paused) {
-      video.play().catch(() => {})
+      if (blocked) toggleSound()
+      start(video)
     } else {
       video.pause()
     }
   }
 
   function onPlay() { paused = false; started = true }
-  function onPause() { paused = true }
+  function onPause() { paused = true; hold.cancel() }
 
   function onTime() {
     const video = videoEl
@@ -168,6 +221,7 @@
 
   function beginTimelineDrag() {
     if (!videoEl) return
+    hold.cancel()
     draggingTimeline = true
     followTarget = null
     followIssued = -1
@@ -202,9 +256,12 @@
   }
 
   function onVideoError() {
+    if (!videoUrl) return
+    hold.cancel()
     resumeOnRelease = false
     resumeAfterSeek = false
     videoError = true
+    if (clean) onreveal()
     timeline?.cancel()
     clearSeekFeedback()
   }
@@ -230,22 +287,6 @@
     seekTo(target === null ? scrubFrom : target, resume)
   }
 
-  export function enterFullscreen() {
-    const video = videoEl as (HTMLVideoElement & { webkitEnterFullscreen?: () => void }) | undefined
-    if (!video) return
-    if (typeof video.webkitEnterFullscreen === 'function') {
-      video.webkitEnterFullscreen()
-      return
-    }
-    video.requestFullscreen?.().catch(() => {})
-  }
-
-  function onFullscreenChange() {
-    const video = videoEl
-    if (!video) return
-    video.controls = document.fullscreenElement === video
-  }
-
   function fitVideoBox() {
     const video = videoEl
     if (!video) return
@@ -259,12 +300,36 @@
     if (video.duration > 0) duration = video.duration
   }
 
+  // Reuse the element that was unmuted by the user. Reset only per-clip
+  // state, even when two different posts point at the same file.
+  const clipId = $derived(current.id)
+  $effect(() => {
+    const node = videoEl, src = videoUrl
+    if (!node || !clipId) return
+    untrack(() => {
+      draggingTimeline = resumeOnRelease = resumeAfterSeek = false
+      followTarget = null
+      currentTime = duration = 0
+      blocked = started = videoError = false
+      paused = true
+      if (!src) return
+      applySound(node)
+      node.defaultPlaybackRate = node.playbackRate = rate
+      node.src = src
+      fitVideoBox()
+      start(node)
+    })
+    return () => {
+      playAttempt++
+      hold.cancel()
+      clearSeekFeedback()
+      node.pause()
+      node.removeAttribute('src')
+      node.load()
+    }
+  })
+
   function mountVideo(node: HTMLVideoElement) {
-    applySound(node)
-    node.playsInline = true
-    node.setAttribute('playsinline', '')
-    fitVideoBox()
-    start(node)
     // Keep the playhead in step with short clips between timeupdate events.
     let frameId: number | undefined
     function trackFrame() {
@@ -278,28 +343,24 @@
     return {
       destroy() {
         if (frameId !== undefined) node.cancelVideoFrameCallback(frameId)
-        node.pause()
-        node.removeAttribute('src')
         node.removeAttribute('poster')
-        node.load()
       }
     }
   }
 
   export function cancelDrag() { timeline?.cancel() }
-  export function pause() { videoEl?.pause() }
-  onDestroy(clearSeekFeedback)
+  export function pause() { playAttempt++; hold.cancel(); videoEl?.pause() }
 </script>
 
-<svelte:window onresize={fitVideoBox} onfullscreenchange={onFullscreenChange} />
+<svelte:window onresize={fitVideoBox} />
 
-<div class="player">
+<div class="player" hidden={!videoUrl}>
   <video
     class="rg-player"
     bind:this={videoEl}
-    src={videoUrl}
     poster={posterUrl || undefined}
     muted
+    playsinline
     loop
     preload="auto"
     use:mountVideo
@@ -315,31 +376,56 @@
       event.stopPropagation()
       if (!event.repeat) togglePlay()
     }}
-    onclick={() => {
-      if (!finePointer && hidden) onreveal()
-      else togglePlay()
-    }}
+    onclick={tapVideo}
   ></video>
-  {#if started && paused && !timelineActive}
+  <div class="video-gestures" aria-hidden="true" use:gestures></div>
+  {#if started && paused && !timelineActive && !clean}
     <div class="paused-mark" aria-hidden="true">
       <svg viewBox="0 0 24 24"><path d="M8 5.14v14l11-7-11-7z" /></svg>
     </div>
   {/if}
 </div>
-{#if videoError}
+{#if hold.active || hold.resetting || (hold.confirmed && rate === 2)}
+  <div class="speed-feedback" out:fade={{ duration: reducedMotion() ? 0 : 160 }}>
+    <SpeedFeedback resetting={hold.resetting} confirmed={hold.confirmed} progress={hold.progress} />
+  </div>
+{/if}
+{#if videoUrl && videoError}
   <div class="detail-error" role="alert">视频加载失败
     <button type="button" onclick={retryVideo}>重新加载</button>
   </div>
-{:else}
-  <VideoTimeline bind:this={timeline} title={current.title} author={current.author}
-    index={currentIndex} {count} {done} time={displayTime} {duration} {paused}
-    {hidden} seeking={seekTarget !== null} waiting={seekDelayed}
-    onbegin={beginTimelineDrag} onfollow={followFrame}
-    onend={finishScrub}
-    onseek={seekTo} ontoggle={togglePlay} {onwake} />
+{:else if videoUrl}
+  {#key current.id}
+    <VideoTimeline {controls} {clean} bind:this={timeline} title={current.title} author={current.author}
+      index={currentIndex} {count} {done} time={displayTime} {duration} {paused}
+      {hidden} seeking={seekTarget !== null} waiting={seekDelayed}
+      onbegin={beginTimelineDrag} onfollow={followFrame}
+      onend={finishScrub}
+      onseek={seekTo} ontoggle={togglePlay} {onwake} />
+  {/key}
 {/if}
 
 <style lang="scss">
+  .speed-feedback {
+    position: fixed;
+    top: calc(var(--lb-top) + (var(--lb-btn) - 40px) / 2);
+    left: 50%;
+    transform: translateX(-50%);
+    pointer-events: none;
+    z-index: 2;
+  }
+  .video-gestures {
+    position: fixed;
+    inset: 0;
+    cursor: pointer;
+    touch-action: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .player, .video-gestures {
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
   .player {
     position: relative;
     flex: none;
@@ -365,8 +451,8 @@
     position: absolute;
     left: 50%;
     top: 50%;
-    width: 3.25rem;
-    height: 3.25rem;
+    width: 40px;
+    height: 40px;
     transform: translate(-50%, -50%);
     border-radius: 50%;
     background: rgba(0, 0, 0, 0.45);
@@ -376,8 +462,8 @@
     pointer-events: none;
 
     svg {
-      width: 1.4rem;
-      height: 1.4rem;
+      width: 20px;
+      height: 20px;
       margin-left: 0.15rem;
       fill: #fff;
     }

@@ -5,7 +5,9 @@ type Codec = {
   memory: WebAssembly.Memory
   _initialize(): void
   malloc(length: number): number
+  free(ptr: number): void
   decode_region(...args: number[]): number
+  decode_patch(...args: number[]): number
 }
 
 // EXIF transforms from stored pixel coordinates to displayed coordinates.
@@ -19,7 +21,7 @@ function transform(orientation: number, width: number, height: number) {
   return transforms[orientation - 1] ?? transforms[0]
 }
 
-async function render({ file, rawWidth, rawHeight, orientation, region, module, targetWidth }: DecodeRequest) {
+async function load({ file, module }: DecodeRequest) {
   let codec: Codec
   const instance = await WebAssembly.instantiate(module, {
     env: { emscripten_notify_memory_growth() {} },
@@ -43,6 +45,14 @@ async function render({ file, rawWidth, rawHeight, orientation, region, module, 
     new Uint8Array(codec.memory.buffer, src + pos, chunk.byteLength).set(new Uint8Array(chunk))
   }
 
+  return { codec, src }
+}
+
+let loaded: { codec: Codec; src: number } | undefined
+
+async function render(request: DecodeRequest) {
+  const { file, rawWidth, rawHeight, orientation, region, targetWidth } = request
+  const { codec, src } = loaded ??= await load(request)
   const denominator = region?.denominator ?? overviewDenominator(rawWidth, rawHeight)
   const w = Math.ceil(rawWidth / denominator), h = Math.ceil(rawHeight / denominator)
   let x = 0, y = 0, width = w, height = h, step = 1
@@ -59,11 +69,17 @@ async function render({ file, rawWidth, rawHeight, orientation, region, module, 
            Math.max(w, h) / step > GRID_LONG_EDGE) step *= 2
   }
 
-  const ptr = codec.decode_region(src, file.size, rawWidth, rawHeight, denominator, x, y, width, height, step)
-  const outW = Math.ceil(width / step), outH = Math.ceil(height / step)
+  // A rotated crop also swaps the requested output axes. The decoder
+  // resamples directly into this bounded surface, even for a very wide crop.
+  const outW = region ? (orientation >= 5 ? region.outputHeight : region.outputWidth) : Math.ceil(width / step)
+  const outH = region ? (orientation >= 5 ? region.outputWidth : region.outputHeight) : Math.ceil(height / step)
+  const ptr = region
+    ? codec.decode_patch(src, file.size, rawWidth, rawHeight, denominator, x, y, width, height, outW, outH)
+    : codec.decode_region(src, file.size, rawWidth, rawHeight, denominator, x, y, width, height, step)
   const raw = new OffscreenCanvas(outW, outH)
   const pixels = new Uint8ClampedArray(codec.memory.buffer as ArrayBuffer, ptr, outW * outH * 4)
   raw.getContext('2d')!.putImageData(new ImageData(pixels, outW, outH), 0, 0)
+  codec.free(ptr)
   let output = raw
   const orientedW = orientation >= 5 ? outH : outW, orientedH = orientation >= 5 ? outW : outH
   const size = region ? { width: orientedW, height: orientedH } : overviewSize(orientedW, orientedH, targetWidth)

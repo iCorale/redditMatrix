@@ -1,3 +1,4 @@
+import { png } from '../support/png.mjs'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { afterPaint, fixture, rows } from './fixture.mjs'
@@ -75,6 +76,7 @@ test('a touch viewer keeps the original photo centred through rotation and retur
   await page.waitForSelector('#card-0 .shown')
   await page.locator('#card-0 .img').tap()
   await page.waitForSelector('[data-photo].visible')
+  assert.equal(await page.locator('button.nav-btn, button.nav-zone').count(), 0)
   await page.getByRole('button', { name: '1:1 原始大小' }).tap()
   await page.waitForSelector('.img-wrap.zoomed')
   for (const [width, height] of [[390, 844], [844, 390], [390, 844]]) {
@@ -87,7 +89,12 @@ test('a touch viewer keeps the original photo centred through rotation and retur
   }
   await page.keyboard.press('Escape')
   await page.waitForSelector('[data-photo].fit')
-  await page.locator('.nav-btn.right').tap()
+  assert.equal(await page.locator('button.nav-btn, button.nav-zone').count(), 0)
+  const photo = page.locator('[data-photo].fit')
+  const point = clientX => [{ clientX, clientY: 360, identifier: 0 }]
+  await photo.dispatchEvent('touchstart', { touches: point(310) })
+  await photo.dispatchEvent('touchmove', { touches: point(70) })
+  await photo.dispatchEvent('touchend', { changedTouches: point(70) })
   await page.waitForSelector('.photo-box[aria-label="sky1"] [data-photo].visible')
   await page.getByRole('button', { name: '关闭', exact: true }).tap()
   await page.waitForSelector('.overlay', { state: 'detached' })
@@ -143,4 +150,224 @@ test('a late page at the viewer edge cannot trigger another page while hidden', 
   await page.getByText('已经到底了', { exact: false }).waitFor()
   assert.equal(calls.length, 3)
   assert.equal(calls[2].searchParams.get('after'), 't3_moon0')
+})
+
+// Baseline grey JPEG with one-bit codes for zero DC difference and end of
+// block. Four 8x8 blocks per byte, no full-size fixture or encoder needed.
+function greyJpeg(width, height) {
+  const table = [1, ...Array(16).fill(0)]
+  const blocks = width / 8 * (height / 8)
+  const scan = Buffer.alloc(Math.ceil(blocks / 4))
+  if (blocks % 4) scan[scan.length - 1] = 255 >> (2 * (blocks % 4))
+  return Buffer.concat([Buffer.from([
+    255, 216, 255, 219, 0, 67, 0, ...Array(64).fill(1),
+    255, 192, 0, 11, 8, height >> 8, height & 255, width >> 8, width & 255, 1, 1, 17, 0,
+    255, 196, 0, 38, 0, ...table, 16, ...table,
+    255, 218, 0, 8, 1, 1, 0, 0, 63, 0
+  ]), scan, Buffer.from([255, 217])])
+}
+
+test('a 182 MP touch photo uses a bounded pinch preview and releases detail on zoom out', async t => {
+  const url = 'https://images.example/huge.jpg'
+  const width = 14000, height = 13000
+  const { page, open } = await fixture(t, () => [
+    { data: { name: 't3_huge', title: 'huge', url, width, height } }, ...rows(60)
+  ], true)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.route(url, route => route.fulfill({
+    contentType: 'image/jpeg', headers: { 'Access-Control-Allow-Origin': '*' }, body: greyJpeg(width, height)
+  }))
+  await open()
+  await page.locator('#card-0 .shown').waitFor()
+  await page.locator('#card-0 .img').tap()
+  await page.waitForSelector('img[data-region-photo].visible')
+  const layer = page.locator('.overlay')
+  const points = span => [195 - span, 195 + span].map((clientX, identifier) => ({ clientX, clientY: 422, identifier }))
+  const pinch = async (from, to, cancel = false) => {
+    await layer.dispatchEvent('touchstart', { touches: points(from) })
+    await layer.dispatchEvent('touchmove', { touches: points(to) })
+    assert.ok(await page.locator('.img-wrap > canvas').evaluate(el => el.width * el.height <= 1_000_000))
+    assert.equal(await page.locator('.photo-box').evaluate(el => el.style.transform), '')
+    await layer.dispatchEvent(cancel ? 'touchcancel' : 'touchend', { changedTouches: points(to) })
+    assert.equal(await page.locator('.img-wrap > canvas').count(), 0)
+  }
+  await pinch(60, 100, true)
+  for (let i = 0; i < 5; i++) {
+    await pinch(60, 100)
+    await page.waitForSelector('.img-wrap.zoomed')
+    if (!i) {
+      await page.waitForSelector('canvas.detail:visible')
+      assert.ok(await page.locator('canvas.detail').evaluate(el => el.width * el.height <= 4_194_304))
+    }
+    await pinch(100, 60)
+    await page.waitForSelector('[data-photo].fit')
+    assert.equal(await page.locator('.detail').count(), 0)
+  }
+  await page.getByRole('button', { name: '1:1 原始大小' }).tap()
+  await page.waitForSelector('canvas.detail:visible')
+  assert.equal(await page.locator('[data-photo]').evaluate(el => el.clientWidth), width)
+  await page.keyboard.press('Escape')
+  await page.keyboard.press('ArrowRight')
+  await page.waitForSelector('[data-photo][alt="sky0"].visible')
+  assert.equal(await page.locator('.detail').count(), 0)
+})
+
+// DC first, then a high horizontal frequency in every block. The 1/8
+// overview is uniform grey. Only reading the second scan reveals the stripes.
+function stripedProgressive(width, height) {
+  const blocks = width / 8 * (height / 8)
+  const table = [1, ...Array(15).fill(0)]
+  return Buffer.concat([Buffer.from([
+    255, 216, 255, 219, 0, 67, 0, ...Array(64).fill(8),
+    255, 194, 0, 11, 8, height >> 8, height & 255, width >> 8, width & 255, 1, 1, 17, 0,
+    255, 196, 0, 38, 0, ...table, 0, 16, ...table, 7,
+    255, 218, 0, 8, 1, 1, 0, 0, 0, 0
+  ]), Buffer.alloc(Math.ceil(blocks / 8)), Buffer.from([
+    255, 218, 0, 8, 1, 1, 0, 28, 28, 0
+  ]), Buffer.alloc(blocks, 127), Buffer.from([255, 217])])
+}
+
+test('a 182 MP progressive JPEG resolves its second scan at 1:1 on touch', async t => {
+  const width = 14000, height = 13000
+  const url = 'https://images.example/stripes.jpg'
+  const { page, open } = await fixture(t, () => [
+    { data: { name: 't3_stripes', title: 'stripes', url, width, height } }, ...rows(60)
+  ], true)
+  await page.addInitScript(() => {
+    window.decodes = { jobs: 0, workers: 0, released: 0 }
+    window.Worker = class extends Worker {
+      postMessage(data, ...args) {
+        if (data.region) {
+          if (!this.detail) window.decodes.workers++
+          this.detail = true
+          window.decodes.jobs++
+        }
+        super.postMessage(data, ...args)
+      }
+      terminate() {
+        if (this.detail) window.decodes.released++
+        super.terminate()
+      }
+    }
+  })
+  let requests = 0
+  await page.route(url, route => {
+    requests++
+    return route.fulfill({ contentType: 'image/jpeg', headers: { 'Access-Control-Allow-Origin': '*' },
+      body: stripedProgressive(width, height) })
+  })
+  await page.setViewportSize({ width: 390, height: 844 })
+  await open()
+  await page.locator('#card-0 .shown').waitFor({ timeout: 15000 })
+  await page.locator('#card-0 .img').tap()
+  await page.waitForSelector('img[data-region-photo].visible')
+  await page.getByRole('button', { name: '1:1 原始大小' }).tap()
+  const detail = page.locator('canvas.detail:visible')
+  await detail.waitFor({ timeout: 15000 })
+  const pixels = await detail.evaluate(el => {
+    const data = el.getContext('2d').getImageData(0, 0, 16, 1).data
+    return Array.from(data).filter((_, i) => i % 4 === 0)
+  })
+  for (let i = 1; i < pixels.length; i++) assert.ok(Math.abs(pixels[i] - pixels[i - 1]) > 50, String(pixels))
+  assert.equal(await page.locator('.detail.native img').count(), 0)
+  assert.equal(requests, 1)
+  const initial = await detail.getAttribute('style')
+  await page.locator('.img-wrap').evaluate(el => { el.scrollLeft += 20 })
+  await afterPaint(page)
+  assert.deepEqual(await page.evaluate(() => window.decodes), { workers: 1, jobs: 1, released: 0 })
+  await page.locator('.img-wrap').evaluate(el => { el.scrollTop += 400 })
+  await page.waitForFunction(style => document.querySelector('canvas.detail').getAttribute('style') !== style, initial)
+  assert.deepEqual(await page.evaluate(() => window.decodes), { workers: 1, jobs: 2, released: 0 })
+  await page.keyboard.press('Escape')
+  await page.waitForSelector('canvas.detail', { state: 'detached' })
+  assert.equal(await page.evaluate(() => window.decodes.released), 1)
+})
+
+test('browser-only touch photos automatically refine in place and reuse the source across pinches', async t => {
+  const url = 'https://images.example/progressive.jpg'
+  const { page, open } = await fixture(t, () => [
+    { data: { name: 't3_big', title: 'big', url, width: 10000, height: 8000 } }, ...rows(60)
+  ], true)
+  await page.setViewportSize({ width: 390, height: 844 })
+  // Supply a progressive JPEG header and simulate only its resized browser decode.
+  await page.route(url, route => route.fulfill({
+    contentType: 'image/jpeg', headers: { 'Access-Control-Allow-Origin': '*' },
+    body: Buffer.from([255, 216, 255, 194, 0, 11, 8, 31, 64, 39, 16, 1, 1, 17, 0, 255, 217])
+  }))
+  await page.addInitScript(() => {
+    const decode = window.createImageBitmap
+    window.createImageBitmap = (file, options) => {
+      if (file.type !== 'image/jpeg') return decode(file, options)
+      const canvas = document.createElement('canvas')
+      canvas.width = options.resizeWidth
+      canvas.height = options.resizeHeight
+      return decode(canvas)
+    }
+  })
+  await open()
+  await page.locator('#card-0 .shown').waitFor()
+  await page.locator('#card-0 .img').tap()
+  await page.waitForSelector('canvas[data-photo].visible')
+  assert.ok(await page.locator('canvas[data-photo]').evaluate(el => el.width > 1800 && el.width * el.height <= 3_000_000))
+  await page.getByRole('button', { name: '放大', exact: true }).tap()
+  assert.equal(await page.locator('.detail.native img, .detail-error').count(), 0)
+  let attempts = 0
+  await page.route(url, route => {
+    attempts++
+    return route.fulfill({ contentType: 'image/svg+xml',
+      body: '<svg xmlns="http://www.w3.org/2000/svg" width="10000" height="8000"/>' })
+  })
+  await page.getByRole('button', { name: '1:1 原始大小' }).tap()
+  const original = page.locator('.detail.native img')
+  await original.waitFor()
+  assert.equal(await original.getAttribute('src'), url)
+  assert.equal(await page.locator('.detail-error, a[href="' + url + '"]').count(), 0)
+  const element = await original.elementHandle()
+  const layer = page.locator('.overlay')
+  const touches = span => [195 - span, 195 + span].map((clientX, identifier) => ({ clientX, clientY: 422, identifier }))
+  await layer.dispatchEvent('touchstart', { touches: touches(90) })
+  await layer.dispatchEvent('touchmove', { touches: touches(60) })
+  await layer.dispatchEvent('touchend', { changedTouches: touches(60) })
+  await page.waitForFunction(() => document.querySelector('[data-photo]').clientWidth < 9000)
+  assert.equal(await original.evaluate((el, previous) => el === previous, element), true)
+  assert.equal(attempts, 1)
+  await page.keyboard.press('Escape')
+  await page.waitForSelector('[data-photo].fit')
+  assert.equal(await original.count(), 0)
+  assert.equal(await element.evaluate(el => el.getAttribute('src')), '')
+  assert.equal(page.context().pages().length, 1)
+})
+
+test('1:1 on a large PNG resolves single-pixel stripes from the original without a native detail image', async t => {
+  const width = 8100, height = 4000
+  const url = 'https://images.example/striped.png'
+  const { page, open } = await fixture(t, () => [
+    { data: { name: 't3_stripes', title: 'stripes', url, width, height } }, ...rows(60)
+  ], true)
+  const line = Buffer.alloc(width + 1)
+  for (let x = 0; x < width; x += 2) line[x + 1] = 255
+  const body = png(width, height, 0, Buffer.alloc(line.length * height, line))
+  await page.setViewportSize({ width: 390, height: 844 })
+  let requests = 0
+  await page.route(url, route => {
+    requests++
+    return route.fulfill({ contentType: 'image/png', headers: { 'Access-Control-Allow-Origin': '*' }, body })
+  })
+  await open()
+  await page.locator('#card-0 .shown').waitFor({ timeout: 15000 })
+  await page.locator('#card-0 .img').tap()
+  await page.waitForSelector('img[data-region-photo].visible')
+  await page.getByRole('button', { name: '1:1 原始大小' }).tap()
+  const detail = page.locator('canvas.detail:visible')
+  await detail.waitFor()
+  const stripes = await detail.evaluate(el => {
+    const data = el.getContext('2d').getImageData(0, 0, 3, 1).data
+    return [data[0], data[4], data[8]]
+  })
+  assert.equal(Math.abs(stripes[0] - stripes[1]), 255)
+  assert.equal(stripes[0], stripes[2])
+  assert.equal(await page.locator('.detail.native img').count(), 0)
+  await page.keyboard.press('Escape')
+  await page.waitForSelector('canvas.detail', { state: 'detached' })
+  assert.equal(requests, 1)
 })

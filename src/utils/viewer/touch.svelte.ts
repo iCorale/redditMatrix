@@ -12,7 +12,6 @@ interface TouchView extends PhotoView {
   close(gesture?: 'drag'): void
   hitEdge(direction: -1 | 1): void
   toggleChrome(): void
-  recordSwipe(): void
 }
 
 export function createViewerTouch(view: TouchView, zoom: ReturnType<typeof createPhotoZoom>) {
@@ -121,6 +120,8 @@ export function createViewerTouch(view: TouchView, zoom: ReturnType<typeof creat
 
   // ── Pinch ─────────────────────────────────────────────────────────────────
   let pinching = false
+  let previewing = $state(false)
+  let refineTimer: ReturnType<typeof setTimeout> | undefined
   let gesture: ReturnType<typeof beginZoom> | undefined
 
   function startPinch(event: TouchEvent) {
@@ -134,12 +135,17 @@ export function createViewerTouch(view: TouchView, zoom: ReturnType<typeof creat
   function beginScale(mid: { x: number; y: number }, distance = 1) {
     if (!imgEl) return
     clearTimeout(tapTimer)
+    clearTimeout(pinchTimer)
+    clearTimeout(refineTimer)
+    gesture?.clear()
+    previewing = view.huge
     swipeBlocked = true
     tapBlocked = true
     dragX = 0
     dragY = 0
     dragAxis = null
-    gesture = beginZoom(large && photoBox ? photoBox : imgEl, imgEl.getBoundingClientRect(), mid, distance)
+    gesture = beginZoom(large && photoBox ? photoBox : imgEl, imgEl.getBoundingClientRect(), mid, distance,
+      previewing ? imgEl : undefined)
   }
 
   // ── One thumb: tap, then hold the second tap and slide down to zoom in ────
@@ -160,8 +166,13 @@ export function createViewerTouch(view: TouchView, zoom: ReturnType<typeof creat
   async function endPinch() {
     pinching = false
     const img = large ? photoBox : imgEl
-    if (!img || !gesture) return
+    if (!img || !gesture) return cancelTouch()
     const { width, fracX, fracY, mid } = gesture.position()
+    if (previewing) {
+      gesture.clear()
+      // Let a second pinch supersede this one before allocating another decoder.
+      refineTimer = setTimeout(() => { previewing = false }, 64)
+    }
     gesture = undefined
     view.markGesture()
     if (width <= fittedWidth * 1.08) {
@@ -221,7 +232,7 @@ export function createViewerTouch(view: TouchView, zoom: ReturnType<typeof creat
     swipeAt = event.timeStamp
     touchMoved = false
     if (!settling) dragAxis = null
-    const control = target instanceof Element && !!target.closest('button, a, .scrub')
+    const control = target instanceof Element && !!target.closest('button, select, a, .scrub')
     swipeBlocked = isZoomed || control
     tapBlocked = control || (target instanceof Element && !!target.closest('.player, .embed-frame'))
     const secondTap =
@@ -260,6 +271,8 @@ export function createViewerTouch(view: TouchView, zoom: ReturnType<typeof creat
   }
 
   function cancelTouch() {
+    clearTimeout(refineTimer)
+    previewing = false
     gesture?.clear()
     gesture = undefined
     pinching = false
@@ -284,9 +297,10 @@ export function createViewerTouch(view: TouchView, zoom: ReturnType<typeof creat
     tapZoom = null
     if (event.changedTouches.length !== 1 || event.touches.length) return
     const touch = event.changedTouches[0]
-    if (!touchMoved && !tapBlocked && event.timeStamp - swipeAt < 350) {
-      event.preventDefault()
-      handleTap(touch.clientX, touch.clientY, event.timeStamp)
+    if (!touchMoved && !tapBlocked) {
+      // A stationary hold must not synthesize a zoom click on release.
+      if (event.cancelable) event.preventDefault()
+      if (event.timeStamp - swipeAt < 350) handleTap(touch.clientX, touch.clientY, event.timeStamp)
       return
     }
     if (swipeBlocked || isZoomed) return
@@ -297,7 +311,6 @@ export function createViewerTouch(view: TouchView, zoom: ReturnType<typeof creat
       const target = dx < 0 ? view.index + 1 : view.index - 1
       if (passed && target >= 0 && target < view.count) {
         view.markGesture()
-        view.recordSwipe()
         slideTo(dx < 0 ? -1 : 1)
         return
       }
@@ -328,6 +341,7 @@ export function createViewerTouch(view: TouchView, zoom: ReturnType<typeof creat
   })
 
   return {
+    get previewing() { return previewing },
     get revealing() { return isRevealingGrid() },
     get fade() { return fade },
     get settling() { return settling },

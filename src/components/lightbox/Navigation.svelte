@@ -4,6 +4,7 @@
   import type { viewerEdge } from '@utils/feed/paging'
 
   interface Props {
+    showArrows: boolean
     useZones: boolean
     atStart: boolean
     edge: ReturnType<typeof viewerEdge>
@@ -11,11 +12,17 @@
     next: () => void
   }
 
-  let { useZones, atStart, edge, prev, next }: Props = $props()
+  let { showArrows, useZones, atStart, edge, prev, next }: Props = $props()
   const atEnd = $derived(edge !== 'away')
 </script>
 
-{#if useZones}
+{#if !showArrows}
+  {#if edge === 'loading'}
+    <div class="nav-btn right loading" role="status" aria-label="正在加载更多">
+      <span class="btn-spinner"></span>
+    </div>
+  {/if}
+{:else if useZones}
   <button class="nav-zone left chrome" class:end={atStart} onclick={prev} title="上一张" aria-label="上一张">
     <span class="nav-face"><ChevronLeft /></span>
   </button>
@@ -49,8 +56,8 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    width: 3rem;
-    height: 3rem;
+    width: var(--lb-btn);
+    height: var(--lb-btn);
     box-sizing: border-box;
     border: 1px solid var(--lb-line);
     border-radius: 50%;
@@ -58,8 +65,8 @@
     backdrop-filter: blur(12px) saturate(1.5);
     -webkit-backdrop-filter: blur(12px) saturate(1.5);
     color: #fff;
-    font-size: 1.6rem;
-    box-shadow: 0 4px 16px rgb(0 0 0 / 0.25);
+    padding: 0;
+    :global(svg) { width: 21px; height: 21px; }
   }
 
   .nav-btn {
@@ -80,24 +87,7 @@
     &.end { opacity: 0.35; }
   }
 
-  @media (max-width: 720px) {
-    .nav-btn {
-      top: auto;
-      bottom: calc(0.9rem + env(safe-area-inset-bottom));
-      transform: none;
-      &.left  { left:  0.6rem; }
-      &.right { right: 0.6rem; }
-      &:active { transform: scale(0.92); }
-    }
-  }
-
-  :global(.overlay.arrows-hidden) .nav-btn.chrome { display: none; }
-  :global(.has-timeline) .nav-btn {
-    top: 50%;
-    bottom: auto;
-    transform: translateY(-50%);
-    &:active { transform: translateY(-50%) scale(0.92); }
-  }
+  .nav-btn.loading { pointer-events: none; }
 
   /* Mouse: each side strip turns the page; the arrow brightens under the pointer. */
   .nav-zone {

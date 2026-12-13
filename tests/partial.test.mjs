@@ -36,3 +36,17 @@ test('an unreadable neighbour never discards an already parsed picture', options
   assert.equal(search.length, 1)
   assert.equal(search[0].data.name, 't3_b')
 })
+
+test('a successful empty continuation can contain the same loader as a restricted shell', options, () => {
+  const shell = '<faceplate-loader name="SubredditFeedPage_abc"></faceplate-loader>'
+  const end = '<ac-track data-faceplate-tracking-context="{&quot;action_info&quot;:{&quot;success&quot;:true}}" san="feed|scroll|end"></ac-track>'
+  const after = 't3_last'
+  assert.equal(parser.parsePosts(shell + end, after).length, 0)
+  assert.equal(parser.parsePosts(shell + end), null)
+  assert.equal(parser.parsePosts(shell, after), null)
+  assert.equal(parser.parsePosts(shell + end.replace('true', 'false'), after), null)
+  assert.equal(parser.parsePosts(shell + end.replace('true', '?'), after), null)
+  assert.equal(parser.parsePosts(shell + end + '<shreddit-post', after), null)
+  assert.equal(parser.parsePosts('<html>' + shell + end + '</html>', after), null)
+  assert.equal(parser.parsePosts(shell + end + 'Prove your humanity', after), null)
+})
