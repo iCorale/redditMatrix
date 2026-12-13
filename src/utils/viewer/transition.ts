@@ -23,6 +23,10 @@ async function drawable(img: HTMLImageElement) {
   }
 }
 
+// The document has one named photo transition. Back followed by Forward
+// can reuse the same element before the preceding transition has finished.
+let releaseMorph: (() => void) | undefined
+
 export async function morphPhoto(
   from: HTMLImageElement,
   swap: () => Promise<HTMLImageElement | null | undefined>
@@ -30,23 +34,33 @@ export async function morphPhoto(
   const root = document.documentElement
   const property = 'view-transition-name'
   const photo = 'rm-photo'
-  from.style.setProperty(property, photo)
-  root.classList.add('rm-morph')
+  releaseMorph?.()
   let destination: HTMLImageElement | undefined
-  try {
-    const transition = document.startViewTransition(async () => {
-      from.style.removeProperty(property)
-      const to = await swap()
-      if (!to) return
-      destination = to
-      await drawable(to)
-      await tick()
-      to.style.setProperty(property, photo)
-    })
-    await transition.finished.catch(() => {})
-  } finally {
+  function release() {
+    if (releaseMorph !== release) return
+    releaseMorph = undefined
     from.style.removeProperty(property)
     destination?.style.removeProperty(property)
     root.classList.remove('rm-morph')
+  }
+  releaseMorph = release
+  from.style.setProperty(property, photo)
+  root.classList.add('rm-morph')
+  try {
+    const transition = document.startViewTransition(async () => {
+      if (releaseMorph !== release) return
+      from.style.removeProperty(property)
+      const to = await swap()
+      if (!to || releaseMorph !== release) return
+      destination = to
+      await drawable(to)
+      await tick()
+      if (releaseMorph === release) to.style.setProperty(property, photo)
+    })
+    // A skipped animation rejects ready even when the DOM swap succeeds.
+    void transition.ready.catch(() => {})
+    await transition.finished.catch(() => {})
+  } finally {
+    release()
   }
 }

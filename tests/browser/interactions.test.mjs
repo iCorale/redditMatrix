@@ -442,6 +442,30 @@ test('keyboard navigation takes over an animated swipe without blanking or rever
   }
 })
 
+test('a skipped browser transition still opens the photo and releases the animation styles', async t => {
+  const { page, open } = await fixture(t)
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await page.addInitScript(() => {
+    const start = document.startViewTransition.bind(document)
+    document.startViewTransition = swap => {
+      const transition = start(swap)
+      transition.skipTransition()
+      window.skipped = true
+      return transition
+    }
+  })
+  await open()
+  await page.waitForSelector('#card-0 .shown')
+  await page.locator('#card-0 .img').click()
+  await page.waitForSelector('[data-photo][alt="sky0"].visible')
+  assert.ok(await page.evaluate(() => window.skipped))
+  await page.waitForFunction(() => !document.documentElement.classList.contains('rm-morph'))
+  assert.equal(await page.locator('[style*="view-transition-name"]').count(), 0)
+  await page.goBack()
+  await page.waitForSelector('#card-0 .img:focus')
+  await page.waitForFunction(() => !document.documentElement.classList.contains('rm-morph'))
+})
+
 test('an animated photo swipe settles on the new picture and restores its own history ID', async t => {
   const { page, open, calls } = await fixture(t, undefined, true)
   await open()

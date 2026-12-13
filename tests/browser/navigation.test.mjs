@@ -75,7 +75,9 @@ test('rapid Back and Forward keep both scroll positions when restoration has not
 })
 
 test('rapid Forward interrupts a viewer close without blanking the photo or retaining grid images', async t => {
-  const { page, calls, open } = await fixture(t)
+  // Leave more than eight screens below the return target so normal paging
+  // cannot race the assertion about requests during history traversal.
+  const { page, calls, open } = await fixture(t, () => rows(120))
   await open()
   await page.locator('#card-0 .img').click()
   await page.waitForSelector('[data-photo].visible')
