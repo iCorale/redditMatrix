@@ -1,4 +1,6 @@
-import { imageSize } from 'image-size'
+import { createPhotoCache, releaseResult, type Entry, type Photo, type LargePhoto } from './cache'
+import { createPhotoScheduler, decodeQueue, priority } from './scheduler'
+import { readFile } from './file'
 import { readable } from 'svelte/store'
 import { dropSource } from '../actions'
 import { checkAbort, loadBrowserImage, makeOverview, resizedJpeg, type BrowserPhoto } from './browser'
@@ -6,93 +8,21 @@ import { decodeJpeg, type Jpeg } from './decode'
 import { fitsOnCard, overviewDenominator, overviewSize, PHOTO_PRIORITY } from './grid'
 import { viewportStrips, type ViewportRegion } from './viewport'
 
-const MAX_FILE = 48 * 1024 * 1024
+export type { LargePhoto, Photo } from './cache'
+
 const touchDevice = (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0) ||
   (typeof matchMedia !== 'undefined' && matchMedia('(pointer: coarse)').matches)
 const CACHE_BYTES = (touchDevice ? 24 : 64) * 1024 * 1024
-const HEADER_LIMIT = 512 * 1024
+const cache = createPhotoCache(CACHE_BYTES)
+const { entries, recentEntry } = cache
+export const clearIdlePhotos = cache.clearIdlePhotos
+const schedulePump = createPhotoScheduler(cache, prepare, touchDevice ? 2 : 3)
 
-type Header = Omit<Jpeg, 'file'>
-export type LargePhoto = Header & { kind: 'large'; src: string; original: string; width: number; height: number }
-export type Photo = BrowserPhoto | LargePhoto | { kind: 'native'; src: string } | { kind: 'error'; message: string }
-
-type CachedFile = {
-  file: Blob
-  info: { width?: number; height?: number; type?: string; orientation?: number }
-  nativeJpeg: boolean
-}
-type Entry = {
-  url: string
-  browserOnly?: boolean
-  reload?: boolean
-  listeners: Map<(value: Photo | null) => void, number>
-  result?: Photo
-  task?: AbortController
-  original?: Blob
-  bytes: number
-  // File bytes kept ahead of decode, so a card can paint from disk once it is close.
-  cached?: CachedFile
-  targetWidth?: number
-  pixels?: number
-  fileAbort?: AbortController
-  wantPrime?: boolean
-  primeOrder?: number
-  // Cost after the card unmounts and the decoded pixels are released.
-  idleBytes?: number
-}
-const entries = new Map<string, Entry>()
-const DOWNLOAD_LIMIT = touchDevice ? 2 : 3
 // A soft budget for live grid surfaces. Visible cards always take precedence.
 export const ACTIVE_PIXELS = (touchDevice ? 24 : 48) * 1024 * 1024
 
 export function photoPixels(url: string) {
   return entries.get(url)?.pixels
-}
-
-// Pick the next decoder job using the *current* viewport, even if its file was
-// downloaded before a long fling. Cancelled jobs release their Blob immediately.
-function decodeQueue(limit: number, rank = priority) {
-  let running = 0
-  type Job = { entry: Entry; start: () => void }
-  const waiting = new Set<Job>()
-  function advance() {
-    while (running < limit && waiting.size) {
-      // Priorities move with the viewport. Pick just the next job, preserving
-      // insertion order for ties without sorting the entire queue per decode.
-      let next: Job | undefined
-      let best = -Infinity
-      for (const job of waiting) {
-        const level = rank(job.entry)
-        if (!next || level > best) {
-          next = job
-          best = level
-        }
-      }
-      if (!next) return
-      waiting.delete(next)
-      next.start()
-    }
-  }
-  return function schedule<T>(entry: Entry, signal: AbortSignal, work: () => Promise<T>) {
-    return new Promise<T>((resolve, reject) => {
-      checkAbort(signal)
-      const cancel = () => {
-        waiting.delete(job)
-        reject(signal.reason)
-      }
-      const job = { entry, start() {
-        signal.removeEventListener('abort', cancel)
-        running++
-        work().then(resolve, reject).finally(() => {
-          running--
-          advance()
-        })
-      } }
-      signal.addEventListener('abort', cancel, { once: true })
-      waiting.add(job)
-      advance()
-    })
-  }
 }
 
 const scheduleOverview = decodeQueue(touchDevice ? 1 : 2)
@@ -104,83 +34,6 @@ const scheduleBrowser = decodeQueue(1, entry => {
   if (entry.cached && Math.floor(level) === PHOTO_PRIORITY.predicted) return PHOTO_PRIORITY.visible + 0.5
   return level
 })
-
-// imageSize has already found the JPEG dimensions in this prefix. Walk the
-// marker lengths so marker-like bytes in EXIF data cannot misclassify a photo.
-function requiresNativeJpeg(header: Uint8Array) {
-  let pos = 2
-  while (pos + 4 <= header.length && header[pos++] === 0xff) {
-    while (header[pos] === 0xff) pos++
-    const marker = header[pos++]
-    if (marker === 0xc2 || marker === 0xca) return true
-    if (marker === 0xda || marker === 0xd9) break
-    const length = (header[pos] << 8) | header[pos + 1]
-    if (length < 2) break
-    pos += length
-  }
-  return false
-}
-
-// The byte and header budgets apply only to the optional region decoder.
-async function readFile(url: string, signal: AbortSignal, cache: RequestCache = 'default') {
-  checkAbort(signal)
-  const request = new AbortController()
-  const abort = () => request.abort()
-  signal.addEventListener('abort', abort, { once: true })
-  const timeout = setTimeout(abort, 45_000)
-  try {
-    const response = await fetch(url, { signal: request.signal, cache, referrerPolicy: 'no-referrer' })
-    return await readImageBody(response)
-  } finally {
-    clearTimeout(timeout)
-    signal.removeEventListener('abort', abort)
-  }
-}
-
-async function readImageBody(response: Response) {
-  if (!response.ok || !response.body || Number(response.headers.get('content-length')) > MAX_FILE) {
-    void response.body?.cancel().catch(() => {})
-    throw Error('无法读取分块解码所需的原文件')
-  }
-  const reader = response.body.getReader()
-  const parts: BlobPart[] = []
-  let length = 0
-  let info: ReturnType<typeof imageSize> | undefined
-  let header = new Uint8Array(4096)
-  let used = 0, nextProbe = 32
-  try {
-    for (;;) {
-      const { value, done } = await reader.read()
-      if (done) break
-      length += value.byteLength
-      if (length > MAX_FILE) throw Error('原文件超过分块解码的读取上限')
-      parts.push(value as Uint8Array<ArrayBuffer>)
-      if (info) continue
-      const amount = Math.min(value.length, HEADER_LIMIT - used)
-      if (used + amount > header.length) {
-        const grown = new Uint8Array(Math.min(HEADER_LIMIT, Math.max(used + amount, header.length * 2)))
-        grown.set(header)
-        header = grown
-      }
-      header.set(value.subarray(0, amount), used)
-      used += amount
-      if (used < nextProbe) continue
-      try { info = imageSize(header.subarray(0, used)) } catch { /* Incomplete header. */ }
-      if (!info && used >= HEADER_LIMIT) throw Error('无法确认这张图片的尺寸')
-      nextProbe = Math.min(HEADER_LIMIT, used * 2)
-    }
-    if (!info) {
-      try { info = imageSize(header.subarray(0, used)) }
-      catch { throw Error('无法确认这张图片的尺寸') }
-    }
-    if (!(info.width > 0 && info.height > 0)) throw Error('无法确认这张图片的尺寸')
-    const nativeJpeg = info.type === 'jpg' && requiresNativeJpeg(header.subarray(0, used))
-    return { file: new Blob(parts, { type: response.headers.get('content-type') || '' }), info, nativeJpeg }
-  } finally {
-    void reader.cancel().catch(() => {})
-    reader.releaseLock()
-  }
-}
 
 // Release the native image before generating the next overview. The cache
 // holds a small canvas and, when available, the compressed original.
@@ -342,156 +195,6 @@ export async function paintRegion(photo: LargePhoto, region: ViewportRegion, can
   }
 }
 
-function releaseResult(entry: Entry) {
-  const photo = entry.result
-  if (photo?.kind === 'browser') photo.overview.width = photo.overview.height = 0
-  if (photo && photo.kind !== 'error' && photo.src.startsWith('blob:')) URL.revokeObjectURL(photo.src)
-  entry.result = undefined
-  entry.original = undefined
-  entry.bytes = 0
-  entry.idleBytes = undefined
-  entry.pixels = undefined
-}
-
-function storedBytes(entry: Entry) {
-  // Ready results take ownership of cached.file. Native blob URLs already
-  // include the compressed bytes in idleBytes.
-  return (entry.idleBytes ?? entry.bytes) + (entry.original?.size ?? 0) + (entry.cached?.file.size ?? 0)
-}
-
-// Active views own their resources. Only idle entries share this budget.
-function trim() {
-  let bytes = 0, count = 0
-  for (const [key, entry] of [...entries].reverse()) {
-    if (entry.listeners.size || entry.task || entry.fileAbort || entry.wantPrime) continue
-    if (bytes + storedBytes(entry) > CACHE_BYTES) {
-      entry.original = undefined
-      entry.cached = undefined
-    }
-    const cost = storedBytes(entry)
-    if (count < 48 && bytes + cost <= CACHE_BYTES && (entry.result || entry.cached)) {
-      bytes += cost
-      count++
-      continue
-    }
-    releaseResult(entry)
-    entry.cached = undefined
-    entry.wantPrime = false
-    entries.delete(key)
-  }
-}
-
-export function clearIdlePhotos() {
-  for (const entry of entries.values()) {
-    if (entry.listeners.size) continue
-    entry.wantPrime = false
-    entry.fileAbort?.abort()
-    entry.task?.abort()
-    entries.delete(entry.url)
-    releaseResult(entry)
-    entry.cached = undefined
-  }
-}
-
-function priority(entry: Entry) {
-  if (!entry.listeners.size) return -1 - (entry.primeOrder ?? 0)
-  return Math.max(...entry.listeners.values())
-}
-
-function run(entry: Entry) {
-  const task = new AbortController()
-  entry.task = task
-  const publish = (result: Photo) => {
-    entry.result = result
-    entry.cached = undefined
-    if (entries.get(entry.url) !== entry || task.signal.aborted) {
-      releaseResult(entry)
-      return
-    }
-    entry.listeners.forEach((_, notify) => notify(result))
-  }
-  prepare(entry, task.signal).then(publish).catch(error => {
-    if (!task.signal.aborted) {
-      publish({ kind: 'error', message: error instanceof Error ? error.message : '原图加载失败' })
-    }
-  }).finally(() => {
-    entry.task = undefined
-    schedulePump(entry)
-  })
-}
-
-function download(entry: Entry) {
-  const controller = new AbortController()
-  entry.fileAbort = controller
-  readFile(entry.url, controller.signal, entry.reload ? 'reload' : 'default').then(source => {
-    if (!controller.signal.aborted) entry.cached = source
-  }).catch(() => {
-    // Unreadable bytes can still be displayed through a native image request.
-    if (!controller.signal.aborted && entry.listeners.size) entry.browserOnly = true
-  }).finally(() => {
-    entry.fileAbort = undefined
-    if (!controller.signal.aborted) entry.wantPrime = false
-    schedulePump(entry)
-  })
-}
-
-// Svelte publishes all card subscriptions in one flush. Wait for the complete
-// set before starting a fetch or cancelling a file that just changed owners.
-const released = new Set<Entry>()
-let scheduled = false
-function schedulePump(possiblyIdle?: Entry) {
-  if (possiblyIdle && !possiblyIdle.listeners.size) released.add(possiblyIdle)
-  if (scheduled) return
-  scheduled = true
-  queueMicrotask(() => {
-    scheduled = false
-    // A virtual window may drop dozens of cards together. Recheck ownership
-    // after the Svelte flush and scan the idle cache only once for the batch.
-    if (released.size) {
-      for (const entry of released) {
-        if (entry.listeners.size || entries.get(entry.url) !== entry) continue
-        entry.task?.abort()
-        if (!entry.wantPrime) entry.fileAbort?.abort()
-      }
-      released.clear()
-      trim()
-    }
-    pump()
-  })
-}
-
-function pump() {
-  const waiting: Entry[] = [], running: Entry[] = []
-  for (const entry of entries.values()) {
-    if (entry.fileAbort) running.push(entry)
-    else if (!entry.task && !entry.result && (entry.listeners.size || entry.wantPrime)) waiting.push(entry)
-  }
-  waiting.sort((a, b) => priority(b) - priority(a))
-  running.sort((a, b) => priority(a) - priority(b))
-  let free = DOWNLOAD_LIMIT - running.length
-  for (const entry of waiting) {
-    if (entry.cached || entry.browserOnly || !/^https?:\/\//i.test(entry.url)) {
-      if (entry.listeners.size) run(entry)
-      continue
-    }
-    if (free > 0) {
-      download(entry)
-      free--
-    } else if (priority(entry) >= PHOTO_PRIORITY.visible && running.length && priority(running[0]) < PHOTO_PRIORITY.predicted) {
-      // Only interrupt speculative transfers for actual demand. A cached file
-      // needs no network slot, and an in-progress decode never consumes one.
-      running.shift()!.fileAbort?.abort()
-    }
-  }
-}
-
-function recentEntry(url: string) {
-  const entry: Entry = entries.get(url) ?? { url, listeners: new Map(), bytes: 0 }
-  entries.delete(url)
-  entries.set(url, entry)
-  return entry
-}
-
 export function primePhoto(url: string, order = 0) {
   if (!/^https?:\/\//i.test(url)) return
   const entry = recentEntry(url)
@@ -505,6 +208,25 @@ export function releasePrime(url: string) {
   if (!entry) return
   entry.wantPrime = false
   schedulePump(entry)
+}
+
+// A grid owns one prefetch window. Overlap only changes queue order, so
+// refused or evicted files wait for a new window or a real subscriber.
+export function createPrimeWindow() {
+  let previous: string[] = []
+  return (urls: string[]) => {
+    if (urls.length === previous.length && urls.every((url, i) => url === previous[i])) return
+    const keep = new Set(urls)
+    const existing = new Set(previous)
+    for (const url of previous) if (!keep.has(url)) releasePrime(url)
+    // Insert the nearest last so the idle cache drops the far files first.
+    for (let i = urls.length - 1; i >= 0; i--) {
+      const url = urls[i]
+      if (!existing.has(url)) primePhoto(url, i)
+      else if (entries.has(url)) recentEntry(url).primeOrder = i
+    }
+    previous = urls
+  }
 }
 
 export function retryPhoto(url: string) {

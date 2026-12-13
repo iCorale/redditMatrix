@@ -1,10 +1,14 @@
 <script lang="ts">
   import 'normalize.css'
   import './global.scss'
-  import '@store/user'
+  import { onMount } from 'svelte'
+  import { mountTheme } from '@store/theme'
+  import { removeLegacyAvatars } from '@store/user'
   import Layout from './pages/_layout.svelte'
   import { provideNavigation } from '@utils/navigation.svelte'
 
+  onMount(mountTheme)
+  onMount(removeLegacyAvatars)
   const navigation = provideNavigation()
   const pages = {
     home: () => import('./pages/index.svelte'),

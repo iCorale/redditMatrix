@@ -1,4 +1,5 @@
 import { createContext } from 'svelte'
+import { createVisits } from './visits'
 import { createOrdering } from './ordering.svelte'
 import { createSelection, type Choice } from './selection'
 import { createJumpControls } from './jump'
@@ -52,6 +53,7 @@ function createFeedControls() {
   }
 
   return {
+    visits: createVisits(),
     ordering: createOrdering(),
     ...createJumpControls(),
     attachPage,

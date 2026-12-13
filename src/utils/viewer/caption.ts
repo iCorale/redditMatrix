@@ -1,4 +1,4 @@
-import type { Post } from '@utils/api'
+import type { Post } from '@utils/feed/model'
 
 /** Position inside a gallery post, which the listing splits into neighbours. */
 export function galleryAt(list: Post[], index: number) {

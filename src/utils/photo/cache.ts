@@ -1,0 +1,91 @@
+import type { BrowserPhoto } from './browser'
+import type { Jpeg } from './decode'
+import type { readFile } from './file'
+
+type Header = Omit<Jpeg, 'file'>
+export type LargePhoto = Header & { kind: 'large'; src: string; original: string; width: number; height: number }
+export type Photo = BrowserPhoto | LargePhoto | { kind: 'native'; src: string } | { kind: 'error'; message: string }
+
+export type Entry = {
+  url: string
+  browserOnly?: boolean
+  reload?: boolean
+  listeners: Map<(value: Photo | null) => void, number>
+  result?: Photo
+  task?: AbortController
+  original?: Blob
+  bytes: number
+  // File bytes kept ahead of decode, so a card can paint from disk once it is close.
+  cached?: Awaited<ReturnType<typeof readFile>>
+  targetWidth?: number
+  pixels?: number
+  fileAbort?: AbortController
+  wantPrime?: boolean
+  primeOrder?: number
+  // Cost after the card unmounts and the decoded pixels are released.
+  idleBytes?: number
+}
+
+export function releaseResult(entry: Entry) {
+  const photo = entry.result
+  if (photo?.kind === 'browser') photo.overview.width = photo.overview.height = 0
+  if (photo && photo.kind !== 'error' && photo.src.startsWith('blob:')) URL.revokeObjectURL(photo.src)
+  entry.result = undefined
+  entry.original = undefined
+  entry.bytes = 0
+  entry.idleBytes = undefined
+  entry.pixels = undefined
+}
+
+function storedBytes(entry: Entry) {
+  // Ready results take ownership of cached.file. Native blob URLs already
+  // include the compressed bytes in idleBytes.
+  return (entry.idleBytes ?? entry.bytes) + (entry.original?.size ?? 0) + (entry.cached?.file.size ?? 0)
+}
+
+export function createPhotoCache(byteBudget: number) {
+  const entries = new Map<string, Entry>()
+
+  function recentEntry(url: string) {
+    const entry: Entry = entries.get(url) ?? { url, listeners: new Map(), bytes: 0 }
+    entries.delete(url)
+    entries.set(url, entry)
+    return entry
+  }
+
+  // Active views own their resources. Only idle entries share this budget.
+  function trim() {
+    let bytes = 0, count = 0
+    for (const [key, entry] of [...entries].reverse()) {
+      if (entry.listeners.size || entry.task || entry.fileAbort || entry.wantPrime) continue
+      if (bytes + storedBytes(entry) > byteBudget) {
+        entry.original = undefined
+        entry.cached = undefined
+      }
+      const cost = storedBytes(entry)
+      if (count < 48 && bytes + cost <= byteBudget && (entry.result || entry.cached)) {
+        bytes += cost
+        count++
+        continue
+      }
+      releaseResult(entry)
+      entry.cached = undefined
+      entry.wantPrime = false
+      entries.delete(key)
+    }
+  }
+
+  function clearIdlePhotos() {
+    for (const entry of entries.values()) {
+      if (entry.listeners.size) continue
+      entry.wantPrime = false
+      entry.fileAbort?.abort()
+      entry.task?.abort()
+      entries.delete(entry.url)
+      releaseResult(entry)
+      entry.cached = undefined
+    }
+  }
+
+  return { entries, recentEntry, trim, clearIdlePhotos }
+}

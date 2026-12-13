@@ -23,12 +23,14 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm validate
       - run: pnpm run test:core
+      - run: pnpm run test:scale
       - run: pnpm run build:app
+      - run: pnpm run report:size
       - run: pnpm exec playwright-core install --with-deps chromium-headless-shell webkit
       - name: Chromium
-        run: pnpm run test:portable
+        run: pnpm run test:chromium
         env:
-          MATRIX_BROWSER: chromium
+          MATRIX_SOAK: ${{ github.event_name == 'push' && '1' || '0' }}
           MATRIX_TEST_BUILD: ${{ github.workspace }}/dist-pages
       - name: WebKit
         run: pnpm run test:portable

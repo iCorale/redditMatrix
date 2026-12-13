@@ -1,7 +1,5 @@
 <script lang="ts">
-  import { getAbortSignal } from 'svelte'
-  import { SvelteMap } from 'svelte/reactivity'
-  import { getRelated } from '@utils/api'
+  import { createRelatedCommunities } from '@store/related.svelte'
   import ChevronUp from '~icons/mdi/chevron-up'
   import ChevronDown from '~icons/mdi/chevron-down'
   import HubOutline from '~icons/mdi/hub-outline'
@@ -15,23 +13,8 @@
   const feed = feedControls()
   const { jumpStatus, requestFeedJump } = feed
 
-  // The dock outlives both toolbars, so selecting cards or searching the
-  // same community never restarts its request.
-  const RELATED_CACHE_LIMIT = 24
-  const communities = new SvelteMap<string, string[]>()
-  const community = $derived(navigation.route.subreddit)
-  const related = $derived(communities.get(community.toLowerCase()) ?? [])
-  $effect(() => {
-    const name = community
-    const key = name.toLowerCase()
-    if (!name || communities.has(key)) return
-    const signal = getAbortSignal()
-    void getRelated(name, signal).then(names => {
-      if (signal.aborted || !names) return
-      communities.set(key, names)
-      if (communities.size > RELATED_CACHE_LIMIT) communities.delete(communities.keys().next().value!)
-    })
-  })
+  const relatedCommunities = createRelatedCommunities(() => navigation.route.subreddit)
+  const related = $derived(relatedCommunities.names)
 
   const SHOW_THRESHOLD = 200   // off the feed, scrollY must exceed this before the button appears
   const DIR_THRESHOLD  = 150   // cumulative px in one direction to flip the icon

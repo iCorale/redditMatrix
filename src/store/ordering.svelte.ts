@@ -1,7 +1,7 @@
 import {
   DEFAULT_SORT, DEFAULT_TOP_RANGE, SORTS, TOP_RANGES,
   type SortType, type TopRange
-} from '@utils/api'
+} from '@utils/feed/model'
 import { readPreference, writePreference } from '@utils/preferences'
 
 // Older versions wrote hot and week even without a selection. Only explicit

@@ -7,10 +7,11 @@
   import { feedControls } from '@store/feed.svelte'
   import { createListing, type FeedSource } from '@store/listing'
   import type { PageIntent } from '@utils/feed/paging'
-  import { readVisit, saveVisit, type GridPosition } from '@store/feedHistory'
+  import type { GridPosition } from '@utils/feed/position'
   import { rememberCover, rememberSubreddit } from '@store/user'
   import { showToast } from '@store/toast'
-  import { getPosts, type SortType, type TopRange } from '@utils/api'
+  import { getPosts } from '@utils/api'
+  import type { SortType, TopRange } from '@utils/feed/model'
   import { readPreference, writePreference } from '@utils/preferences'
   import { onDestroy, onMount, untrack } from 'svelte'
 
@@ -22,7 +23,7 @@
   let source: FeedSource | undefined
   let revision = $state(0)
   const feed = feedControls()
-  const { ordering } = feed
+  const { ordering, visits: { readVisit, saveVisit } } = feed
   const listing = createListing(
     ({ subreddit, query, sort, range }, after, signal) => getPosts(subreddit, query, after, sort, range, signal),
     resetAfterRefresh
@@ -33,7 +34,9 @@
 
   // Capture before the header changes height or the grid is destroyed.
   navigation.beforeNavigate(() => {
-    if (grid && source && list.posts.length) {
+    // An empty or failed first page also supersedes the previous sort. Back
+    // must restore its phase, including the requirement for a fresh gesture.
+    if (grid && source) {
       saveVisit(entry, { source, list, coverRank, position: grid.capturePosition() })
     }
   })
@@ -56,7 +59,12 @@
     if (!navigating && source?.sort === order && source.range === range) return
     // The layout resets the toolbar on navigation. Only a local sort or
     // range change needs a reset here, never the initial mount.
-    if (!navigating) feed.dismiss()
+    if (!navigating) {
+      // A pending restore owns a history entry even before its module loads.
+      // Consume it before the replacement grid can resume the old request.
+      grid?.cancelPendingViewer()
+      feed.dismiss()
+    }
     source = { subreddit, query, sort: order, range }
     clearTimeout(hintTimer)
     revision++
@@ -90,7 +98,10 @@
 
   async function loadPage(intent: PageIntent) {
     const active = source
-    if (intent === 'refresh') clearTimeout(hintTimer)
+    if (intent === 'refresh') {
+      grid?.cancelPendingViewer()
+      clearTimeout(hintTimer)
+    }
     const result = await listing.load(intent)
     if (!result || active !== source) return
     if (result.kept) showToast('刷新失败，已保留原列表')

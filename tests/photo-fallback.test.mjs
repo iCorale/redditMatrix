@@ -253,6 +253,21 @@ test('a primed original is not downloaded again when its card asks for it', asyn
   photos.clearIdlePhotos()
 })
 
+test('a failed prefetch can be attempted again after leaving its window', async t => {
+  const requests = []
+  t.mock.method(globalThis, 'fetch', async url => {
+    requests.push(url)
+    throw new TypeError('offline')
+  })
+  const sync = photos.createPrimeWindow()
+  const a = 'https://images.example/first.jpg', b = 'https://images.example/second.jpg'
+  for (const window of [[a], [b, a], [a, b], [b], [a, b], []]) {
+    sync(window)
+    await new Promise(resolve => setImmediate(resolve))
+  }
+  assert.deepEqual(requests, [a, b, a])
+})
+
 test('batching puts visible photos first and resumes the nearest prefetch as soon as a slot opens', async t => {
   const inFlight = new Set()
   const resolvers = new Map()
@@ -287,12 +302,12 @@ test('batching puts visible photos first and resumes the nearest prefetch as soo
     await new Promise(resolve => setTimeout(resolve, 0))
     photos.clearIdlePhotos()
   })
-  photos.primePhoto(far, 2)
-  photos.primePhoto(mid, 1)
-  photos.primePhoto(near, 0)
+  const sync = photos.createPrimeWindow()
+  sync([far, mid, near])
   for (const url of visible) stops.push(photos.watchPhoto(url, 2).subscribe(() => {}))
   await Promise.resolve()
   assert.deepEqual([...inFlight].sort(), visible)
+  sync([near, mid, far])
   resolvers.get(visible[0])()
   await new Promise(resolve => setTimeout(resolve, 0))
   assert.deepEqual([...inFlight].sort(), [near, visible[1], visible[2]].sort())
@@ -545,4 +560,50 @@ test('removing a window of photos queues one cleanup and preserves a transferred
   viewer()
   photos.clearIdlePhotos()
   assert.equal(revoked.mock.callCount(), 64)
+})
+
+test('the decoder rechecks priority after a wait and never starts cancelled work', async () => {
+  const { decodeQueue } = await server.ssrLoadModule('/src/utils/photo/scheduler.ts')
+  const schedule = decodeQueue(1, entry => entry.rank)
+  const gate = Promise.withResolvers()
+  const order = []
+  const start = (entry, controller = new AbortController()) => schedule(entry, controller.signal, async () => {
+    order.push(entry.name)
+    if (entry.name === 'active') await gate.promise
+  })
+  const active = start({ name: 'active', rank: 1 })
+  const first = start({ name: 'first', rank: 2 })
+  const promoted = { name: 'promoted', rank: 1 }
+  const second = start(promoted)
+  const stop = new AbortController()
+  const cancelled = start({ name: 'cancelled', rank: 5 }, stop)
+  stop.abort()
+  await assert.rejects(cancelled, { name: 'AbortError' })
+  promoted.rank = 4
+  gate.resolve()
+  await Promise.all([active, first, second])
+  assert.deepEqual(order, ['active', 'promoted', 'first'])
+})
+
+test('idle byte pressure releases the older photo without evicting a live original', async () => {
+  const { createPhotoCache } = await server.ssrLoadModule('/src/utils/photo/cache.ts')
+  const cache = createPhotoCache(20)
+  for (const url of ['live', 'older', 'newer']) {
+    const entry = cache.recentEntry(url)
+    entry.result = { kind: 'native', src: url }
+    entry.bytes = 15
+  }
+  cache.entries.get('live').listeners.set(() => {}, 1)
+  cache.trim()
+  assert.deepEqual([...cache.entries.keys()], ['live', 'newer'])
+  cache.clearIdlePhotos()
+  assert.deepEqual([...cache.entries.keys()], ['live'])
+})
+
+test('a decoder that throws before returning a promise releases its queue slot', async () => {
+  const { decodeQueue } = await server.ssrLoadModule('/src/utils/photo/scheduler.ts')
+  const schedule = decodeQueue(1, () => 0)
+  const { signal } = new AbortController()
+  await assert.rejects(schedule({}, signal, () => { throw Error('invalid input') }), /invalid input/)
+  assert.equal(await schedule({}, signal, async () => 'ready'), 'ready')
 })

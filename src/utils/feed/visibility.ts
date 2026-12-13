@@ -1,4 +1,4 @@
-import type { Post } from '@utils/api'
+import type { Post } from '@utils/feed/model'
 import { cardsBetween, estimatePixels, planWindow, type Candidate, type Layout, type Placement } from '../photo/window'
 import { PHOTO_PRIORITY } from '../photo/grid'
 import { ACTIVE_PIXELS, photoPixels } from '../photo/photos'

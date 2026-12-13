@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onDestroy } from 'svelte'
-  import type { Post } from '@utils/api'
+  import type { Post } from '@utils/feed/model'
   import { watchSeekFrame } from '@utils/seekFrame'
   import VideoTimeline from './VideoTimeline.svelte'
 

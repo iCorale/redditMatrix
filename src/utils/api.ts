@@ -1,37 +1,23 @@
 import { videoSource } from './videoSource'
+import { DEFAULT_SORT, DEFAULT_TOP_RANGE, type SortType, type TopRange, type Post } from './feed/model'
 
-export const SORTS = ['best', 'hot', 'new', 'top', 'rising'] as const
-export type SortType = (typeof SORTS)[number]
-export const DEFAULT_SORT: SortType = 'best'
-export const TOP_RANGES = ['hour', 'day', 'week', 'month', 'year', 'all'] as const
-export type TopRange = (typeof TOP_RANGES)[number]
-export const DEFAULT_TOP_RANGE: TopRange = 'day'
+type Fields = Record<string, unknown>
 
-export type Post = {
-  id: string
-  /**
-   * Original Reddit post name (e.g. "t3_abc123"). Used as the `after` pagination
-   * cursor. For gallery posts the `id` is a composite "postName_mediaId" which
-   * Reddit does not accept as a cursor, so we store them separately.
-   */
-  postName: string
-  title: string
-  /** Cover or the image URL when no separate original is available. */
-  url: string
-  /** Original image shared by the grid and lightbox. */
-  fullUrl?: string
-  /** Video source link. The grid displays the cover in url. */
-  embedUrl?: string
-  /** Pixel size when known. The grid reserves a box before the original loads. */
-  width?: number
-  height?: number
-  author?: string
-  score?: number
-  comments?: number
-  /** Milliseconds since the epoch. */
-  createdAt?: number
-  /** Path on reddit.com, e.g. "/r/pics/comments/abc123/title/". */
-  permalink?: string
+function fields(value: unknown): Fields | undefined {
+  if (value && typeof value === 'object' && !Array.isArray(value)) return value as Fields
+}
+
+function elements(value: unknown): unknown[] | undefined {
+  if (Array.isArray(value)) return value
+}
+
+function numberValue(value: unknown) {
+  return typeof value === 'number' || typeof value === 'string' ? Number(value) : NaN
+}
+
+function previewSource(item: Fields) {
+  const images = elements(fields(item.preview)?.images)
+  return fields(fields(images?.[0])?.source)
 }
 
 /** Read the JSON listing returned by the proxy. An empty array is a valid response. */
@@ -39,47 +25,41 @@ async function redditGet(
   url: string,
   params: Record<string, string>,
   signal?: AbortSignal
-): Promise<any[] | false> {
+): Promise<unknown[] | false> {
   const query = new URLSearchParams(params).toString()
   const apiUrl = query ? `${url}?${query}` : url
 
   try {
     const res = await fetch(apiUrl, { signal })
     if (!res.ok) return false
-    const json = await res.json()
-    const children = json?.data?.children
-    return Array.isArray(children) ? children : false
+    const response = fields(await res.json())
+    return elements(fields(response?.data)?.children) ?? false
   } catch {
     return false
   }
 }
 
 /** Width and height from a post or its preview, when Reddit provided both. */
-function pixelSize(item: any): { width?: number; height?: number } {
-  const source = item?.preview?.images?.[0]?.source
-  const width = Number(item?.width ?? source?.width)
-  const height = Number(item?.height ?? source?.height)
-  if (!(width > 0 && height > 0)) return {}
-  return { width, height }
+function dimensions(x: unknown, y: unknown) {
+  const width = numberValue(x), height = numberValue(y)
+  return Number.isFinite(width) && Number.isFinite(height) && width > 0 && height > 0 ? { width, height } : {}
 }
 
-function pixelSizeMeta(meta: any): { width?: number; height?: number } {
-  const width = Number(meta?.s?.x)
-  const height = Number(meta?.s?.y)
-  if (!(width > 0 && height > 0)) return {}
-  return { width, height }
+function pixelSize(item: Fields) {
+  const source = previewSource(item)
+  return dimensions(item.width ?? source?.width, item.height ?? source?.height)
 }
 
-function postMeta(item: any): Partial<Post> {
+function postMeta(item: Fields): Partial<Post> {
   const meta: Partial<Post> = {}
   const author = item?.author
   if (typeof author === 'string' && author && author !== '[deleted]') meta.author = author
-  const score = Number(item?.score)
+  const score = numberValue(item?.score)
   if (item?.score != null && Number.isFinite(score)) meta.score = score
-  const comments = Number(item?.num_comments)
+  const comments = numberValue(item?.num_comments)
   if (item?.num_comments != null && Number.isFinite(comments)) meta.comments = comments
-  const created = Number(item?.created_utc)
-  if (created > 0) meta.createdAt = created * 1000
+  const created = numberValue(item?.created_utc)
+  if (Number.isFinite(created) && created > 0) meta.createdAt = created * 1000
   const permalink = item?.permalink
   if (typeof permalink === 'string' && permalink.startsWith('/r/')) meta.permalink = permalink
   return meta
@@ -166,28 +146,33 @@ const SKIP_URL_PREFIXES = [
  * Convert a single raw Reddit post into zero, one, or many Post objects.
  * Gallery posts are expanded into individual images.
  */
-function extractPosts(raw: any, subreddit: string): Post[] | false {
-  const item = raw?.data
+function extractPosts(raw: unknown, subreddit: string): Post[] | false {
+  const item = fields(fields(raw)?.data)
   if (item?.is_self) return []
   if (typeof item?.name !== 'string' || !item.name ||
       typeof item.url !== 'string' || !item.url) return false
   const meta = postMeta(item)
+  const title = typeof item.title === 'string' ? item.title : ''
+  const url = item.url
 
   // Skip links back to the same subreddit's comment threads
   if (item.url.startsWith(`https://www.reddit.com/r/${subreddit}/comments`))
     return []
 
   // Skip non-image hosting sites
-  if (SKIP_URL_PREFIXES.some((p) => item.url.startsWith(p))) return []
+  if (SKIP_URL_PREFIXES.some(p => url.startsWith(p))) return []
   if (item.url.endsWith('.gifv')) return []
 
   // ── Gallery post (multiple images) ────────────────────────────────────────
   if (item.is_gallery) {
-    if (!Array.isArray(item.gallery_data?.items) || !item.media_metadata) return false
+    const items = elements(fields(item.gallery_data)?.items)
+    const metadata = fields(item.media_metadata)
+    if (!items || !metadata) return false
     const images: Post[] = []
     let malformed = false
 
-    for (const entry of item.gallery_data.items) {
+    for (const rawEntry of items) {
+      const entry = fields(rawEntry)
       if (entry?.is_deleted) continue
       if (typeof entry?.media_id !== 'string' || !entry.media_id) {
         malformed = true
@@ -195,15 +180,16 @@ function extractPosts(raw: any, subreddit: string): Post[] | false {
       }
       const { media_id } = entry
 
-      const media = item.media_metadata[media_id]
+      const media = fields(metadata[media_id])
       if (!media) {
         malformed = true
         continue
       }
       if (media.status !== 'valid' || media.e !== 'Image') continue
 
-      const direct = typeof media.s?.u === 'string' ? media.s.u.replace(/&amp;/g, '&') : ''
-      const preview = Array.isArray(media.p) ? media.p.at(-1)?.u : undefined
+      const source = fields(media.s)
+      const direct = typeof source?.u === 'string' ? source.u.replace(/&amp;/g, '&') : ''
+      const preview = fields(elements(media.p)?.at(-1))?.u
       const thumbnailUrl = typeof preview === 'string' && preview ? preview.replace(/&amp;/g, '&') : direct
       if (!thumbnailUrl) {
         malformed = true
@@ -211,7 +197,7 @@ function extractPosts(raw: any, subreddit: string): Post[] | false {
       }
 
       // Both views prefer the original.
-      const ext = mimeToExt(media.m)
+      const ext = mimeToExt(typeof media.m === 'string' ? media.m : '')
       const fullUrl = direct.startsWith('https://i.redd.it/')
         ? direct
         : `https://i.redd.it/${media_id}.${ext}`
@@ -219,10 +205,10 @@ function extractPosts(raw: any, subreddit: string): Post[] | false {
       images.push({
         id: `${item.name}_${media_id}`,
         postName: item.name,
-        title: item.title,
+        title,
         url: thumbnailUrl,
         fullUrl,
-        ...pixelSizeMeta(media),
+        ...dimensions(source?.x, source?.y),
         ...meta
       })
     }
@@ -241,11 +227,13 @@ function extractPosts(raw: any, subreddit: string): Post[] | false {
   if (redgifsMatch) {
     const slug = redgifsMatch[1]
 
-    const oembedThumb: string =
-      item.media?.oembed?.thumbnail_url ??
-      item.secure_media?.oembed?.thumbnail_url ??
+    const rawThumbnail =
+      fields(fields(item.media)?.oembed)?.thumbnail_url ??
+      fields(fields(item.secure_media)?.oembed)?.thumbnail_url ??
       ''
-    const fromPreview = item.preview?.images?.[0]?.source?.url?.replace(/&amp;/g, '&')
+    const oembedThumb = typeof rawThumbnail === 'string' ? rawThumbnail : ''
+    const preview = previewSource(item)?.url
+    const fromPreview = typeof preview === 'string' ? preview.replace(/&amp;/g, '&') : undefined
     const fromThumbnail =
       typeof item.thumbnail === 'string' && item.thumbnail.startsWith('https://')
         ? item.thumbnail
@@ -256,7 +244,7 @@ function extractPosts(raw: any, subreddit: string): Post[] | false {
       {
         id: item.name,
         postName: item.name,
-        title: item.title,
+        title,
         url: thumbUrl,
         embedUrl: `https://www.redgifs.com/ifr/${slug}`,
         ...pixelSize(item),
@@ -268,11 +256,11 @@ function extractPosts(raw: any, subreddit: string): Post[] | false {
   // Keep the media URL out of the image decoder, including when there is no cover.
   const video = videoSource(item.url)
   if (video) {
-    const preview = item.preview?.images?.[0]?.source?.url
+    const preview = previewSource(item)?.url
     const thumbnail = typeof item.thumbnail === 'string' && item.thumbnail.startsWith('https://')
       ? sharpCover(item.thumbnail) : ''
     return [{
-      id: item.name, postName: item.name, title: item.title,
+      id: item.name, postName: item.name, title,
       url: sharpCover(preview).replace(/&amp;/g, '&') || thumbnail,
       embedUrl: video, ...pixelSize(item), ...meta
     }]
@@ -283,7 +271,7 @@ function extractPosts(raw: any, subreddit: string): Post[] | false {
   if (item.url.startsWith('https://www.reddit.com/gallery')) return []
 
   return [
-    { id: item.name, postName: item.name, title: item.title, url: item.url, ...pixelSize(item), ...meta }
+    { id: item.name, postName: item.name, title, url: item.url, ...pixelSize(item), ...meta }
   ]
 }
 
@@ -341,13 +329,16 @@ export async function getRelated(subreddit: string, signal?: AbortSignal): Promi
       { signal }
     )
     if (!res.ok) return false
-    const json = await res.json()
-    const names = json?.names
-    if (!Array.isArray(names)) return false
-    return names.filter(
-      (name: unknown): name is string =>
-        typeof name === 'string' && /^[A-Za-z0-9_]+$/.test(name)
-    )
+    const names = elements(fields(await res.json())?.names)
+    if (!names) return false
+    const seen = new Set<string>()
+    return names.filter((name): name is string => {
+      if (typeof name !== 'string' || !/^[A-Za-z0-9_]+$/.test(name)) return false
+      const key = name.toLowerCase()
+      if (seen.has(key)) return false
+      seen.add(key)
+      return true
+    })
   } catch {
     return false
   }

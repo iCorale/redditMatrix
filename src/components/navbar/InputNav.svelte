@@ -22,7 +22,7 @@
   }
 </script>
 
-<AppBar pinned>
+<AppBar mode="sticky">
   {#snippet lead()}
     <button
       type="button"

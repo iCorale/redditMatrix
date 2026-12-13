@@ -53,13 +53,16 @@
 | `src/App.svelte`、`src/utils/routes.ts`、`navigation.svelte.ts` | 按需加载页面，解析路径与查询参数，处理前进和后退 |
 | `src/pages/r/[subreddit].svelte` | 按版块、搜索词、排序和时间范围创建列表，协调导航和刷新 |
 | `src/store/listing.ts` | 管理请求、取消、去重、游标、重试和结束状态 |
-| `src/store/feedHistory.ts` | 管理列表和灯箱的历史条目，保存滚动锚点、偏移和已知图片尺寸 |
+| `src/utils/history.ts` | 统一读写页面和灯箱的浏览器历史条目 |
+| `src/store/visits.ts`、`src/utils/feed/position.ts` | 按布局实例保存最近访问的列表，记录和恢复滚动锚点、偏移与图片尺寸 |
 | `src/store/feed.svelte.ts`、`ordering.svelte.ts`、`selection.ts` | 通过布局上下文共享搜索和多选模式、排序、选中项以及刷新和跳跃操作 |
-| `src/store/persistence.ts`、`user.ts` | 读取并校验用户偏好，合并读取期间的修改，按先后顺序写入 |
-| `src/utils/api.ts` | 读取 JSON 列表，展开图集并提取帖子元数据 |
+| `src/store/persistence.ts`、`user.ts`、`theme.ts` | 持久化最近浏览、封面、搜索记录和主题。根组件挂载时应用主题，卸载时移除监听 |
+| `src/utils/api.ts`、`src/utils/feed/model.ts` | 校验 JSON 字段，展开图集并转换成通用帖子类型。排序选项和帖子类型独立于请求实现 |
 | `src/utils/photo/window.ts`、`src/utils/feed/` | 瀑布流几何布局、可见范围、图片加载优先级、跳跃和返回定位 |
 | `src/components/Grid.svelte`、`Card.svelte` | 挂载附近卡片，按原图地址加载图片，报告真实尺寸和用户操作 |
-| `src/components/Lightbox.svelte`、`src/utils/viewer/` | 全屏预览、触摸与滚轮、缩放、快捷键、焦点和进出动画 |
+| `src/utils/photo/file.ts`、`scheduler.ts`、`cache.ts`、`photos.ts` | 分别处理原文件读取、下载与解码排队、缓存预算与资源释放、图片准备与订阅 |
+| `src/utils/viewer/session.svelte.ts` | 每个网格有独立的灯箱会话，负责按需加载、操作取消、换图、焦点和进出动画 |
+| `src/components/Lightbox.svelte`、`lightbox/Caption.svelte`、`src/utils/viewer/touch.svelte.ts`、`photoZoom.svelte.ts` | 灯箱界面、图片说明、触摸手势、缩放与平移 |
 | `VideoPlayer.svelte`、`VideoTimeline.svelte` | 播放状态、拖动进度和画面同步 |
 | `src/utils/search.ts` | 只匹配本地搜索历史，空输入显示完整历史 |
 
@@ -68,7 +71,7 @@
 - 每次只请求一页。切换数据来源会中止旧请求。即使旧请求稍后返回，也无法改写当前列表。
 - 只有空数组表示结束。请求失败时保留游标，整页重复时按最后一条帖子的 `postName` 更新游标。两种情况都等待新的滑动手势或灯箱末尾翻页，布局变化不会重试。
 - 再次点击当前排序会刷新第一页。等待时保留原列表，成功后替换，失败后仍可从原游标继续翻页。
-- 浏览器历史只记录访问标识 `rmFeed` 与灯箱中的图片 ID `rmLightbox`。最近 6 次访问的列表和锚点保留在内存中。即使跨过灯箱直接后退，返回时也优先恢复图片相对视口的位置，找不到时使用原滚动位置。
+- 浏览器历史只记录访问标识 `rmFeed` 与灯箱中的图片 ID `rmLightbox`。最近 6 次访问的列表和锚点保留在内存中，包括空结果和首屏失败状态。快速前进或后退时，尚未完成的定位不会覆盖原锚点。恢复时优先保留图片相对视口的位置，找不到时使用原滚动位置。
 - 多选按图片 ID 保存，按列表顺序复制。卡片卸载不影响已选项目。切换列表或刷新成功才重置选择。
 - 读取存储失败时，新操作暂存在内存中，后续修改会触发重读。读到旧数据后合并修改并串行写入。若始终不能读取，关闭页面后未保存的修改会丢失。
 
@@ -85,7 +88,7 @@ Svelte 5、TypeScript、Vite 8、Sass 和 Capacitor 3。图标来自 `unplugin-i
 - 搜索、多选和灯箱共用互斥的 `feed.mode`。布局在切换访问时重置交互状态，首次挂载列表保留用户提前输入的搜索词。前进到灯箱历史条目会退出搜索或多选。
 - 多选使用 `SvelteMap` 按图片 ID 更新。卡片只订阅是否处于多选模式及自身的选中状态。复制操作记录选择版本，迟到的剪贴板结果不会清空用户重新选择的内容。
 - 导航栏统一处理搜索提交和关闭。输入框和导航栏共享尚未提交的搜索词，历史建议通过回调提交。相关版块请求只跟随版块名变化，切换版块时由 `getAbortSignal()` 取消旧请求。
-- 首次查看图片时按需加载灯箱。加载期间开始搜索、多选、跳跃或按 Esc 会立即取消打开操作。模块稍后返回时不会重新打开旧图。取消恢复时只退回当前访问的灯箱条目。网格维护当前图片序号，灯箱通过回调请求换图。
+- 首次查看图片时按需加载灯箱。加载期间开始搜索、多选、跳跃、更改排序、刷新列表或按 Esc 会取消打开操作。模块稍后返回时不会重新打开旧图。取消恢复时只退回当前访问的灯箱条目。灯箱会话维护当前图片序号，只有会话接受换图后，界面才重置图片加载状态。
 
 路由基于浏览器 History API。组件初始化时调用 `useNavigation()` 获取只读的 `route` 和 `navigate` 函数，版块链接统一用 `feedPath(name, query)` 生成。路由自动应用 Vite 的 `BASE_URL`。主动导航时比较解码后的版块和搜索词，尾斜杠或空格编码差异不会重复入栈。前进和后退时还会比较访问标识，同一网址的不同访问可以分别恢复列表、排序和滚动位置。灯箱沿用所属列表的访问标识，翻图不会重新加载列表。
 
@@ -115,15 +118,18 @@ pnpm run test:browser
 ```sh
 pnpm exec playwright-core install chromium-headless-shell webkit
 pnpm run test:core
-MATRIX_BROWSER=chromium pnpm run test:portable
+pnpm run test:scale
+pnpm run test:chromium
 MATRIX_BROWSER=webkit pnpm run test:portable
 ```
 
 `test:core` 检查列表、存储、图片、手势和构建发布逻辑。`test:portable` 用同一批模拟数据检查翻页重试、灯箱、跳跃、多选、滚动、搜索历史恢复、404 页面和原生构建入口。它还会在 390px 和 900px 宽的窗口中检查网格间距，并采样截图像素，确认网格和灯箱都显示原图。完整的 `test:browser` 包含依赖 Chrome 调试协议的手势用例，只适合 Chrome 或 Chromium。
 
-设置 `MATRIX_SOAK=1` 可把 2,000 张图片的滚动测试从 1 轮延长到 10 轮，共 240 次滚动。日志报告挂载卡片数和存活的图片 Blob URL 数量峰值。Chromium 还会通过弱引用抽样图片节点，在强制垃圾回收后检查已卸载的图片是否仍被持有。真机内存占用仍需单独测量。
+`test:chromium` 在可移植测试的基础上增加列表、交互和虚拟网格测试。设置 `MATRIX_SOAK=1` 可把 2,000 张图片的滚动测试从 1 轮延长到 10 轮，共 240 次滚动。日志报告挂载卡片数和存活的图片 Blob URL 数量峰值。Chromium 还会通过弱引用抽样图片节点，在强制垃圾回收后检查已卸载的图片是否仍被持有。真机内存占用仍需单独测量。
 
-GitHub Actions 在推送普通分支和提交拉取请求时执行静态检查、核心测试和两种内核的回归测试。两个内核通过 `MATRIX_TEST_BUILD` 共用本次构建的 Pages 产物，工作流只读仓库，不执行部署。
+`test:scale` 在 Node 中按每页 50 条追加 1 万和 5 万条模拟帖子，检查增量布局、窗口规模、历史快照隔离和锚点恢复。耗时与堆内存增量仅用于同环境对比，不包含实际网络请求、浏览器绘制或图片解码。
+
+GitHub Actions 在推送普通分支和提交拉取请求时执行静态检查、核心测试、规模测试和双内核回归。分支推送还会运行 Chromium 长滚动测试。两个内核通过 `MATRIX_TEST_BUILD` 共用本次构建的 Pages 产物。构建后可运行 `pnpm run report:size` 查看脚本、样式和 WebAssembly 的原始与 gzip 体积，CI 将结果写入任务摘要。总量包含按需加载的模块。工作流只读仓库，不执行部署。
 
 ### 构建目标
 
@@ -171,7 +177,7 @@ pnpm exec cap add ios
 - 按宽高比将图片放入当前最短的列，用二分查找确定视口附近的卡片。卡片最小高度为 48 像素，极宽图片完整显示，多选标记也能放在卡片内。
 - 同一帧内的滚动、窗口变化和图片加载合并处理。图片尺寸已知时只需重新计算显示和预取范围，不触发翻页。
 - 远处的组件会卸载。键盘焦点前后的卡片会保留，让 Tab 和 Shift+Tab 可以跨列浏览。窗口宽度变化时保留原卡片的焦点。
-- 常规滚动保留上方 1 屏和下方 3 屏的图片，下方预取原文件至第 5 屏。快速滑动时按方向调整预热范围。
+- 常规滚动保留上方 1 屏和下方 3 屏的图片，下方预取原文件至第 5 屏。快速滑动时按方向调整预取范围。仍在预取范围内的图片只更新排队优先级，预取失败后等到卡片需要显示或重新进入预取范围时才重试。
 - 跳跃按钮最多跨 6 屏，只使用本地列表。缓冲不足时等待用户再次点击。跳跃后，图片加载带来的滚动位置变化不会触发翻页。
 - 关闭灯箱时恢复目标卡片的焦点。如果邻图稍后才得到真实尺寸，网格会补偿重排造成的偏移，直到用户再次操作。
 

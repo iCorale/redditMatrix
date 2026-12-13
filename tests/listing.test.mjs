@@ -71,3 +71,13 @@ test('malformed gallery previews do not hide a valid original or change its post
   assert.equal(posts[0].url, original)
   assert.equal(posts[0].id, 't3_album_moon')
 })
+
+test('non-string titles and non-finite dimensions cannot escape the response boundary', async t => {
+  const posts = await mockPage(t, [{ data: {
+    name: 't3_star', title: { text: 'Star' }, url: 'https://images.example/star.png',
+    width: 'Infinity', height: 20, preview: { images: false }
+  } }])
+  assert.equal(posts[0].title, '')
+  assert.equal(posts[0].width, undefined)
+  assert.equal(posts[0].height, undefined)
+})

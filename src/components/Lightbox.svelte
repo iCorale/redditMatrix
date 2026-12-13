@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, onMount, tick, untrack } from 'svelte'
+  import { onDestroy, onMount, untrack } from 'svelte'
   import { on } from 'svelte/events'
 
   import Close from '~icons/mdi/close'
@@ -13,21 +13,19 @@
   import VolumeOff from '~icons/mdi/volume-off'
   import VolumeHigh from '~icons/mdi/volume-high'
   import Fullscreen from '~icons/mdi/fullscreen'
-  import ArrowUp from '~icons/mdi/arrow-up-bold-outline'
-  import CommentOutline from '~icons/mdi/comment-outline'
+  import Caption from './lightbox/Caption.svelte'
 
-  import { getRedgifsMedia, peekRedgifsMedia, redgifsSlug, sharpCover, type Post } from '@utils/api'
-  import { reducedMotion } from '@utils/motion'
+  import { getRedgifsMedia, peekRedgifsMedia, redgifsSlug, sharpCover } from '@utils/api'
+  import type { Post } from '@utils/feed/model'
   import { releaseImage } from '@utils/actions'
   import { readPreference, writePreference } from '@utils/preferences'
   import VideoPlayer from './VideoPlayer.svelte'
   import { viewerEdge, type PagePhase, type RequestKind } from '@utils/feed/paging'
   import { createWheel } from '@utils/viewer/wheel'
   import { viewerShortcut } from '@utils/viewer/keyboard'
-  import { beginZoom, isDoubleTap, swipe, touchPair } from '@utils/viewer/gestures'
+  import { createViewerTouch } from '@utils/viewer/touch.svelte'
   import { lockViewer } from '@utils/viewer/modal'
-  import { DETAIL_ZOOM_FACTOR, zoomLevels, zoomAxis } from '@utils/viewer/zoom'
-  import { galleryAt, compact, ago } from '@utils/viewer/caption'
+  import { createPhotoZoom } from '@utils/viewer/photoZoom.svelte'
   import { videoSource } from '@utils/videoSource'
   import { drawOverview, intrinsicWidth, intrinsicHeight, type PhotoSurface } from '@utils/photo/browser'
   import { PHOTO_PRIORITY } from '@utils/photo/grid'
@@ -38,7 +36,7 @@
   interface Props {
     posts: Post[]
     currentIndex: number
-    onindexchange: (index: number) => void
+    onindexchange: (index: number) => boolean
     phase: PagePhase
     busy: RequestKind
     onedge: () => void
@@ -72,7 +70,6 @@
   let photoBox = $state.raw<HTMLDivElement>()
   const shareUrl = $derived(embedUrl ? embedUrl.replace('/ifr/', '/watch/') : url)
   const postUrl = $derived(current ? `https://www.reddit.com${current.permalink || `/comments/${current.postName.replace(/^t3_/, '')}/`}` : '')
-  const gallery = $derived(galleryAt(posts, currentIndex))
   let playback = $state<'loading' | 'video' | 'iframe'>('loading')
   let playbackSlug = ''
   let videoUrl = $state('')
@@ -181,289 +178,13 @@
     })
   }
 
-  // ── Touch: the picture follows the finger ────────────────────────────────
-  // Clips are never moved or faded: on iPhone a transformed video goes black.
-  const followable = $derived(!embedUrl)
-  let swipeX = 0
-  let swipeY = 0
-  let swipeAt = 0
-  let swipeBlocked = false
   let ignoreClickUntil = 0
-  let dragX = $state(0)
-  let dragY = $state(0)
-  let dragAxis = $state<'x' | 'y' | null>(null)
-  let settling = $state(false)
-  let touchMoved = false
-  let tapBlocked = false
-  let tapTimer: ReturnType<typeof setTimeout> | undefined
-  let dismissTimer: ReturnType<typeof setTimeout> | undefined
-  let lastTap = { at: 0, x: 0, y: 0 }
   let viewW = $state(0)
   let viewH = $state(0)
-
-  const dragScale = $derived(dragAxis === 'y' ? Math.max(0.72, 1 - Math.abs(dragY) / (viewH * 1.6 || 1)) : 1)
-  export function isRevealingGrid() {
-    return followable && dragAxis === 'y' && dragY !== 0
-  }
-  const fade = $derived(dragAxis === 'y' ? Math.max(0, 1 - Math.abs(dragY) / (viewH * 0.55 || 1)) : 1)
-
-  function wait(ms: number) {
-    return new Promise<void>((resolve) => setTimeout(resolve, ms))
-  }
-
-  function frame() {
-    return new Promise<void>((resolve) => requestAnimationFrame(() => resolve()))
-  }
-
-  function springBack() {
-    if (reducedMotion()) {
-      dragX = dragY = 0
-      dragAxis = null
-      return
-    }
-    settling = true
-    dragX = 0
-    dragY = 0
-    setTimeout(() => {
-      settling = false
-      dragAxis = null
-    }, 280)
-  }
-
-  async function slideTo(index: number, dir: -1 | 1) {
-    if (!followable || reducedMotion()) {
-      dragAxis = null
-      dragX = dragY = 0
-      go(index)
-      return
-    }
-    settling = true
-    dragAxis = 'x'
-    dragX = dir * (viewW + 48)
-    await wait(190)
-    // Back can destroy the overlay mid-swipe.
-    if (!overlayEl?.isConnected) return
-    settling = false
-    go(index)
-    dragX = -dir * viewW * 0.22
-    await tick()
-    await frame()
-    settling = true
-    dragX = 0
-    await wait(280)
-    settling = false
-    dragAxis = null
-  }
-
-  function dismiss(dir: number) {
-    if (!followable || reducedMotion()) {
-      dragAxis = null
-      dragX = dragY = 0
-      close()
-      return
-    }
-    settling = true
-    dragAxis = 'y'
-    dragY = (dir || -1) * viewH * 0.6
-    dismissTimer = setTimeout(() => close('drag'), 170)
-  }
-
-  // ── Pinch ─────────────────────────────────────────────────────────────────
-  let pinching = $state(false)
-  let gesture: ReturnType<typeof beginZoom> | undefined
-
-  function startPinch(event: TouchEvent) {
-    if (!imgEl) return
-    const { distance, mid } = touchPair(event)
-    pinching = true
-    tapZoom = null
-    beginScale(mid, distance)
-  }
-
-  function beginScale(mid: { x: number; y: number }, distance = 1) {
-    if (!imgEl) return
-    clearTimeout(tapTimer)
-    swipeBlocked = true
-    tapBlocked = true
-    dragX = 0
-    dragY = 0
-    dragAxis = null
-    gesture = beginZoom(large && photoBox ? photoBox : imgEl, imgEl.getBoundingClientRect(), mid, distance)
-  }
-
-  // ── One thumb: tap, then hold the second tap and slide down to zoom in ────
-  let tapZoom: { y: number; on: boolean } | null = null
-
-  function moveTapZoom(touch: Touch) {
-    if (!imgEl || !tapZoom) return
-    const dy = touch.clientY - tapZoom.y
-    if (!tapZoom.on) {
-      if (Math.hypot(touch.clientX - swipeX, dy) <= 10) return
-      tapZoom = { y: touch.clientY, on: true }
-      beginScale({ x: swipeX, y: swipeY })
-      return
-    }
-    gesture?.slide(dy, fittedWidth, maxWidth)
-  }
-
-  async function endPinch() {
-    pinching = false
-    const img = large ? photoBox : imgEl
-    if (!img || !gesture) return
-    const { width, fracX, fracY, mid } = gesture.position()
-    gesture = undefined
-    markGesture()
-    if (width <= fittedWidth * 1.08) {
-      img.style.transition = reducedMotion() ? 'none' : 'transform 0.26s var(--ease-out)'
-      img.style.transform = ''
-      if (isZoomed) zoomOut()
-      setTimeout(() => {
-        img.style.transition = ''
-        img.style.transformOrigin = ''
-      }, 280)
-      return
-    }
-    img.style.transform = ''
-    img.style.transformOrigin = ''
-    img.style.transition = ''
-    await zoomAt(fracX, fracY, mid.x, mid.y, Math.min(width, maxWidth))
-  }
-
-  // ── Taps: one toggles the controls, two zoom ──────────────────────────────
-  function handleTap(x: number, y: number, at: number) {
-    if (isDoubleTap(lastTap, x, y, at)) {
-      clearTimeout(tapTimer)
-      lastTap.at = 0
-      if (embedUrl) return
-      if (isZoomed) zoomOut()
-      else if (imgEl && imgLoaded) {
-        const r = imgEl.getBoundingClientRect()
-        const clamp = (v: number) => Math.min(1, Math.max(0, v))
-        const width = Math.min(fittedWidth * DETAIL_ZOOM_FACTOR, maxWidth)
-        zoomAt(clamp((x - r.left) / r.width), clamp((y - r.top) / r.height), x, y, width)
-      }
-      return
-    }
-    lastTap = { at, x, y }
-    clearTimeout(tapTimer)
-    tapTimer = setTimeout(() => {
-      chromeHidden = !chromeHidden
-    }, 320)
-  }
-
-  function swipeStart(event: TouchEvent) {
-    if (event.touches.length === 2 && followable && imgLoaded) {
-      startPinch(event)
-      return
-    }
-    if (event.touches.length !== 1) {
-      swipeBlocked = true
-      tapBlocked = true
-      return
-    }
-    const touch = event.touches[0]
-    const target = event.target
-    swipeX = touch.clientX
-    swipeY = touch.clientY
-    swipeAt = event.timeStamp
-    touchMoved = false
-    if (!settling) dragAxis = null
-    const control = target instanceof Element && !!target.closest('button, a, .scrub')
-    swipeBlocked = isZoomed || control
-    tapBlocked = control || (target instanceof Element && !!target.closest('.player, .embed-frame'))
-    const secondTap =
-      !embedUrl && imgLoaded && !tapBlocked &&
-      isDoubleTap(lastTap, touch.clientX, touch.clientY, event.timeStamp)
-    tapZoom = secondTap ? { y: touch.clientY, on: false } : null
-    if (secondTap) clearTimeout(tapTimer)
-  }
-
-  function swipeMove(event: TouchEvent) {
-    if (pinching) {
-      event.preventDefault()
-      if (event.touches.length >= 2) gesture?.pinch(event, maxWidth)
-      return
-    }
-    if (tapZoom && event.touches.length === 1) {
-      event.preventDefault()
-      moveTapZoom(event.touches[0])
-      if (tapZoom.on) return
-    }
-    if (event.touches.length !== 1) return
-    const touch = event.touches[0]
-    const dx = touch.clientX - swipeX
-    const dy = touch.clientY - swipeY
-    if (!touchMoved && Math.hypot(dx, dy) > 10) touchMoved = true
-    if (swipeBlocked || isZoomed) return
-    event.preventDefault()
-    if (!followable || settling || !touchMoved) return
-    if (!dragAxis) dragAxis = Math.abs(dx) > Math.abs(dy) ? 'x' : 'y'
-    if (dragAxis === 'x') {
-      const edge = (dx > 0 && currentIndex === 0) || (dx < 0 && currentIndex >= posts.length - 1)
-      dragX = edge ? dx * 0.3 : dx
-    } else {
-      dragY = dy
-    }
-  }
-
-  function cancelTouch() {
-    gesture?.clear()
-    gesture = undefined
-    pinching = false
-    tapZoom = null
-    lastTap.at = 0
-    clearTimeout(tapTimer)
-    swipeBlocked = tapBlocked = true
-    if (dragAxis && !settling) springBack()
-  }
 
   const wheel = createWheel({ markGesture, next, prev, close })
   function markGesture() {
     ignoreClickUntil = performance.now() + 400
-  }
-
-  function swipeEnd(event: TouchEvent) {
-    if (pinching) {
-      if (event.touches.length < 2) endPinch()
-      return
-    }
-    if (tapZoom?.on) {
-      tapZoom = null
-      lastTap.at = 0
-      endPinch()
-      return
-    }
-    tapZoom = null
-    if (event.changedTouches.length !== 1 || event.touches.length) return
-    const touch = event.changedTouches[0]
-    if (!touchMoved && !tapBlocked && event.timeStamp - swipeAt < 350) {
-      event.preventDefault()
-      handleTap(touch.clientX, touch.clientY, event.timeStamp)
-      return
-    }
-    if (swipeBlocked || isZoomed) return
-    const dx = touch.clientX - swipeX
-    const dy = touch.clientY - swipeY
-    const { passed, axis } = swipe(dx, dy, event.timeStamp - swipeAt, dragAxis)
-    if (axis === 'x') {
-      const target = dx < 0 ? currentIndex + 1 : currentIndex - 1
-      if (passed && target >= 0 && target < posts.length) {
-        markGesture()
-        if (!swipedOnce) {
-          swipedOnce = true
-          writeFlag(SWIPED_KEY, true)
-        }
-        slideTo(target, dx < 0 ? -1 : 1)
-        return
-      }
-      if (passed) hitEdge(dx < 0 ? 1 : -1)
-      if (dragX) springBack()
-      return
-    }
-    if (passed) {
-      markGesture()
-      dismiss(Math.sign(dy))
-    } else if (dragY) springBack()
   }
 
   function swallowClick(event: MouseEvent) {
@@ -499,171 +220,60 @@
   const backdrop = $derived(directVideo ? '' : embedUrl ? posterUrl || sharpCover(url) : smallPhoto && photo?.kind === 'native' ? photo.src : '')
 
   function go(index: number) {
-    clearTimeout(tapTimer)
-    lastTap.at = 0
+    touch.resetTap()
+    // A closing session can reject a move. Its keyed image then stays
+    // mounted and will never fire another load event.
+    if (!onindexchange(index)) return
     if (!finePointer && posts[index]?.embedUrl) chromeHidden = false
     imgLoaded = false
-    detailFailed = false
     smallPhoto = false
-    zoomWidth = 0
-    clearZoomBox()
-    onindexchange(index)
+    zoomOut()
   }
 
-  // ── Zoom (Reddit-style: natural resolution + scroll clamp) ────────────────
-  // iPhone and iPad tabs are killed far sooner than desktop ones.
-  const ZOOM_DEVICE_PIXELS = navigator.maxTouchPoints > 0 ? 32_000_000 : 64_000_000
   let imgLoaded = $state(false)
-  let zoomWidth = $state(0)
   let pixelRatio = $state(1)
   let scrollContainer = $state.raw<HTMLDivElement>()
   let imgEl = $state.raw<PhotoSurface>()
-  const sourceWidth = $derived(imgLoaded ? large?.width ?? intrinsicWidth(imgEl) : 0)
-  const sourceHeight = $derived(imgLoaded ? large?.height ?? intrinsicHeight(imgEl) : 0)
+  const view = {
+    get image() { return imgEl },
+    get box() { return photoBox },
+    get viewport() { return scrollContainer },
+    get large() { return large },
+    get loaded() { return imgLoaded },
+    get width() { return viewW },
+    get height() { return viewH },
+    get ratio() { return pixelRatio },
+    clearFailure() { detailFailed = false },
+    markGesture,
+    get photo() { return !embedUrl },
+    get count() { return posts.length },
+    get index() { return currentIndex },
+    go, close, hitEdge,
+    toggleChrome() { chromeHidden = !chromeHidden },
+    recordSwipe() {
+      if (swipedOnce) return
+      swipedOnce = true
+      writeFlag(SWIPED_KEY, true)
+    }
+  }
+  const zoom = createPhotoZoom(view)
   const {
-    fittedWidth, nativeWidth, isZoomed, originalSize, zoomReturnsToFit,
-    canStepZoom, nextZoomWidth, zoomTitle, maxWidth
-  } = $derived(zoomLevels(
-    sourceWidth, sourceHeight, viewW, viewH, pixelRatio, zoomWidth, imgLoaded, !!large, ZOOM_DEVICE_PIXELS
-  ))
+    zoomIn, zoomOut, toggleZoom, photoKeydown, resizeMedia,
+    panStart, panMove, panEnd, onPanScroll
+  } = zoom
+  const {
+    isZoomed, originalSize, zoomReturnsToFit, canStepZoom, zoomTitle
+  } = $derived(zoom.levels)
 
-  const stageStyle = $derived(
-    followable && !isZoomed && (dragX || dragY)
-      ? `transform: translate3d(${dragX}px, ${dragY}px, 0) scale(${dragScale})`
-      : ''
-  )
+  const touch = createViewerTouch(view, zoom)
+  const { swipeStart, swipeMove, swipeEnd, cancelTouch } = touch
 
-  function zoomIn(e: MouseEvent) {
-    if (!imgLoaded || !imgEl) return
-    const rect = imgEl.getBoundingClientRect()
-    const fracX = (e.clientX - rect.left) / rect.width
-    const fracY = (e.clientY - rect.top) / rect.height
-    const width = Math.min(maxWidth, Math.max(nativeWidth, fittedWidth * 2))
-    zoomAt(fracX, fracY, window.innerWidth / 2, window.innerHeight / 2, width)
+  export function isRevealingGrid() {
+    return touch.revealing
   }
 
-  function photoKeydown(event: KeyboardEvent) {
-    if (event.key !== 'Enter' && event.key !== ' ') return
-    event.preventDefault()
-    if (event.repeat) return
-    if (isZoomed) zoomOut()
-    else toggleZoom()
-  }
-
-  function toggleZoom(oneToOne = false) {
-    if (!imgEl || !imgLoaded || !scrollContainer) return
-    if (oneToOne ? originalSize : zoomReturnsToFit) return zoomOut()
-    if (!oneToOne && !canStepZoom) return
-    const view = scrollContainer.getBoundingClientRect()
-    const rect = imgEl.getBoundingClientRect()
-    if (!rect.width || !rect.height) return
-    const x = view.left + view.width / 2, y = view.top + view.height / 2
-    const width = oneToOne ? nativeWidth : nextZoomWidth
-    void zoomAt((x - rect.left) / rect.width, (y - rect.top) / rect.height, x, y, width)
-  }
-
-  /**
-   * Show the picture at a larger layout size and scroll so the point at
-   * (fracX, fracY) of the picture lands at (viewX, viewY) on screen.
-   */
-  async function zoomAt(fracX: number, fracY: number, viewX: number, viewY: number, width: number) {
-    const img = imgEl
-    if (!img || !(sourceWidth > 0 && sourceHeight > 0 && width > 0)) return
-    const dw = width
-    const dh = dw * sourceHeight / sourceWidth
-    img.style.width = `${dw}px`
-    img.style.height = `${dh}px`
-    zoomWidth = width
-    await tick()
-    if (img !== imgEl || !isZoomed || !scrollContainer) return
-    const x = zoomAxis(scrollContainer.clientWidth, dw, fracX, viewX)
-    const y = zoomAxis(scrollContainer.clientHeight, dh, fracY, viewY)
-    const box = large && photoBox ? photoBox : img
-    box.style.marginLeft = x.margin
-    box.style.marginTop = y.margin
-    scrollContainer.scrollLeft = x.offset
-    scrollContainer.scrollTop = y.offset
-    rememberCenter()
-  }
-
-  // Resizing can clamp scrollLeft/Top before the resize event is delivered.
-  // Retain the last centre in image coordinates, independent of those changes.
-  let center = { x: 0.5, y: 0.5, width: 0, height: 0 }
-  function rememberCenter() {
-    if (!isZoomed || !imgEl || !scrollContainer) return
-    const rect = imgEl.getBoundingClientRect()
-    if (!rect.width || !rect.height) return
-    const view = scrollContainer.getBoundingClientRect()
-    center = {
-      x: (view.left + view.width / 2 - rect.left) / rect.width,
-      y: (view.top + view.height / 2 - rect.top) / rect.height,
-      width: view.width, height: view.height
-    }
-  }
-
-  function onPanScroll() {
-    if (center.width === innerWidth && center.height === innerHeight) rememberCenter()
-  }
-
-  async function resizeMedia() {
-    const image = imgEl
-    await tick()
-    if (!isZoomed || !image || imgEl !== image || !scrollContainer) return
-    const { width, height } = scrollContainer.getBoundingClientRect()
-    if (width === center.width && height === center.height) return
-    await zoomAt(center.x, center.y, width / 2, height / 2, zoomWidth)
-  }
-
-  function clearZoomBox() {
-    if (!imgEl) return
-    imgEl.style.width = ''
-    imgEl.style.height = ''
-    imgEl.style.marginLeft = ''
-    imgEl.style.marginTop = ''
-    if (photoBox) { photoBox.style.marginLeft = ''; photoBox.style.marginTop = '' }
-  }
-
-  function zoomOut() {
-    zoomWidth = 0
-    detailFailed = false
-    clearZoomBox()
-  }
-
-  // ── Mouse: drag the zoomed picture ────────────────────────────────────────
-  let pan: { x: number; y: number; left: number; top: number; moved: boolean } | null = null
-  let panning = $state(false)
-
-  function panStart(event: PointerEvent) {
-    if (!isZoomed || event.pointerType !== 'mouse' || event.button !== 0) return
-    if (event.target !== imgEl || !scrollContainer) return
-    event.preventDefault()
-    pan = {
-      x: event.clientX,
-      y: event.clientY,
-      left: scrollContainer.scrollLeft,
-      top: scrollContainer.scrollTop,
-      moved: false
-    }
-    scrollContainer.setPointerCapture(event.pointerId)
-  }
-
-  function panMove(event: PointerEvent) {
-    if (!pan || !scrollContainer) return
-    const dx = event.clientX - pan.x
-    const dy = event.clientY - pan.y
-    if (!pan.moved && Math.hypot(dx, dy) < 4) return
-    pan.moved = true
-    panning = true
-    scrollContainer.scrollLeft = pan.left - dx
-    scrollContainer.scrollTop = pan.top - dy
-  }
-
-  function panEnd() {
-    if (pan?.moved) markGesture()
-    pan = null
-    panning = false
-  }
   function close(gesture?: 'wheel' | 'drag') {
+    if (gesture !== 'drag') touch.interrupt()
     player?.pause()
     onclose({ gesture })
   }
@@ -687,7 +297,7 @@
     }, 2800)
   }
 
-  const chromeOff = $derived(chromeHidden || (dragAxis === 'y' && dragY !== 0))
+  const chromeOff = $derived(chromeHidden || touch.revealing)
   // A mouse gets whole side strips to click. Clips keep plain arrows so the strips never cover the scrub bar.
   const useZones = $derived(finePointer && !embedUrl)
   const arrowsHidden = $derived(!finePointer && swipedOnce)
@@ -714,11 +324,13 @@
   const showCaption = $derived(!!current && !embedUrl)
 
   function prev() {
+    touch.interrupt()
     if (currentIndex > 0) go(currentIndex - 1)
     else hitEdge(-1)
   }
 
   function next() {
+    touch.interrupt()
     if (currentIndex < posts.length - 1) go(currentIndex + 1)
     else hitEdge(1)
   }
@@ -744,8 +356,6 @@
 
   onDestroy(() => {
     wheel.destroy()
-    clearTimeout(tapTimer)
-    clearTimeout(dismissTimer)
     clearTimeout(idleTimer)
     clearTimeout(hintTimer)
   })
@@ -791,7 +401,7 @@
   aria-label={title || '查看图片'}
   tabindex="-1"
   bind:this={overlayEl}
-  style={fade < 1 ? `background: rgb(0 0 0 / ${fade})` : ''}
+  style={touch.fade < 1 ? `background: rgb(0 0 0 / ${touch.fade})` : ''}
   onclickcapture={swallowClick}
   onpointerdowncapture={() => { ignoreClickUntil = 0 }}
   ontouchstart={swipeStart}
@@ -809,7 +419,7 @@
       alt=""
       referrerpolicy="no-referrer"
       aria-hidden="true"
-      style={fade < 1 ? `opacity: ${fade}` : ''}
+      style={touch.fade < 1 ? `opacity: ${touch.fade}` : ''}
     />
   {/if}
 
@@ -898,9 +508,9 @@
     class="img-wrap"
     role="presentation"
     class:zoomed={isZoomed}
-    class:panning
-    class:settling
-    style={stageStyle}
+    class:panning={zoom.panning}
+    class:settling={touch.settling}
+    style={touch.stageStyle}
     bind:this={scrollContainer}
     onscroll={onPanScroll}
     onclick={event => {
@@ -991,23 +601,8 @@
   </div>
 
   {#if showCaption}
-    <div class="caption chrome" class:zoomed={isZoomed}>
-      <div class="text">
-        {#if title}<p class="title">{title}</p>{/if}
-        {#if gallery || current.author || current.score != null || current.comments != null || current.createdAt}
-          <p class="meta">
-            {#if gallery}<span class="album">图集 {gallery.at}/{gallery.count}</span>{/if}
-            {#if current.author}<span>u/{current.author}</span>{/if}
-            {#if current.score != null}<span class="stat"><ArrowUp />{compact(current.score)}</span>{/if}
-            {#if current.comments != null}<span class="stat"><CommentOutline />{compact(current.comments)}</span>{/if}
-            {#if current.createdAt}<span>{ago(current.createdAt)}</span>{/if}
-          </p>
-        {/if}
-      </div>
-      {#if posts.length > 1}
-        <span class="counter">{currentIndex + 1} / {posts.length}{done ? '' : '+'}</span>
-      {/if}
-    </div>
+    <Caption {posts} {currentIndex} {done} zoomed={isZoomed} hidden={chromeOff}
+      cornerArrows={!useZones && !arrowsHidden} />
   {/if}
 </div>
 
@@ -1377,102 +972,6 @@
   .overlay.chrome-off .chrome {
     opacity: 0;
     pointer-events: none;
-  }
-
-  /* ── Caption ── */
-  .caption {
-    position: fixed;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    z-index: 9;
-    display: flex;
-    align-items: flex-end;
-    gap: 1rem;
-    padding: 3rem 1.25rem calc(1rem + env(safe-area-inset-bottom));
-    background: linear-gradient(to top, rgb(0 0 0 / 0.7), rgb(0 0 0 / 0.3) 60%, transparent);
-    color: #fff;
-    pointer-events: none;
-    transition: opacity 0.25s;
-    animation: enter 0.18s ease;
-    &.zoomed {
-      opacity: 0;
-    }
-  }
-  .text {
-    flex: 1;
-    min-width: 0;
-    display: flex;
-    flex-direction: column;
-    gap: 0.35rem;
-  }
-  .meta {
-    margin: 0;
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 0.25rem 0.75rem;
-    font-size: 0.75rem;
-    font-weight: 500;
-    color: rgb(255 255 255 / 0.68);
-    font-variant-numeric: tabular-nums;
-    .stat {
-      display: inline-flex;
-      align-items: center;
-      gap: 0.2rem;
-      :global(svg) { font-size: 0.85rem; }
-    }
-    .album {
-      padding: 0.1rem 0.5rem;
-      border-radius: 999px;
-      background: var(--accent-gradient);
-      color: var(--on-accent);
-      font-weight: 700;
-    }
-  }
-  .title {
-    margin: 0;
-    max-width: 48rem;
-    font-size: 0.95rem;
-    font-weight: 600;
-    line-height: 1.45;
-    text-shadow: 0 1px 3px rgb(0 0 0 / 0.5);
-    display: -webkit-box;
-    -webkit-line-clamp: 2;
-    line-clamp: 2;
-    -webkit-box-orient: vertical;
-    overflow: hidden;
-  }
-  .counter {
-    flex: none;
-    margin-left: auto;
-    font-size: 0.78rem;
-    font-weight: 600;
-    font-variant-numeric: tabular-nums;
-    color: rgba(255,255,255,0.65);
-    letter-spacing: 0.04em;
-  }
-  @media (max-width: 720px) {
-    .overlay.corner-arrows .caption {
-      padding-left: 4.25rem;
-      padding-right: 4.25rem;
-    }
-    .caption {
-      flex-direction: column;
-      align-items: center;
-      gap: 0.35rem;
-      text-align: center;
-    }
-    .text {
-      align-items: center;
-      width: 100%;
-    }
-    .meta {
-      justify-content: center;
-    }
-    .counter {
-      margin: 0;
-    }
   }
 
   @keyframes enter {

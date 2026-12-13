@@ -5,18 +5,17 @@
   import { canLoadPage, nearViewerEnd, needsPage, type PageIntent, type PagePhase, type RequestKind } from '@utils/feed/paging'
   import Card from '@components/Card.svelte'
 
-  import type { Post } from '@utils/api'
+  import type { Post } from '@utils/feed/model'
   import { showToast } from '@store/toast'
-  import { canMorph, morphPhoto } from '@utils/viewer/transition'
-  import { createReturnAnchor, focusCard, preserveCardFocus, scrollToCard } from '@utils/feed/return'
-  import { captureGrid, restoredTop, viewerHistory, type GridPosition } from '@store/feedHistory'
+  import { createViewerSession, type Viewer } from '@utils/viewer/session.svelte'
+  import { preserveCardFocus } from '@utils/feed/return'
+  import { captureGrid, restoredTop, type GridPosition } from '@utils/feed/position'
   import { buildLayout, reflowLayout, mountedCards, GAP, MIN_CARD_HEIGHT, type Dimensions, type Layout, type Placement } from '@utils/photo/window'
   import { createRetryGate } from '@utils/feed/retry'
   import { planPictures } from '@utils/feed/visibility'
-  import { frame, moveGrid, waitForScreen } from '@utils/feed/landing'
-  import { holdWheelUntilQuiet } from '@utils/feed/scroll'
+  import { frame, moveGrid } from '@utils/feed/landing'
   import { clearRecent } from '@utils/photo/browser'
-  import { clearIdlePhotos, primePhoto, releasePrime } from '@utils/photo/photos'
+  import { clearIdlePhotos, createPrimeWindow } from '@utils/photo/photos'
 
   interface Props {
     posts: Post[]
@@ -51,8 +50,6 @@
   let targetWidth = $state(0)
   let layout: Layout | null = null
   let destroyed = false
-  let returningTo = $state<number | null>(null)
-  const returnAnchor = createReturnAnchor()
   let sawFetch = false
   let pendingFrame: number | undefined
   let checkPaging = false
@@ -62,81 +59,20 @@
 
   const retries = createRetryGate()
 
-  type Viewer = typeof import('./Lightbox.svelte').default
-  let Lightbox = $state.raw<Viewer>()
+  const viewer = createViewerSession({
+    get posts() { return posts },
+    get phase() { return phase },
+    get top() { return -masonry.getBoundingClientRect().top },
+    layout: currentLayout,
+    refresh: refreshActive,
+    schedule: scheduleMaintain,
+    cancelJump: jump.cancel,
+    resetMotion
+  })
+  const Lightbox = $derived(viewer.component)
   let lightbox = $state.raw<ReturnType<Viewer>>()
-  const revealingGrid = $derived(lightbox?.isRevealingGrid() ?? false)
-  let opening = $state(false)
-  let lightboxIndex = $state<number | null>(null)
-  let openedIndex = -1
-  let openedInView = false
-  let viewVersion = 0
-  const viewer = viewerHistory()
-  let restoreId = $state(viewer.current())
-
-  // Only an explicit viewer action should change the history entry.
-  function changePhoto(index: number) {
-    if (openedIndex === -1 || !posts[index]) return
-    lightboxIndex = index
-    if (viewer.current()) viewer.open(posts[index].id)
-  }
-
-  // A rebuilt feed may no longer contain this post. Never fall back to its old index.
-  $effect(() => {
-    if (!restoreId || (!posts.length && phase !== 'ended' && phase !== 'failed')) return
-    const index = posts.findIndex(post => post.id === restoreId)
-    restoreId = undefined
-    if (index !== -1) untrack(() => void openLightbox(index))
-    else dropMissingLightbox()
-  })
-
-  function dropMissingLightbox() {
-    // A viewer entry was pushed on top of the same feed. Consume it like Esc,
-    // without fetching extra pages or picking an unrelated image by index.
-    if (!viewer.current()) return
-    showToast('未能恢复上次查看的图片')
-    viewer.close()
-  }
-
-  function hideViewer() {
-    lightboxIndex = null
-    feed.endViewer()
-  }
-
-  function resetLightbox() {
-    jump.cancel()
-    viewVersion++
-    openedIndex = -1
-    hideViewer()
-    opening = false
-    restoreId = undefined
-  }
-
-  function cancelPendingViewer() {
-    if (!opening && !restoreId) return
-    resetLightbox()
-    // A cold restore already owns an entry. A first click owns none.
-    viewer.close()
-  }
-
-  // Invalidate the import as soon as another interaction starts, even if
-  // the user finishes that interaction before the module arrives.
-  $effect.pre(() => {
-    if (feed.mode === 'search' || feed.mode === 'selection') untrack(cancelPendingViewer)
-  })
-
-  function onHistoryChange() {
-    // A history jump can leave the feed without closing its viewer first.
-    if (!viewer.sameFeed()) {
-      resetLightbox()
-      return
-    }
-    if (opening) resetLightbox()
-    restoreId = viewer.current()
-    // Explicit Forward takes over from the toolbar, including a cached viewer.
-    if (restoreId) feed.dismiss()
-    else if (openedIndex !== -1) void closeLightbox()
-  }
+  const revealingGrid = $derived(!viewer.active || !!lightbox?.isRevealingGrid())
+  const lightboxIndex = $derived(viewer.index)
 
   $effect(() => {
     if (nearViewerEnd(lightboxIndex, posts.length) && canLoadPage(phase, busy, 'auto')) {
@@ -177,26 +113,23 @@
   }
 
   function onNavigationKey(event: KeyboardEvent) {
-    returnAnchor.release()
+    viewer.anchor.release()
     if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return
     if (event.target instanceof Element && event.target.closest('input, textarea, [contenteditable]')) return
-    if ((opening || restoreId) && event.key === 'Escape') {
-      cancelPendingViewer()
-      return
-    }
+    if (event.key === 'Escape') viewer.cancelPending()
     if (event.key === ' ' && event.target instanceof Element && event.target.closest('button, [role="button"]')) return
     if (event.key === 'Tab' && event.target instanceof Element && masonry.contains(event.target)) resumeAfterJump()
     if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) resumeAfterJump()
   }
 
   function onPointerDown(event: PointerEvent) {
-    returnAnchor.release()
+    viewer.anchor.release()
     // A scrollbar drag or middle-button autoscroll is also explicit input.
     if (event.button === 1 || event.clientX >= document.documentElement.clientWidth) resumeAfterJump()
   }
 
   function releaseRetry() {
-    returnAnchor.release()
+    viewer.anchor.release()
     if (jump.moving || lightboxIndex !== null || feed.mode === 'search') return
     resumeAfterJump()
     if (phase === 'ready' || !canLoadPage(phase, busy, 'gesture')) return
@@ -265,12 +198,19 @@
     changedFrom = Infinity
     gridHeight = layout.height
     // Wait until the new absolute card positions are in the DOM.
-    void tick().then(returnAnchor.align)
+    void tick().then(viewer.anchor.align)
     return layout
   }
 
   export function capturePosition(): GridPosition {
+    // Back/Forward can leave a visit before its first layout frame. The
+    // temporary top-of-page scroll offset does not belong to this visit.
+    if (restoringPosition && initialPosition) return initialPosition
     return captureGrid(currentLayout(), -masonry.getBoundingClientRect().top, posts, sizes)
+  }
+
+  export function cancelPendingViewer() {
+    viewer.cancelPending()
   }
 
   async function restorePosition(saved: GridPosition) {
@@ -312,21 +252,12 @@
     return true
   }
 
-  let primed: string[] = []
-
-  function syncPrimes(urls: string[]) {
-    if (urls.length === primed.length && urls.every((url, i) => url === primed[i])) return
-    const keep = new Set(urls)
-    for (const url of primed) if (!keep.has(url)) releasePrime(url)
-    // Insert the nearest last so the idle cache drops the far files first.
-    for (let i = urls.length - 1; i >= 0; i--) primePhoto(urls[i], i)
-    primed = urls
-  }
+  const syncPrimes = createPrimeWindow()
 
   // Return the same geometry used to plan the window for the paging check.
-  function refreshActive(index = lightboxIndex, revealing = revealingGrid, returning = returningTo) {
+  function refreshActive(index = lightboxIndex, revealing = revealingGrid, returning = viewer.returningTo): number | null {
     if (destroyed || restoringPosition) return null
-    if (document.hidden || (index !== null && !revealing && openedIndex !== -1)) {
+    if (document.hidden || (index !== null && !revealing)) {
       if (active.size) active = new Map()
       syncPrimes([])
       return null
@@ -362,7 +293,7 @@
   // Window planning reads and replaces mounted cards and image priorities.
   // Track the viewer transition only, not the output of the current plan.
   $effect(() => {
-    const index = lightboxIndex, revealing = revealingGrid, returning = returningTo
+    const index = lightboxIndex, revealing = revealingGrid, returning = viewer.returningTo
     untrack(() => refreshActive(index, revealing, returning))
   })
 
@@ -375,8 +306,8 @@
 
   async function onJump(dir: JumpDir) {
     if (!posts.length || jump.moving || feed.mode === 'viewer' || feed.mode === 'search') return
-    cancelPendingViewer()
-    returnAnchor.release()
+    viewer.cancelPending()
+    viewer.anchor.release()
     const target = jumpTarget(dir, gridBottom(), innerHeight, phase === 'ended')
     const result = await jump.run(target, busy !== null)
     if (destroyed) return
@@ -404,127 +335,6 @@
     }
   }
 
-  async function openLightbox(index: number) {
-    if (!viewer.sameFeed() || feed.mode !== 'idle') return
-    returnAnchor.release()
-    jump.cancel()
-    const version = ++viewVersion
-    // Do not create a history entry until the viewer is ready. A second click,
-    // Back, Escape or a different grid takes precedence over an in-flight import.
-    if (!Lightbox) {
-      opening = true
-      try {
-        const module = await import('./Lightbox.svelte')
-        if (version !== viewVersion) return
-        Lightbox = module.default
-      } catch {
-        if (version !== viewVersion) return
-        viewer.close()
-        showToast('查看器加载失败', { label: '重新加载', run: () => location.reload() })
-        return
-      } finally {
-        if (version === viewVersion) opening = false
-      }
-    }
-    if (!viewer.sameFeed()) return
-    if (!feed.startViewer()) {
-      viewer.close()
-      return
-    }
-    viewer.open(posts[index].id)
-    openedIndex = index
-    // The virtual grid mounts several screens ahead. A restored card can
-    // exist there without being a visible origin for the viewer.
-    const card = document.getElementById(`card-${index}`)
-    const bounds = card?.getBoundingClientRect()
-    openedInView = !!bounds && bounds.bottom > 0 && bounds.top < innerHeight
-    const from = openedInView && card ? card.querySelector('img') : null
-    if (!canMorph(from, !!posts[index].embedUrl)) {
-      lightboxIndex = index
-      return
-    }
-    await morphPhoto(from, async () => {
-      if (version !== viewVersion) return
-      lightboxIndex = index
-      await tick()
-      return document.querySelector<HTMLImageElement>('img[data-photo]')
-    })
-  }
-
-  async function morphBack(idx: number, initial: number, version: number) {
-    const card = document.getElementById(`card-${idx}`)
-    if (!card) return false
-    const from = document.querySelector<HTMLImageElement>('img[data-photo].fit')
-    if (!canMorph(from, !!posts[idx].embedUrl)) return false
-    await morphPhoto(from, async () => {
-      if (version !== viewVersion) return
-      hideViewer()
-      await tick()
-      if (version !== viewVersion) return
-      focusCard(idx)
-      const rect = card.getBoundingClientRect()
-      const vh = window.innerHeight || 1
-      if (idx !== initial) {
-        const visible = rect.top >= 0 && rect.bottom <= vh
-        returnAnchor.hold(card, visible ? rect.top + rect.height / 2 : vh / 2)
-      }
-      returningTo = null
-      refreshActive()
-      await tick()
-      return document.querySelector<HTMLImageElement>(`#card-${idx} img`)
-    })
-    return true
-  }
-
-  async function closeLightbox(request?: { gesture?: 'wheel' | 'drag' }) {
-    if (openedIndex === -1) return
-    const initial = openedInView ? openedIndex : -1
-    openedIndex = -1
-    const version = ++viewVersion
-    // Buttons, Esc and gestures consume the same entry as browser Back.
-    if (request && viewer.current()) viewer.close()
-    if (request?.gesture === 'wheel') holdWheelUntilQuiet()
-    const idx = lightboxIndex
-    if (idx === null) {
-      hideViewer()
-      return
-    }
-    resetMotion()
-    // The destination can be hundreds of cards outside the mounted window.
-    returningTo = idx
-    refreshActive(idx, true, idx)
-    await tick()
-    if (version !== viewVersion) return
-    const destination = document.getElementById(`card-${idx}`)?.getBoundingClientRect()
-    const moved = idx !== initial && destination && (destination.top < 0 || destination.bottom > innerHeight)
-    returningTo = moved ? idx : null
-    refreshActive(idx, true, returningTo)
-    await tick()
-    const offset = moved ? destination.top + (destination.height - innerHeight) / 2 : 0
-    if (version !== viewVersion) return
-    await waitForScreen(currentLayout(), offset - masonry.getBoundingClientRect().top, 120, () => version === viewVersion)
-    if (version !== viewVersion) return
-    if (request?.gesture !== 'drag' && (await morphBack(idx, initial, version))) {
-      if (version === viewVersion) scheduleMaintain()
-      return
-    }
-    if (version !== viewVersion) return
-    hideViewer()
-    await tick()
-    if (version !== viewVersion) return
-    focusCard(idx)
-    if (idx === initial) {
-      // Unlocking the body restores the exact offset, even on a card taller than the screen.
-      scheduleMaintain()
-      return
-    }
-    await scrollToCard(idx, () => version === viewVersion, returnAnchor.hold)
-    if (version === viewVersion) {
-      returningTo = null
-      scheduleMaintain()
-    }
-  }
-
   onMount(() => {
     const observer = new ResizeObserver(() => {
       if (layout?.container !== masonry.clientWidth) invalidateLayout()
@@ -542,8 +352,7 @@
   onDestroy(() => {
     destroyed = true
     if (pendingFrame !== undefined) cancelAnimationFrame(pendingFrame)
-    returnAnchor.release()
-    viewVersion++
+    viewer.anchor.release()
     jump.cancel()
     resetMotion()
     clearRecent()
@@ -553,7 +362,6 @@
 
 <svelte:document onvisibilitychange={onVisibilityChange} />
 <svelte:window
-  onpopstate={onHistoryChange}
   onscroll={onScroll}
   onresize={invalidateLayout}
   onpointerdown={onPointerDown}
@@ -563,7 +371,7 @@
   ontouchmove={releaseRetry}
 />
 
-<div class="masonry" aria-busy={opening} bind:this={masonry} onfocusin={() => refreshActive()} style:height={gridHeight + 'px'}>
+<div class="masonry" aria-busy={viewer.opening} bind:this={masonry} onfocusin={() => refreshActive()} style:height={gridHeight + 'px'}>
   {#each mounted as cell (cell.index)}
     {@const i = cell.index}
     {@const post = posts[i]}
@@ -573,7 +381,7 @@
         style:left={cell.column * (columnWidth + GAP) + 'px'} style:top={cell.top + 'px'}>
         <Card
           onmeasure={size => handleCardLoad(i, size)}
-          onview={() => openLightbox(i)}
+          onview={() => viewer.open(i)}
           url={post.fullUrl ?? post.url}
           embedUrl={post.embedUrl ?? ''}
           title={post.title}
@@ -589,7 +397,7 @@
   {/each}
 </div>
 
-{#if opening}
+{#if viewer.opening}
   <div class="opening" role="status">正在打开图片…</div>
 {/if}
 
@@ -598,10 +406,10 @@
     bind:this={lightbox}
     {posts}
     currentIndex={lightboxIndex}
-    onindexchange={changePhoto}
+    onindexchange={viewer.change}
     {phase}
     {busy}
-    onclose={closeLightbox}
+    onclose={viewer.close}
     onedge={retryFromLightbox}
   />
 {/if}

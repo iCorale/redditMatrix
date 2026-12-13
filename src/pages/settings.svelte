@@ -1,6 +1,6 @@
 <script lang="ts">
   import Check from '~icons/mdi/check'
-  import { theme, solidText, ACCENTS, type Accent, type Scheme } from '@store/user'
+  import { theme, solidText, ACCENTS, type Accent, type Scheme } from '@store/theme'
 
   const schemes: { value: Scheme; label: string }[] = [
     { value: 'system', label: '跟随系统' },

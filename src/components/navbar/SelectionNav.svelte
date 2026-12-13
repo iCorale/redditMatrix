@@ -38,7 +38,7 @@
   if (e.key === 'Escape' && !e.isComposing) feed.dismiss()
 }} />
 
-<AppBar pinned>
+<AppBar mode="pinned">
   {#snippet lead()}
     <button bind:this={cancel} type="button" class="bar-btn" aria-label="取消选择" onclick={feed.dismiss}>
       <Close />

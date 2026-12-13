@@ -1,0 +1,241 @@
+import { onDestroy, tick, untrack } from 'svelte'
+import { feedControls } from '@store/feed.svelte'
+import { showToast } from '@store/toast'
+import { useNavigation } from '../navigation.svelte'
+import type { Post } from '../feed/model'
+import type { PagePhase } from '../feed/paging'
+import type { Layout } from '../photo/window'
+import { createReturnAnchor, focusCard, scrollToCard } from '../feed/return'
+import { waitForScreen } from '../feed/landing'
+import { holdWheelUntilQuiet } from '../feed/scroll'
+import { canMorph, morphPhoto } from './transition'
+
+export type Viewer = typeof import('@components/Lightbox.svelte').default
+
+interface ViewerGrid {
+  readonly posts: Post[]
+  readonly phase: PagePhase
+  readonly top: number
+  layout(): Layout | null
+  refresh(index?: number | null, revealing?: boolean, returning?: number | null): void
+  schedule(): void
+  cancelJump(): void
+  resetMotion(): void
+}
+
+// Each keyed grid owns one session. The grid supplies geometry and window
+// planning, while the session owns pending imports, history, focus and motion.
+export function createViewerSession(grid: ViewerGrid) {
+  const feed = feedControls()
+  const returnAnchor = createReturnAnchor()
+  let returningTo = $state<number | null>(null)
+  let Lightbox = $state.raw<Viewer>()
+  let opening = $state(false)
+  let lightboxIndex = $state<number | null>(null)
+  let openedIndex = $state(-1)
+  let openedInView = false
+  let viewVersion = 0
+  const viewer = useNavigation().viewerHistory(onHistoryChange)
+  let restoreId = $state(viewer.current())
+
+  // Only an explicit viewer action should change the history entry.
+  function changePhoto(index: number) {
+    if (openedIndex === -1 || index === lightboxIndex || !grid.posts[index]) return false
+    lightboxIndex = index
+    if (viewer.current()) viewer.open(grid.posts[index].id)
+    return true
+  }
+
+  // A rebuilt feed may no longer contain this post. Never fall back to its old index.
+  $effect(() => {
+    if (!restoreId || (!grid.posts.length && grid.phase !== 'ended' && grid.phase !== 'failed')) return
+    const index = grid.posts.findIndex(post => post.id === restoreId)
+    restoreId = undefined
+    if (index !== -1) untrack(() => void openLightbox(index))
+    else dropMissingLightbox()
+  })
+
+  function dropMissingLightbox() {
+    // A viewer entry was pushed on top of the same feed. Consume it like Esc,
+    // without fetching extra pages or picking an unrelated image by index.
+    if (!viewer.current()) return
+    showToast('未能恢复上次查看的图片')
+    viewer.close()
+  }
+
+  function hideViewer() {
+    lightboxIndex = null
+    feed.endViewer()
+  }
+
+  function resetLightbox() {
+    grid.cancelJump()
+    viewVersion++
+    openedIndex = -1
+    hideViewer()
+    opening = false
+    restoreId = undefined
+  }
+
+  function cancelPendingViewer() {
+    if (!opening && !restoreId) return
+    resetLightbox()
+    // A cold restore already owns an entry. A first click owns none.
+    viewer.close()
+  }
+
+  // Invalidate the import as soon as another interaction starts, even if
+  // the user finishes that interaction before the module arrives.
+  $effect.pre(() => {
+    if (feed.mode === 'search' || feed.mode === 'selection') untrack(cancelPendingViewer)
+  })
+
+  function onHistoryChange() {
+    if (opening) resetLightbox()
+    restoreId = viewer.current()
+    // Explicit Forward takes over from the toolbar, including a cached viewer.
+    if (restoreId) feed.dismiss()
+    else if (openedIndex !== -1) void closeLightbox()
+  }
+
+  async function openLightbox(index: number) {
+    if (!viewer.sameFeed() || feed.mode !== 'idle') return
+    returnAnchor.release()
+    grid.cancelJump()
+    const version = ++viewVersion
+    // Do not create a history entry until the viewer is ready. A second click,
+    // Back, Escape or a different grid takes precedence over an in-flight import.
+    if (!Lightbox) {
+      opening = true
+      try {
+        const module = await import('@components/Lightbox.svelte')
+        if (version !== viewVersion) return
+        Lightbox = module.default
+      } catch {
+        if (version !== viewVersion) return
+        viewer.close()
+        showToast('查看器加载失败', { label: '重新加载', run: () => location.reload() })
+        return
+      } finally {
+        if (version === viewVersion) opening = false
+      }
+    }
+    if (!viewer.sameFeed()) return
+    if (!feed.startViewer()) {
+      viewer.close()
+      return
+    }
+    viewer.open(grid.posts[index].id)
+    // Forward can interrupt the wait for the destination grid to paint.
+    returningTo = null
+    openedIndex = index
+    // The virtual grid mounts several screens ahead. A restored card can
+    // exist there without being a visible origin for the viewer.
+    const card = document.getElementById(`card-${index}`)
+    const bounds = card?.getBoundingClientRect()
+    openedInView = !!bounds && bounds.bottom > 0 && bounds.top < innerHeight
+    const from = openedInView && card ? card.querySelector('img') : null
+    if (!canMorph(from, !!grid.posts[index].embedUrl)) {
+      lightboxIndex = index
+      return
+    }
+    await morphPhoto(from, async () => {
+      if (version !== viewVersion) return
+      lightboxIndex = index
+      await tick()
+      return document.querySelector<HTMLImageElement>('img[data-photo]')
+    })
+  }
+
+  async function morphBack(idx: number, initial: number, version: number) {
+    const card = document.getElementById(`card-${idx}`)
+    if (!card) return false
+    const from = document.querySelector<HTMLImageElement>('img[data-photo].fit')
+    if (!canMorph(from, !!grid.posts[idx].embedUrl)) return false
+    await morphPhoto(from, async () => {
+      if (version !== viewVersion) return
+      hideViewer()
+      await tick()
+      if (version !== viewVersion) return
+      focusCard(idx)
+      const rect = card.getBoundingClientRect()
+      const vh = window.innerHeight || 1
+      if (idx !== initial) {
+        const visible = rect.top >= 0 && rect.bottom <= vh
+        returnAnchor.hold(card, visible ? rect.top + rect.height / 2 : vh / 2)
+      }
+      returningTo = null
+      grid.refresh()
+      await tick()
+      return document.querySelector<HTMLImageElement>(`#card-${idx} img`)
+    })
+    return true
+  }
+
+  async function closeLightbox(request?: { gesture?: 'wheel' | 'drag' }) {
+    if (openedIndex === -1) return
+    const initial = openedInView ? openedIndex : -1
+    openedIndex = -1
+    const version = ++viewVersion
+    // Buttons, Esc and gestures consume the same entry as browser Back.
+    if (request && viewer.current()) viewer.close()
+    if (request?.gesture === 'wheel') holdWheelUntilQuiet()
+    const idx = lightboxIndex
+    if (idx === null) {
+      hideViewer()
+      return
+    }
+    grid.resetMotion()
+    // The destination can be hundreds of cards outside the mounted window.
+    returningTo = idx
+    grid.refresh(idx, true, idx)
+    await tick()
+    if (version !== viewVersion) return
+    const destination = document.getElementById(`card-${idx}`)?.getBoundingClientRect()
+    const moved = idx !== initial && destination && (destination.top < 0 || destination.bottom > innerHeight)
+    returningTo = moved ? idx : null
+    grid.refresh(idx, true, returningTo)
+    await tick()
+    const offset = moved ? destination.top + (destination.height - innerHeight) / 2 : 0
+    if (version !== viewVersion) return
+    await waitForScreen(grid.layout(), offset + grid.top, 120, () => version === viewVersion)
+    if (version !== viewVersion) return
+    if (request?.gesture !== 'drag' && (await morphBack(idx, initial, version))) {
+      if (version === viewVersion) grid.schedule()
+      return
+    }
+    if (version !== viewVersion) return
+    hideViewer()
+    await tick()
+    if (version !== viewVersion) return
+    focusCard(idx)
+    if (idx === initial) {
+      // Unlocking the body restores the exact offset, even on a card taller than the screen.
+      grid.schedule()
+      return
+    }
+    await scrollToCard(idx, () => version === viewVersion, returnAnchor.hold)
+    if (version === viewVersion) {
+      returningTo = null
+      grid.schedule()
+    }
+  }
+
+  onDestroy(() => {
+    viewVersion++
+    returnAnchor.release()
+  })
+
+  return {
+    get component() { return Lightbox },
+    get opening() { return opening },
+    get index() { return lightboxIndex },
+    get active() { return openedIndex !== -1 },
+    get returningTo() { return returningTo },
+    anchor: returnAnchor,
+    open: openLightbox,
+    close: closeLightbox,
+    change: changePhoto,
+    cancelPending: cancelPendingViewer
+  }
+}

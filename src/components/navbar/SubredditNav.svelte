@@ -17,7 +17,7 @@
   import { feedControls } from '@store/feed.svelte'
   import { useNavigation } from '@utils/navigation.svelte'
   import { feedPath } from '@utils/routes'
-  import { SORTS, TOP_RANGES, type SortType, type TopRange } from '@utils/api'
+  import { SORTS, TOP_RANGES, type SortType, type TopRange } from '@utils/feed/model'
 
   let { onsearch }: { onsearch: () => void } = $props()
   const navigation = useNavigation()

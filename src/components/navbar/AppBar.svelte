@@ -3,14 +3,14 @@
   import { feedControls } from '@store/feed.svelte'
 
   interface Props {
-    pinned?: boolean
+    mode?: 'auto' | 'pinned' | 'sticky'
     lead?: Snippet
     title: Snippet
     actions?: Snippet
     below?: Snippet
   }
 
-  let { pinned = false, lead, title, actions, below }: Props = $props()
+  let { mode = 'auto', lead, title, actions, below }: Props = $props()
   const { jumpStatus } = feedControls()
   const TRAVEL = 12
 
@@ -26,7 +26,7 @@
     const contentY = y - height
     const delta = contentY - lastContentY
     lastContentY = contentY
-    if (pinned || y <= height) {
+    if (y <= height) {
       hidden = false
       travel = 0
       return
@@ -39,17 +39,27 @@
   }
 </script>
 
-<svelte:window onscroll={onScroll} />
+<svelte:window onscroll={mode === 'auto' ? onScroll : undefined} />
 
-<header class:hidden={!pinned && hidden} bind:offsetHeight={height}>
+{#snippet content()}
   <div class="row">
     <div class="lead">{@render lead?.()}</div>
     <div class="title">{@render title()}</div>
     <div class="actions">{@render actions?.()}</div>
   </div>
   {@render below?.()}
-</header>
-<div class="spacer" style="height: {height}px"></div>
+{/snippet}
+
+{#if mode === 'sticky'}
+  <!-- A dialog scrolls independently. Keep its bar in flow so opening and
+       closing the dialog never requires measuring a hidden header. -->
+  <header class="sticky">{@render content()}</header>
+{:else}
+  <header class:hidden={mode === 'auto' && hidden} bind:offsetHeight={height}>
+    {@render content()}
+  </header>
+  <div class="spacer" style="height: {height}px"></div>
+{/if}
 
 <style lang="scss">
   header {
@@ -64,6 +74,9 @@
     backdrop-filter: blur(28px) saturate(1.8);
     -webkit-backdrop-filter: blur(28px) saturate(1.8);
     transition: transform 0.32s var(--ease-out);
+    &.sticky {
+      position: sticky;
+    }
     &.hidden {
       transform: translateY(-100%);
       &:has(:global(:focus-visible)) {

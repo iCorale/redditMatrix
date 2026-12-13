@@ -1,6 +1,6 @@
 import { writable } from 'svelte/store'
 import { canLoadPage, type PageIntent, type PagePhase, type RequestKind } from '../utils/feed/paging'
-import type { Post, SortType, TopRange } from '@utils/api'
+import type { Post, SortType, TopRange } from '@utils/feed/model'
 
 export type FeedSource = {
   subreddit: string
@@ -35,7 +35,8 @@ export function createListing(readPage: ReadPage, onRefresh?: () => void) {
     abort()
     source = next
     list = saved ?? { posts: [], cursor: '', phase: 'ready' }
-    ids = new Set(list.posts.map(post => post.id))
+    ids = new Set()
+    for (const post of list.posts) ids.add(post.id)
     state.set({ list, busy })
   }
 

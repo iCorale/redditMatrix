@@ -14,10 +14,13 @@
     "dev:start": "vite --host",
     "validate": "svelte-check --tsconfig ./tsconfig.json --fail-on-warnings",
     "test": "node --test --test-concurrency=1 tests/*.test.mjs native/jpeg/region.test.mjs",
-    "test:core": "node --test --test-concurrency=1 tests/build.test.mjs tests/cleanup.test.mjs tests/deploy.test.mjs tests/listing.test.mjs tests/photo-fallback.test.mjs tests/seek-frame.test.mjs tests/state.test.mjs tests/video-scrub.test.mjs native/jpeg/region.test.mjs",
-    "test:browser": "node --test tests/browser/*.test.mjs",
-    "test:portable": "node --test tests/browser/portable.test.mjs tests/browser/native.test.mjs",
-    "deploy": "./deploy.sh"
+    "test:core": "node --test --test-concurrency=1 tests/build.test.mjs tests/cleanup.test.mjs tests/deploy.test.mjs tests/history.test.mjs tests/listing.test.mjs tests/photo-fallback.test.mjs tests/seek-frame.test.mjs tests/state.test.mjs tests/video-scrub.test.mjs native/jpeg/region.test.mjs",
+    "test:browser": "node --test --test-concurrency=2 tests/browser/*.test.mjs",
+    "test:portable": "node --test --test-concurrency=2 tests/browser/portable.test.mjs tests/browser/navigation.test.mjs tests/browser/native.test.mjs",
+    "deploy": "./deploy.sh",
+    "test:scale": "node --expose-gc --test tests/feed-scale.test.mjs",
+    "test:chromium": "MATRIX_BROWSER=chromium node --test --test-concurrency=2 tests/browser/portable.test.mjs tests/browser/navigation.test.mjs tests/browser/native.test.mjs tests/browser/listing.test.mjs tests/browser/interactions.test.mjs tests/browser/grid.test.mjs",
+    "report:size": "node scripts/report-size.mjs"
   },
   "devDependencies": {
     "@iconify-json/mdi": "^1.2.3",
