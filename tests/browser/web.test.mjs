@@ -279,7 +279,7 @@ test('a timed out next page stops the viewer spinner and waits for user input', 
   await page.evaluate(() => window.dispatchEvent(new Event('resize')))
   await afterPaint(page)
   assert.equal(calls.length, 1)
-  await page.keyboard.press('ArrowRight')
+  await page.keyboard.press('ArrowDown')
   await page.getByText('已经到底了', { exact: false }).waitFor()
   assert.equal(calls[1].searchParams.get('after'), 't3_sky1')
   assert.equal(calls.length, 2)
@@ -322,7 +322,7 @@ for (const viewer of [false, true]) {
     if (viewer) {
       await page.locator('.caption .counter').filter({ hasText: '50000 / 50060+' }).waitFor()
       await page.waitForSelector('[data-photo].visible[alt="sky49999"]')
-      await page.keyboard.press('ArrowRight')
+      await page.keyboard.press('ArrowDown')
       await page.waitForSelector('[data-photo].visible[alt="later0"]')
       await page.keyboard.press('Escape')
       await page.waitForSelector('.overlay', { state: 'detached' })

@@ -4,12 +4,31 @@ import { beginZoom, isDoubleTap, swipe, touchPair } from './gestures'
 import { DETAIL_ZOOM_FACTOR } from './zoom'
 import type { PhotoView, createPhotoZoom } from './photoZoom.svelte'
 
+type Neighbors = {
+  prevImage: number | null
+  nextImage: number | null
+  prevPost: number | null
+  nextPost: number | null
+}
+
+type FrameIds = {
+  prevImage: string | null
+  nextImage: string | null
+  prevPost: string | null
+  nextPost: string | null
+}
+
 interface TouchView extends PhotoView {
   readonly photo: boolean
   readonly index: number
   readonly count: number
-  go(index: number): void
-  close(gesture?: 'drag'): void
+  neighbors(): Neighbors
+  liveStep(axis: 'x' | 'y', dir: -1 | 1): number | null
+  idAt(index: number): string | null
+  find(id: string): number | null
+  readonly ready: boolean
+  go(index: number): boolean
+  close(gesture?: 'drag' | 'wheel'): void
   hitEdge(direction: -1 | 1): void
   toggleChrome(): void
 }
@@ -24,7 +43,7 @@ export function createViewerTouch(view: TouchView, zoom: ReturnType<typeof creat
   let motionVersion = 0
 
   // ── Touch: the picture follows the finger ────────────────────────────────
-  // Clips are never moved or faded: on iPhone a transformed video goes black.
+  // The moving layer holds images and posters only. A transformed video goes black on iPhone.
   const followable = $derived(view.photo)
   let swipeX = 0
   let swipeY = 0
@@ -34,6 +53,13 @@ export function createViewerTouch(view: TouchView, zoom: ReturnType<typeof creat
   let dragY = $state(0)
   let dragAxis = $state<'x' | 'y' | null>(null)
   let settling = $state(false)
+  let dismissing = $state(false)
+  let side = $state<number | null>(null)
+  let sidePositive = $state(false)
+  let snap: Neighbors | null = null
+  let snapIds: FrameIds | null = null
+  // The frame the finger already revealed. It stays centered until the real photo is on screen.
+  let coverId = $state<string | null>(null)
   let touchMoved = false
   let tapBlocked = false
   let tapTimer: ReturnType<typeof setTimeout> | undefined
@@ -41,81 +67,193 @@ export function createViewerTouch(view: TouchView, zoom: ReturnType<typeof creat
   let pinchTimer: ReturnType<typeof setTimeout> | undefined
   let springTimer: ReturnType<typeof setTimeout> | undefined
   let slideTimer: ReturnType<typeof setTimeout> | undefined
-  let slideFrame: number | undefined
   let lastTap = { at: 0, x: 0, y: 0 }
 
-  const dragScale = $derived(dragAxis === 'y' ? Math.max(0.72, 1 - Math.abs(dragY) / (view.height * 1.6 || 1)) : 1)
+  const dragScale = $derived(dismissing ? Math.max(0.72, 1 - Math.abs(dragX) / (view.width * 1.6 || 1)) : 1)
   function isRevealingGrid() {
-    return followable && dragAxis === 'y' && dragY !== 0
+    return dismissing && dragX !== 0
   }
-  const fade = $derived(dragAxis === 'y' ? Math.max(0, 1 - Math.abs(dragY) / (view.height * 0.55 || 1)) : 1)
+  const fade = $derived(dismissing ? Math.max(0, 1 - Math.abs(dragX) / (view.width * 0.55 || 1)) : 1)
+  const moving = $derived(!!dragAxis && (settling || dismissing || dragX !== 0 || dragY !== 0))
 
   // A newer swipe, key or wheel event owns the next photo. Invalidate both
   // the outgoing timer and the incoming frame, including the tick in between.
+  function clearMotion() {
+    settling = false
+    dismissing = false
+    dragAxis = null
+    side = null
+    snap = null
+    snapIds = null
+    coverId = null
+    dragX = dragY = 0
+  }
+
+  // Keep the revealed frame in the center. Clearing the track would unmount it
+  // before the lightbox photo has anything to paint.
+  function holdFrame(index: number) {
+    settling = false
+    dismissing = false
+    dragAxis = null
+    snap = null
+    snapIds = null
+    dragX = dragY = 0
+    sidePositive = false
+    const id = view.idAt(index)
+    side = id ? index : null
+    coverId = id
+  }
+
+  $effect(() => {
+    const id = coverId
+    if (!id || dragAxis) return
+    const index = view.find(id)
+    if (index == null) {
+      coverId = null
+      side = null
+      return
+    }
+    side = index
+    if (!view.ready) return
+    coverId = null
+    side = null
+  })
+
+  function paint() {
+    return new Promise<void>(resolve => { requestAnimationFrame(() => resolve()) })
+  }
+
+  function remember(neighbors: Neighbors): FrameIds {
+    const id = (index: number | null) => index == null ? null : view.idAt(index)
+    return {
+      prevImage: id(neighbors.prevImage),
+      nextImage: id(neighbors.nextImage),
+      prevPost: id(neighbors.prevPost),
+      nextPost: id(neighbors.nextPost)
+    }
+  }
+
+  function placed(id: string | null) {
+    return id ? view.find(id) : null
+  }
+
   function interrupt() {
     motionVersion++
     clearTimeout(dismissTimer)
     clearTimeout(slideTimer)
     clearTimeout(springTimer)
-    if (slideFrame !== undefined) cancelAnimationFrame(slideFrame)
-    slideFrame = undefined
-    settling = false
-    dragAxis = null
-    dragX = dragY = 0
+    clearMotion()
     cancelTouch()
   }
 
-  function springBack() {
-    slideFrame = undefined
-    if (reducedMotion()) {
-      settling = false
-      dragX = dragY = 0
-      dragAxis = null
+  async function springBack() {
+    if (reducedMotion() || (!dragX && !dragY)) {
+      clearMotion()
       return
     }
+    const version = motionVersion
     settling = true
+    await tick()
+    await paint()
+    if (version !== motionVersion) return
     dragX = 0
     dragY = 0
     clearTimeout(springTimer)
     springTimer = setTimeout(() => {
-      settling = false
-      dragAxis = null
+      if (version !== motionVersion) return
+      clearMotion()
     }, 280)
   }
 
-  function slideTo(dir: -1 | 1) {
-    if (!followable || reducedMotion()) {
-      dragAxis = null
-      dragX = dragY = 0
-      view.go(view.index - dir)
+  function finishGo(index: number, version: number) {
+    if (version !== motionVersion) return
+    if (!view.go(index) || version !== motionVersion) {
+      if (version === motionVersion) clearMotion()
       return
     }
-    settling = true
-    dragAxis = 'x'
-    dragX = dir * (view.width + 48)
-    const version = motionVersion
-    slideTimer = setTimeout(async () => {
-      settling = false
-      view.go(view.index - dir)
-      dragX = -dir * view.width * 0.22
-      await tick()
-      if (version !== motionVersion) return
-      slideFrame = requestAnimationFrame(springBack)
-    }, 190)
+    holdFrame(index)
   }
 
-  function dismiss(dir: number) {
-    if (!followable || reducedMotion()) {
-      dragAxis = null
-      dragX = dragY = 0
-      view.close()
+  // sign -1 sends the current page toward the negative edge: the next page comes in from the positive side.
+  async function glide(index: number, axis: 'x' | 'y', sign: -1 | 1, version: number) {
+    const distance = sign * (axis === 'x' ? view.width : view.height)
+    const current = axis === 'x' ? dragX : dragY
+    if (reducedMotion() || Math.abs(current - distance) < 2) {
+      finishGo(index, version)
       return
     }
     settling = true
-    dragAxis = 'y'
-    dragY = (dir || -1) * view.height * 0.6
+    await tick()
+    await paint()
+    if (version !== motionVersion) return
+    if (axis === 'x') dragX = distance
+    else dragY = distance
+    clearTimeout(slideTimer)
+    slideTimer = setTimeout(() => finishGo(index, version), 280)
+  }
+
+  async function dismissTo(version: number, gesture: 'drag' | 'wheel') {
+    if (reducedMotion()) {
+      clearMotion()
+      view.close(gesture)
+      return
+    }
+    dismissing = true
+    dragAxis = 'x'
+    side = null
+    coverId = null
+    dragY = 0
+    settling = false
+    const from = dragX
+    await tick()
+    await paint()
+    if (version !== motionVersion) return
+    settling = true
+    await tick()
+    await paint()
+    if (version !== motionVersion) return
+    // Keep going if the finger is already past the settle point. Pulling back looks like a mistake.
+    dragX = Math.max(from, view.width * 0.65)
     clearTimeout(dismissTimer)
-    dismissTimer = setTimeout(() => view.close('drag'), 170)
+    dismissTimer = setTimeout(() => {
+      if (version !== motionVersion) return
+      view.close(gesture)
+    }, 280)
+  }
+
+  // The new page is already current. Park the previous page beside it and slide both home.
+  async function enterFrom(from: number, axis: 'x' | 'y', sign: -1 | 1) {
+    const distance = -sign * (axis === 'x' ? view.width : view.height)
+    if (!distance || reducedMotion() || isZoomed) return
+    const version = motionVersion
+    side = from
+    sidePositive = sign > 0
+    dismissing = false
+    snap = null
+    snapIds = null
+    coverId = null
+    dragAxis = axis
+    dragX = axis === 'x' ? distance : 0
+    dragY = axis === 'y' ? distance : 0
+    settling = false
+    await tick()
+    await paint()
+    if (version !== motionVersion) return
+    settling = true
+    await tick()
+    await paint()
+    if (version !== motionVersion) return
+    dragX = 0
+    dragY = 0
+    clearTimeout(springTimer)
+    springTimer = setTimeout(() => {
+      if (version !== motionVersion) return
+      clearMotion()
+    }, 280)
+  }
+
+  function animateDismiss() {
+    dismissTo(motionVersion, 'wheel')
   }
 
   // ── Pinch ─────────────────────────────────────────────────────────────────
@@ -141,9 +279,7 @@ export function createViewerTouch(view: TouchView, zoom: ReturnType<typeof creat
     previewing = view.huge
     swipeBlocked = true
     tapBlocked = true
-    dragX = 0
-    dragY = 0
-    dragAxis = null
+    clearMotion()
     gesture = beginZoom(large && photoBox ? photoBox : imgEl, imgEl.getBoundingClientRect(), mid, distance,
       previewing ? imgEl : undefined)
   }
@@ -215,7 +351,7 @@ export function createViewerTouch(view: TouchView, zoom: ReturnType<typeof creat
   }
 
   function swipeStart(event: TouchEvent) {
-    if (settling || slideFrame !== undefined) interrupt()
+    if (settling || dragAxis) interrupt()
     if (event.touches.length === 2 && followable && imgLoaded) {
       startPinch(event)
       return
@@ -231,7 +367,6 @@ export function createViewerTouch(view: TouchView, zoom: ReturnType<typeof creat
     swipeY = touch.clientY
     swipeAt = event.timeStamp
     touchMoved = false
-    if (!settling) dragAxis = null
     const control = target instanceof Element && !!target.closest('button, select, a, .scrub')
     swipeBlocked = isZoomed || control
     tapBlocked = control || (target instanceof Element && !!target.closest('.player, .embed-frame'))
@@ -260,13 +395,31 @@ export function createViewerTouch(view: TouchView, zoom: ReturnType<typeof creat
     if (!touchMoved && Math.hypot(dx, dy) > 10) touchMoved = true
     if (swipeBlocked || isZoomed) return
     event.preventDefault()
-    if (!followable || settling || !touchMoved) return
-    if (!dragAxis) dragAxis = Math.abs(dx) > Math.abs(dy) ? 'x' : 'y'
+    if (settling || !touchMoved) return
+    if (!dragAxis) {
+      dragAxis = Math.abs(dx) > Math.abs(dy) ? 'x' : 'y'
+      coverId = null
+      snap = view.neighbors()
+      snapIds = remember(snap)
+    }
+    if (!snap || !snapIds) return
     if (dragAxis === 'x') {
-      const edge = (dx > 0 && view.index === 0) || (dx < 0 && view.index >= view.count - 1)
-      dragX = edge ? dx * 0.3 : dx
+      dragY = 0
+      if (dx > 0 && snap.prevImage == null) dragX = dx
+      else if (dx < 0 && snap.nextImage == null) dragX = dx * 0.3
+      else dragX = dx
+      dismissing = dragX > 0 && snap.prevImage == null
+      const id = dragX < 0 ? snapIds.nextImage : snapIds.prevImage
+      side = dismissing || dragX === 0 ? null : placed(id)
+      sidePositive = dragX < 0
     } else {
-      dragY = dy
+      dragX = 0
+      dismissing = false
+      const missing = dy < 0 ? snap.nextPost == null : snap.prevPost == null
+      dragY = missing ? dy * 0.3 : dy
+      const id = dragY < 0 ? snapIds.nextPost : snapIds.prevPost
+      side = dragY === 0 ? null : placed(id)
+      sidePositive = dragY < 0
     }
   }
 
@@ -303,32 +456,48 @@ export function createViewerTouch(view: TouchView, zoom: ReturnType<typeof creat
       if (event.timeStamp - swipeAt < 350) handleTap(touch.clientX, touch.clientY, event.timeStamp)
       return
     }
-    if (swipeBlocked || isZoomed) return
+    if (swipeBlocked || isZoomed || !dragAxis || !snap || !snapIds) return
     const dx = touch.clientX - swipeX
     const dy = touch.clientY - swipeY
     const { passed, axis } = swipe(dx, dy, event.timeStamp - swipeAt, dragAxis)
+    const version = motionVersion
     if (axis === 'x') {
-      const target = dx < 0 ? view.index + 1 : view.index - 1
-      if (passed && target >= 0 && target < view.count) {
-        view.markGesture()
-        slideTo(dx < 0 ? -1 : 1)
+      if (dragX > 0 && snap.prevImage == null) {
+        if (passed) {
+          view.markGesture()
+          dismissTo(version, 'drag')
+        } else springBack()
         return
       }
-      if (passed) view.hitEdge(dx < 0 ? 1 : -1)
-      if (dragX) springBack()
+      const target = placed(dragX < 0 ? snapIds.nextImage : snapIds.prevImage)
+      if (passed && target != null) {
+        view.markGesture()
+        glide(target, 'x', dragX < 0 ? -1 : 1, version)
+      } else springBack()
       return
     }
-    if (passed) {
+    const target = placed(dragY < 0 ? snapIds.nextPost : snapIds.prevPost)
+    if (passed && target != null) {
       view.markGesture()
-      dismiss(Math.sign(dy))
-    } else if (dragY) springBack()
+      glide(target, 'y', dragY < 0 ? -1 : 1, version)
+      return
+    }
+    // A post that arrives under the finger stays put. The next downward gesture can open it.
+    if (passed && snapIds && (dragY < 0 ? snapIds.nextPost : snapIds.prevPost) == null &&
+      view.liveStep('y', dragY < 0 ? 1 : -1) == null) view.hitEdge(dragY < 0 ? 1 : -1)
+    springBack()
   }
 
   const stageStyle = $derived(
-    followable && !isZoomed && (dragX || dragY)
+    !isZoomed && dragAxis && (settling || dismissing || dragX !== 0 || dragY !== 0)
       ? `transform: translate3d(${dragX}px, ${dragY}px, 0) scale(${dragScale})`
       : ''
   )
+  const sideShift = $derived.by(() => {
+    if (side == null || !dragAxis) return ''
+    const offset = sidePositive ? '100%' : '-100%'
+    return dragAxis === 'y' ? `translate3d(0, ${offset}, 0)` : `translate3d(${offset}, 0, 0)`
+  })
 
   function resetTap() {
     clearTimeout(tapTimer)
@@ -345,7 +514,12 @@ export function createViewerTouch(view: TouchView, zoom: ReturnType<typeof creat
     get revealing() { return isRevealingGrid() },
     get fade() { return fade },
     get settling() { return settling },
+    get dismissing() { return dismissing },
+    get moving() { return moving },
+    get side() { return side },
+    get covering() { return coverId != null },
+    get sideShift() { return sideShift },
     get stageStyle() { return stageStyle },
-    interrupt, resetTap, swipeStart, swipeMove, swipeEnd, cancelTouch
+    interrupt, resetTap, swipeStart, swipeMove, swipeEnd, cancelTouch, enterFrom, animateDismiss
   }
 }

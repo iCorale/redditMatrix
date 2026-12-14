@@ -223,9 +223,10 @@ test('a cancelled pinch restores the touch surface and a new swipe works', async
   assert.match(await page.locator('[data-photo]').evaluate(img => img.style.transform), /scale/)
   await layer.dispatchEvent('touchcancel')
   assert.equal(await page.locator('[data-photo]').evaluate(img => img.style.transform), '')
-  await layer.dispatchEvent('touchstart', { touches: touches(600) })
-  await layer.dispatchEvent('touchmove', { touches: touches(300) })
-  await layer.dispatchEvent('touchend', { changedTouches: touches(300) })
+  const finger = clientY => [{ clientX: 180, clientY, identifier: 0 }]
+  await layer.dispatchEvent('touchstart', { touches: finger(520) })
+  await layer.dispatchEvent('touchmove', { touches: finger(80) })
+  await layer.dispatchEvent('touchend', { changedTouches: finger(80) })
   await page.waitForSelector('[data-photo][alt="sky1"].visible')
 })
 

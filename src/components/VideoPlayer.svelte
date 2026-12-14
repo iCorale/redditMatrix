@@ -6,6 +6,7 @@
   import type { Post } from '@utils/feed/model'
   import { watchSeekFrame } from '@utils/seekFrame'
   import { createVideoHold } from '@utils/viewer/videoHold.svelte'
+  import { fittedPixels } from '@utils/viewer/zoom'
   import VideoTimeline from './VideoTimeline.svelte'
 
   interface Props {
@@ -15,6 +16,8 @@
     done: boolean
     videoUrl: string
     posterUrl: string
+    aspectWidth?: number
+    aspectHeight?: number
     finePointer: boolean
     hidden: boolean
     clean: boolean
@@ -33,7 +36,8 @@
   }
 
   let {
-    current, currentIndex, count, done, videoUrl, posterUrl, finePointer, hidden, clean,
+    current, currentIndex, count, done, videoUrl, posterUrl, aspectWidth = 0, aspectHeight = 0,
+    finePointer, hidden, clean,
     controls, soundOn, rate, rateLocked, onreset, onsound, onhold, onlock, ontogglechrome, onbegin, onwake, onreveal
   }: Props = $props()
   let timeline = $state.raw<ReturnType<typeof VideoTimeline>>()
@@ -287,17 +291,29 @@
     seekTo(target === null ? scrubFrom : target, resume)
   }
 
-  function fitVideoBox() {
+  // Listed size wins over the file. Learning the file's size later must not resize a box already on screen.
+  let measured = $state<{ id: string; width: number; height: number } | null>(null)
+  let viewW = $state(typeof window === 'undefined' ? 0 : window.innerWidth)
+  let viewH = $state(typeof window === 'undefined' ? 0 : window.innerHeight)
+  const clipAspect = $derived.by(() => {
+    if (aspectWidth > 0 && aspectHeight > 0) return { width: aspectWidth, height: aspectHeight }
+    if (measured && measured.id === current.id) return { width: measured.width, height: measured.height }
+    return null
+  })
+  const videoBox = $derived(clipAspect ? fittedPixels(clipAspect.width, clipAspect.height, viewW, viewH) : null)
+
+  function noteVideoSize() {
     const video = videoEl
     if (!video) return
-    const vw = video.videoWidth || current?.width || 0
-    const vh = video.videoHeight || current?.height || 0
-    if (!(vw > 0 && vh > 0)) return
-    const scale = Math.min(window.innerWidth / vw, window.innerHeight / vh)
-    const height = Math.floor(vh * scale)
-    video.style.width = `${Math.floor(vw * scale)}px`
-    video.style.height = `${height}px`
     if (video.duration > 0) duration = video.duration
+    if (aspectWidth > 0 && aspectHeight > 0) return
+    if (video.videoWidth > 0 && video.videoHeight > 0 && measured?.id !== current.id)
+      measured = { id: current.id, width: video.videoWidth, height: video.videoHeight }
+  }
+
+  function syncViewport() {
+    viewW = innerWidth
+    viewH = innerHeight
   }
 
   // Reuse the element that was unmuted by the user. Reset only per-clip
@@ -316,7 +332,7 @@
       applySound(node)
       node.defaultPlaybackRate = node.playbackRate = rate
       node.src = src
-      fitVideoBox()
+      noteVideoSize()
       start(node)
     })
     return () => {
@@ -352,11 +368,15 @@
   export function pause() { playAttempt++; hold.cancel(); videoEl?.pause() }
 </script>
 
-<svelte:window onresize={fitVideoBox} />
+<svelte:window onresize={syncViewport} />
 
 <div class="player" hidden={!videoUrl}>
+  {#if videoUrl && !videoBox}<div class="rm-spinner clip-spinner"></div>{/if}
   <video
     class="rg-player"
+    class:sized={!!videoBox}
+    style:width={videoBox ? `${videoBox.width}px` : undefined}
+    style:height={videoBox ? `${videoBox.height}px` : undefined}
     bind:this={videoEl}
     poster={posterUrl || undefined}
     muted
@@ -364,7 +384,7 @@
     loop
     preload="auto"
     use:mountVideo
-    onloadedmetadata={fitVideoBox}
+    onloadedmetadata={noteVideoSize}
     onplay={onPlay}
     onpause={onPause}
     onerror={onVideoError}
@@ -445,6 +465,14 @@
     min-height: 0;
     object-fit: contain;
     cursor: pointer;
+    &:not(.sized) { visibility: hidden; }
+  }
+
+  .clip-spinner {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    margin: -0.8rem 0 0 -0.8rem;
   }
 
   .paused-mark {

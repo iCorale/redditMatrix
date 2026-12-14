@@ -6,7 +6,7 @@ export function createViewerHints(readEdge: () => ReturnType<typeof viewerEdge> 
   let edgeHint = $state(false)
   let timer: ReturnType<typeof setTimeout> | undefined
   const edge = $derived(readEdge())
-  const notice = $derived(edge === 'ended' ? '已经是最后一张'
+  const notice = $derived(edge === 'ended' ? '已经是最后一个帖子'
     : edge === 'failed' ? '下一页未能载入，再向后翻重试'
     : edge === 'repeated' ? '本页没有新增图片，再向后翻继续'
     : '')

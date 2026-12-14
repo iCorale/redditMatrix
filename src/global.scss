@@ -166,7 +166,8 @@ input {
   animation: none !important;
 }
 ::view-transition-group(rm-photo) {
-  animation-duration: 0.42s;
+  /* 0.25s matches the Instagram grid-to-post reproduction. */
+  animation-duration: 0.25s;
   animation-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
 }
 ::view-transition-old(rm-photo) {
@@ -178,7 +179,7 @@ input {
 }
 ::view-transition-old(root),
 ::view-transition-new(root) {
-  animation-duration: 0.3s;
+  animation-duration: 0.25s;
 }
 
 /* Shared accent spinner. */

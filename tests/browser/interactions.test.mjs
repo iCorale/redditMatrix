@@ -107,7 +107,7 @@ test('UX keyboard reveals the bar and closing the viewer focuses the last viewed
     document.activeElement.getBoundingClientRect().top >= 0))
   await page.locator('#card-0 .img').press('Enter')
   await page.waitForSelector('[data-photo].visible')
-  for (let i = 0; i < 18; i++) await page.keyboard.press('ArrowRight')
+  for (let i = 0; i < 18; i++) await page.keyboard.press('ArrowDown')
   await page.waitForSelector('[data-photo][alt="sky18"].visible')
   await page.keyboard.press('Escape')
   await page.waitForSelector('#card-18 .img:focus')
@@ -185,8 +185,8 @@ test('UX a swipe to a full-screen clip restores controls and the timeline owns t
   await page.touchscreen.tap(180, 320)
   await page.waitForSelector('.overlay.chrome-off')
   const layer = page.locator('.overlay')
-  const touch = clientX => [{ clientX, clientY: 320, identifier: 0 }]
-  await layer.dispatchEvent('touchstart', { touches: touch(300) })
+  const touch = clientY => [{ clientX: 180, clientY, identifier: 0 }]
+  await layer.dispatchEvent('touchstart', { touches: touch(520) })
   await layer.dispatchEvent('touchmove', { touches: touch(80) })
   await layer.dispatchEvent('touchend', { changedTouches: touch(80) })
   const video = page.locator('.overlay video')
@@ -324,7 +324,7 @@ test('UX with motion enabled, the viewer restores focus before the closing anima
   await page.locator('#card-0 .img').press('Enter')
   await page.waitForSelector('[data-photo].visible')
   await page.waitForFunction(() => !document.documentElement.classList.contains('rm-morph'))
-  await page.keyboard.press('ArrowRight')
+  await page.keyboard.press('ArrowDown')
   await page.waitForSelector('[data-photo][alt="sky1"].visible')
   await page.keyboard.press('Escape')
   await page.waitForSelector('.overlay', { state: 'detached' })
@@ -368,8 +368,8 @@ test('UX returning to a failed page preserves retry gating and the listing curso
   await page.locator('#card-1 .img').click()
   await page.locator('.overlay').getByText(/下一页未能载入/).waitFor()
   assert.equal(calls.length, 3)
-  await page.keyboard.press('ArrowRight')
-  await page.locator('.overlay').getByText('已经是最后一张').waitFor()
+  await page.keyboard.press('ArrowDown')
+  await page.locator('.overlay').getByText('已经是最后一个帖子').waitFor()
   assert.equal(calls.length, 4)
   assert.equal(calls[3].searchParams.get('after'), 't3_sky1')
 })
@@ -403,23 +403,23 @@ test('the viewer can request the next page at the edge after a failed refresh', 
   await page.waitForSelector('.refresh')
   await page.locator('#card-0 .img').click()
   await page.waitForSelector('[data-photo].visible')
-  for (let i = 1; i < 40; i++) await page.keyboard.press('ArrowRight')
+  for (let i = 1; i < 40; i++) await page.keyboard.press('ArrowDown')
   await page.waitForSelector('[data-photo][alt="sky39"].visible')
   finish(502)
   await page.waitForSelector('.refresh', { state: 'detached' })
   assert.equal(calls.length, 2)
-  await page.keyboard.press('ArrowRight')
-  await page.locator('.overlay').getByText('已经是最后一张').waitFor()
+  await page.keyboard.press('ArrowDown')
+  await page.locator('.overlay').getByText('已经是最后一个帖子').waitFor()
   assert.equal(calls.length, 3)
   assert.equal(calls[2].searchParams.get('after'), 't3_sky39')
 })
 
-async function swipeLeft(page) {
+async function swipeUp(page) {
   const layer = page.locator('.overlay')
-  const point = clientX => [{ clientX, clientY: 320, identifier: 0 }]
-  await layer.dispatchEvent('touchstart', { touches: point(650) })
-  await layer.dispatchEvent('touchmove', { touches: point(120) })
-  await layer.dispatchEvent('touchend', { changedTouches: point(120) })
+  const point = clientY => [{ clientX: 180, clientY, identifier: 0 }]
+  await layer.dispatchEvent('touchstart', { touches: point(520) })
+  await layer.dispatchEvent('touchmove', { touches: point(80) })
+  await layer.dispatchEvent('touchend', { changedTouches: point(80) })
 }
 
 test('keyboard navigation takes over an animated swipe without blanking or reverting the photo', async t => {
@@ -430,8 +430,8 @@ test('keyboard navigation takes over an animated swipe without blanking or rever
   await page.emulateMedia({ reducedMotion: 'no-preference' })
   await page.clock.install()
   await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now() + 1000)))
-  for (const [key, index] of [['ArrowRight', 1], ['ArrowLeft', 0]]) {
-    await swipeLeft(page)
+  for (const [key, index] of [['ArrowDown', 1], ['ArrowUp', 0]]) {
+    await swipeUp(page)
     await page.keyboard.press(key)
     const image = page.locator('[data-photo][alt="sky' + index + '"].visible')
     await image.waitFor()
@@ -472,7 +472,7 @@ test('an animated photo swipe settles on the new picture and restores its own hi
   await page.locator('#card-0 .img').tap()
   await page.waitForSelector('[data-photo][alt="sky0"].visible')
   await page.emulateMedia({ reducedMotion: 'no-preference' })
-  await swipeLeft(page)
+  await swipeUp(page)
   await page.waitForSelector('[data-photo][alt="sky1"].visible')
   await page.waitForFunction(() => {
     const stage = document.querySelector('.img-wrap')

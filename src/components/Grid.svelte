@@ -79,7 +79,7 @@
   const lightboxIndex = $derived(viewer.index)
 
   $effect(() => {
-    if (visible && nearViewerEnd(lightboxIndex, posts.length) && canLoadPage(phase, busy, 'auto')) {
+    if (visible && nearViewerEnd(posts, lightboxIndex) && canLoadPage(phase, busy, 'auto')) {
       untrack(() => onneedmore('auto'))
     }
   })

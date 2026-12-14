@@ -1,5 +1,12 @@
 export const DETAIL_ZOOM_FACTOR = 2.5
 
+/** Largest box that keeps this aspect inside the viewport. Null until both sides are known. */
+export function fittedPixels(width: number, height: number, viewW: number, viewH: number) {
+  if (!(width > 0 && height > 0 && viewW > 0 && viewH > 0)) return null
+  const scale = Math.min(viewW / width, viewH / height)
+  return { width: Math.max(1, Math.floor(width * scale)), height: Math.max(1, Math.floor(height * scale)) }
+}
+
 export function zoomLevels(
   sourceWidth: number, sourceHeight: number, viewW: number, viewH: number, pixelRatio: number,
   zoomWidth: number, imgLoaded: boolean, large: boolean, pixelBudget: number, limitToNative = false

@@ -1,52 +1,39 @@
 <script lang="ts">
   import ChevronLeft from '~icons/mdi/chevron-left'
   import ChevronRight from '~icons/mdi/chevron-right'
-  import type { viewerEdge } from '@utils/feed/paging'
-
   interface Props {
     showArrows: boolean
     useZones: boolean
     atStart: boolean
-    edge: ReturnType<typeof viewerEdge>
+    atEnd: boolean
+    loading: boolean
     prev: () => void
     next: () => void
   }
 
-  let { showArrows, useZones, atStart, edge, prev, next }: Props = $props()
-  const atEnd = $derived(edge !== 'away')
+  let { showArrows, useZones, atStart, atEnd, loading, prev, next }: Props = $props()
 </script>
 
-{#if !showArrows}
-  {#if edge === 'loading'}
-    <div class="nav-btn right loading" role="status" aria-label="正在加载更多">
-      <span class="btn-spinner"></span>
-    </div>
-  {/if}
-{:else if useZones}
+{#if loading}
+  <div class="edge-spinner" role="status" aria-label="正在加载更多">
+    <span class="btn-spinner"></span>
+  </div>
+{/if}
+{#if showArrows}
+  {#if useZones}
   <button class="nav-zone left chrome" class:end={atStart} onclick={prev} title="上一张" aria-label="上一张">
     <span class="nav-face"><ChevronLeft /></span>
   </button>
-  {#if edge === 'loading'}
-    <div class="nav-zone right loading" role="status" aria-label="正在加载更多">
-      <span class="nav-face"><span class="btn-spinner"></span></span>
-    </div>
-  {:else}
     <button class="nav-zone right chrome" class:end={atEnd} onclick={next} title="下一张" aria-label="下一张">
       <span class="nav-face"><ChevronRight /></span>
     </button>
-  {/if}
 {:else}
   <button class="nav-btn left chrome" class:end={atStart} onclick={prev} title="上一张" aria-label="上一张">
     <ChevronLeft />
   </button>
-  {#if edge === 'loading'}
-    <button class="nav-btn right" disabled title="正在加载更多" aria-label="正在加载更多">
-      <span class="btn-spinner"></span>
-    </button>
-  {:else}
-    <button class="nav-btn right chrome" class:end={atEnd} onclick={next} title="下一张" aria-label="下一张">
-      <ChevronRight />
-    </button>
+  <button class="nav-btn right chrome" class:end={atEnd} onclick={next} title="下一张" aria-label="下一张">
+    <ChevronRight />
+  </button>
   {/if}
 {/if}
 
@@ -87,7 +74,14 @@
     &.end { opacity: 0.35; }
   }
 
-  .nav-btn.loading { pointer-events: none; }
+  .edge-spinner {
+    position: fixed;
+    left: 50%;
+    bottom: calc(4.75rem + env(safe-area-inset-bottom));
+    z-index: 12;
+    transform: translateX(-50%);
+    pointer-events: none;
+  }
 
   /* Mouse: each side strip turns the page; the arrow brightens under the pointer. */
   .nav-zone {
@@ -124,9 +118,6 @@
     &.end { cursor: default; }
     &.end .nav-face,
     &.end:hover .nav-face { opacity: 0.25; transform: none; background: var(--lb-glass); }
-
-    &.loading { cursor: default; }
-    &.loading .nav-face { opacity: 1; }
   }
 
   .btn-spinner {

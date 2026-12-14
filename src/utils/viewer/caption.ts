@@ -1,14 +1,29 @@
 import type { Post } from '@utils/feed/model'
+import { postSpan } from './posts'
 
 /** Position inside a gallery post, which the listing splits into neighbours. */
 export function galleryAt(list: Post[], index: number) {
-  const name = list[index]?.postName
-  if (!name) return null
-  let start = index
-  let end = index
-  while (start > 0 && list[start - 1].postName === name) start--
-  while (end < list.length - 1 && list[end + 1].postName === name) end++
-  return end > start ? { at: index - start + 1, count: end - start + 1 } : null
+  const span = postSpan(list, index)
+  return span && span.count > 1 ? { at: span.at, count: span.count } : null
+}
+
+export type GalleryDot = { index: number; size: 'current' | 'near' | 'edge' }
+
+const DOTS = 5
+
+/** A short window of marks. The current one stays large; an edge shrinks when more images sit beyond it. */
+export function galleryDots(count: number, at: number): GalleryDot[] {
+  if (count < 2 || at < 1 || at > count) return []
+  const active = at - 1
+  const width = Math.min(DOTS, count)
+  const start = count <= DOTS ? 0 : Math.min(Math.max(active - 2, 0), count - DOTS)
+  const end = start + width - 1
+  const dots: GalleryDot[] = []
+  for (let index = start; index <= end; index++) {
+    const overflow = (index === start && start > 0) || (index === end && end < count - 1)
+    dots.push({ index, size: index === active ? 'current' : overflow ? 'edge' : 'near' })
+  }
+  return dots
 }
 
 export function compact(n: number) {

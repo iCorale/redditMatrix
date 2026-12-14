@@ -22,11 +22,11 @@ test('failure and repeated pages wait for a gesture, only an empty page ends the
   assert.equal(await page.locator('.btn-spinner').count(), 0)
   await page.waitForTimeout(2050)
   assert.equal(calls.length, 3)
-  await page.keyboard.press('ArrowRight')
+  await page.keyboard.press('ArrowDown')
   await page.getByText('已经到底了', { exact: false }).waitFor()
   assert.equal(calls[3].searchParams.get('after'), 't3_sky0')
-  await page.keyboard.press('ArrowRight')
-  await page.getByText('已经是最后一张').waitFor()
+  await page.keyboard.press('ArrowDown')
+  await page.getByText('已经是最后一个帖子').waitFor()
   assert.equal(calls.length, 4)
 })
 
@@ -39,7 +39,7 @@ test('a pending page shows the lightbox spinner only at the edge, then stops on 
   await page.locator('#card-0 .img').click()
   await page.waitForSelector('[data-photo].visible')
   assert.equal(await page.locator('.btn-spinner').count(), 0)
-  await page.keyboard.press('ArrowRight')
+  await page.keyboard.press('ArrowDown')
   await page.waitForSelector('.btn-spinner')
   finish(403)
   await page.locator('.overlay').getByText('下一页未能载入', { exact: false }).waitFor()
@@ -177,7 +177,41 @@ for (const width of [390, 900]) {
     if (width === 390) await second.tap()
     else await second.click()
     await page.waitForSelector('[data-photo].visible')
+    assert.equal(await page.locator('.blur-bg').count(), 0)
+    assert.deepEqual(await page.locator('.overlay [data-photo]').evaluate(el => {
+      const style = getComputedStyle(el)
+      return { animation: style.animationName, duration: style.transitionDuration, opacity: style.opacity }
+    }), { animation: 'none', duration: '0s', opacity: '1' })
     await checkPixels(page, [{ x: width / 2, y: 422, rgb: colors[1] }])
+    await page.getByText('图集 2/2').waitFor()
+    assert.equal(await page.locator('.dots .dot').count(), 2)
+    assert.ok(await page.locator('.dots .dot').nth(1).evaluate(el => el.classList.contains('current')))
+    assert.ok(await page.evaluate(() => {
+      const title = document.querySelector('.overlay .title').getBoundingClientRect()
+      const dots = document.querySelector('.overlay .dots').getBoundingClientRect()
+      return dots.bottom <= title.top + 1
+    }))
+    await page.keyboard.press('ArrowLeft')
+    await page.getByText('图集 1/2').waitFor()
+    assert.ok(await page.locator('.dots .dot').nth(0).evaluate(el => el.classList.contains('current')))
+    await page.evaluate(() => {
+      const samples = []
+      const read = () => {
+        const node = document.querySelector('.overlay [data-photo]')
+        samples.push(node ? getComputedStyle(node).opacity : 'missing')
+      }
+      read()
+      const observer = new MutationObserver(read)
+      observer.observe(document.querySelector('.overlay'), { subtree: true, attributes: true, childList: true })
+      window.flashSamples = { samples, stop() { observer.disconnect() } }
+    })
+    await page.keyboard.press('ArrowRight')
+    await page.getByText('图集 2/2').waitFor()
+    const samples = await page.evaluate(() => {
+      window.flashSamples.stop()
+      return window.flashSamples.samples
+    })
+    assert.ok(!samples.includes('0') && !samples.includes('missing'), samples.join(','))
     await page.goBack()
     await page.waitForSelector('.overlay', { state: 'detached' })
     await page.goForward()
@@ -345,6 +379,8 @@ test('swiping through clips keeps sound and speed, including after a rejected au
   await open()
   await page.locator('#card-0 .img').tap()
   const video = page.locator('video')
+  await video.waitFor()
+  assert.equal(await page.locator('.blur-bg').count(), 0)
   await video.evaluate(el => { window.firstVideo = el })
   await page.getByRole('button', { name: '打开声音' }).tap()
   await page.getByLabel('播放速度').selectOption({ label: '1.5×' })
@@ -358,10 +394,10 @@ test('swiping through clips keeps sound and speed, including after a rejected au
     await page.getByRole('button', { name: muted ? '打开声音' : '静音' }).waitFor()
   }
   const swipe = async (forward = true) => {
-    const point = clientX => [{ clientX, clientY: 320, identifier: 0 }]
-    await video.dispatchEvent('touchstart', { touches: point(forward ? 300 : 60) })
-    await video.dispatchEvent('touchmove', { touches: point(forward ? 60 : 300) })
-    await video.dispatchEvent('touchend', { changedTouches: point(forward ? 60 : 300) })
+    const point = clientY => [{ clientX: 180, clientY, identifier: 0 }]
+    await video.dispatchEvent('touchstart', { touches: point(forward ? 520 : 80) })
+    await video.dispatchEvent('touchmove', { touches: point(forward ? 80 : 520) })
+    await video.dispatchEvent('touchend', { changedTouches: point(forward ? 80 : 520) })
   }
   await check(0, false)
   await swipe()
@@ -407,7 +443,7 @@ test('touch media suppresses native selection while the desktop context menu rem
     await check('[data-photo]')
     await check('.overlay .caption .title')
     if (!touch) {
-      await page.getByRole('button', { name: '下一张' }).click()
+      await page.keyboard.press('ArrowDown')
       await page.waitForSelector('[data-photo][alt="sky1"]')
     }
   }
@@ -451,7 +487,7 @@ test('clean mode hides all video tools without changing playback or the frame', 
   await page.keyboard.press('Escape')
   await clean.waitFor()
   await clean.tap()
-  await page.keyboard.press('ArrowRight')
+  await page.keyboard.press('ArrowDown')
   await page.waitForSelector('video[src$="sky1.mp4"]')
   await clean.waitFor()
 })
@@ -527,9 +563,9 @@ test('touch holds work beyond a landscape clip and a locked speed survives navig
   await release(190)
   const swipe = async (forward = true) => {
     const target = page.locator('.video-gestures, [data-photo]')
-    await target.dispatchEvent('touchstart', { touches: point(300, forward ? 280 : 60) })
-    await target.dispatchEvent('touchmove', { touches: point(300, forward ? 60 : 280) })
-    await target.dispatchEvent('touchend', { changedTouches: point(300, forward ? 60 : 280) })
+    await target.dispatchEvent('touchstart', { touches: point(forward ? 520 : 80) })
+    await target.dispatchEvent('touchmove', { touches: point(forward ? 80 : 520) })
+    await target.dispatchEvent('touchend', { changedTouches: point(forward ? 80 : 520) })
   }
   for (const index of [1, 0, 1]) {
     await swipe(index === 1)
@@ -619,6 +655,25 @@ test('a pending page never moves the reader past the local bottom they chose', a
   await page.locator('.scroll-btn[title="跳到已加载内容底部"]').click()
   await page.waitForFunction(start => scrollY > start && scrollY + innerHeight === document.documentElement.scrollHeight, y)
   assert.equal(calls.length, 2)
+})
+
+test('a clip with no listed size stays hidden until the file reports its size', async t => {
+  const clip = { data: { name: 't3_clip', title: 'clip', url: 'https://images.example/clip.mp4' } }
+  const { page, open } = await fixture(t, () => [clip, ...rows(4)])
+  await page.route('**/clip.mp4', () => {})
+  await open()
+  await page.locator('#card-0 .img').click()
+  const video = page.locator('video')
+  await video.waitFor({ state: 'attached' })
+  assert.equal(await video.evaluate(el => el.classList.contains('sized')), false)
+  assert.equal(await video.evaluate(el => getComputedStyle(el).visibility), 'hidden')
+  await video.evaluate(el => {
+    Object.defineProperty(el, 'videoWidth', { configurable: true, get: () => 1080 })
+    Object.defineProperty(el, 'videoHeight', { configurable: true, get: () => 1920 })
+    el.dispatchEvent(new Event('loadedmetadata'))
+  })
+  await page.waitForSelector('video.sized')
+  assert.deepEqual(await video.evaluate(el => [el.clientWidth, el.clientHeight]), [365, 650])
 })
 
 test('closing a video before an edge jump releases its media and old grid window', async t => {

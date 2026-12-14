@@ -23,9 +23,8 @@ test('mouse notches are throttled, controls keep focus and trackpad momentum onl
   const actions = []
   const wheel = createWheel({
     markGesture() { actions.push('gesture') },
-    next() { actions.push('next') },
-    prev() { actions.push('prev') },
-    close(reason) { actions.push(reason) }
+    image(dir) { actions.push('image', dir) },
+    post(dir) { actions.push('post', dir) }
   })
   const send = (options, zoomed = false, dragging = false) => {
     let blocked = false
@@ -42,15 +41,15 @@ test('mouse notches are throttled, controls keep focus and trackpad momentum onl
   send({})
   send({ timeStamp: 120 })
   send({ timeStamp: 181, deltaY: -1 })
-  assert.deepEqual(actions.splice(0), ['gesture', 'next', 'gesture', 'prev'])
+  assert.deepEqual(actions.splice(0), ['gesture', 'post', 1, 'gesture', 'post', -1])
   t.mock.timers.tick(300)
   for (const deltaX of [20, 40, 30, 12, 8, 4]) send({ deltaMode: 0, deltaX, deltaY: 0 })
-  assert.deepEqual(actions.splice(0), ['gesture', 'next'])
+  assert.deepEqual(actions.splice(0), ['gesture', 'image', 1])
   send({ deltaMode: 0, deltaX: -55, deltaY: 0 })
-  assert.deepEqual(actions.splice(0), ['gesture', 'prev'])
+  assert.deepEqual(actions.splice(0), ['gesture', 'image', -1])
   t.mock.timers.tick(300)
   send({ deltaMode: 0, deltaY: 60 })
-  assert.deepEqual(actions, ['gesture', 'wheel'])
+  assert.deepEqual(actions, ['gesture', 'post', 1])
   wheel.destroy()
 })
 
@@ -114,10 +113,34 @@ test('overlapping photo transitions release only their own names, even when a de
   assert.equal(names.size, 0)
 })
 
+test('gallery steps stay inside the post and back returns to the opened frame', async () => {
+  const { stepImage, stepPost } = await server.ssrLoadModule('/src/utils/viewer/posts.ts')
+  const posts = ['a', 'a', 'a', 'b', 'c', 'c'].map((postName, index) => ({ postName, id: postName + index }))
+  assert.equal(stepImage(posts, 0, -1), null)
+  assert.equal(stepImage(posts, 0, 1), 1)
+  assert.equal(stepImage(posts, 2, 1), null)
+  assert.equal(stepImage(posts, 4, 1), 5)
+  const opened = new Map([['a', 'a1']])
+  assert.equal(stepPost(posts, 1, 1, opened), 3)
+  assert.equal(stepPost(posts, 3, -1, opened), 1)
+  assert.equal(stepPost(posts, 3, -1, new Map()), 0)
+  assert.equal(stepPost(posts, 3, 1, opened), 4)
+  assert.equal(stepPost(posts, 0, -1, opened), null)
+  assert.equal(stepPost(posts, 5, 1, opened), null)
+})
+
 test('a gallery counter stays local to its group and captions handle short and long intervals', async () => {
-  const { galleryAt, compact, ago } = await server.ssrLoadModule('/src/utils/viewer/caption.ts')
+  const { galleryAt, galleryDots, compact, ago } = await server.ssrLoadModule('/src/utils/viewer/caption.ts')
   const posts = ['a', 'b', 'b', 'b', 'c'].map(postName => ({ postName }))
   assert.deepEqual(galleryAt(posts, 2), { at: 2, count: 3 })
+  assert.deepEqual(galleryDots(1, 1), [])
+  assert.deepEqual(galleryDots(3, 2).map(dot => dot.size), ['near', 'current', 'near'])
+  assert.deepEqual(galleryDots(9, 1).map(dot => [dot.index, dot.size]),
+    [[0, 'current'], [1, 'near'], [2, 'near'], [3, 'near'], [4, 'edge']])
+  assert.deepEqual(galleryDots(9, 5).map(dot => [dot.index, dot.size]),
+    [[2, 'edge'], [3, 'near'], [4, 'current'], [5, 'near'], [6, 'edge']])
+  assert.deepEqual(galleryDots(9, 9).map(dot => [dot.index, dot.size]),
+    [[4, 'edge'], [5, 'near'], [6, 'near'], [7, 'near'], [8, 'current']])
   assert.equal(galleryAt(posts, 4), null)
   assert.equal(galleryAt(posts, 5), null)
   assert.equal(compact(9999), '9999')

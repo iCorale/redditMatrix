@@ -222,7 +222,7 @@ export function createViewerSession(grid: ViewerGrid) {
     if (version !== viewVersion) return
     await waitForScreen(grid.layout(), offset + grid.top, 120, () => version === viewVersion)
     if (version !== viewVersion) return
-    if (request?.gesture !== 'drag' && (await morphBack(idx, initial, version))) {
+    if (await morphBack(idx, initial, version)) {
       if (version === viewVersion) grid.schedule()
       return
     }

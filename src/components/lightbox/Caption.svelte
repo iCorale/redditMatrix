@@ -1,7 +1,7 @@
 <script lang="ts">
   import ArrowUp from '~icons/mdi/arrow-up-bold-outline'
   import CommentOutline from '~icons/mdi/comment-outline'
-  import { galleryAt, compact, ago } from '@utils/viewer/caption'
+  import { galleryAt, galleryDots, compact, ago } from '@utils/viewer/caption'
   import type { Post } from '@utils/feed/model'
 
   interface Props {
@@ -17,9 +17,17 @@
   const current = $derived(posts[currentIndex])
   const title = $derived(current.title)
   const gallery = $derived(galleryAt(posts, currentIndex))
+  const dots = $derived(gallery ? galleryDots(gallery.count, gallery.at) : [])
 </script>
 
 <div class="caption chrome" class:zoomed class:concealed={hidden}>
+  {#if dots.length}
+    <div class="dots" aria-hidden="true">
+      {#each dots as dot (dot.index)}
+        <span class="dot {dot.size}"></span>
+      {/each}
+    </div>
+  {/if}
   <div class="text">
     {#if title}<p class="title">{title}</p>{/if}
     {#if gallery || current.author || current.score != null || current.comments != null || current.createdAt}
@@ -56,6 +64,30 @@
     &.zoomed, &.concealed {
       opacity: 0;
     }
+  }
+  .dots {
+    position: absolute;
+    top: 1.85rem;
+    left: 0;
+    right: 0;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    gap: 5px;
+    filter: drop-shadow(0 1px 1px rgb(0 0 0 / 0.65));
+  }
+  .dot {
+    width: 5px;
+    height: 5px;
+    border-radius: 50%;
+    background: #fff;
+    opacity: 0.55;
+    transition: width 0.2s var(--ease-out), height 0.2s var(--ease-out), opacity 0.2s;
+    &.current { width: 7px; height: 7px; opacity: 1; }
+    &.edge { width: 4px; height: 4px; opacity: 0.35; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .dot { transition: none; }
   }
   .text {
     flex: 1;

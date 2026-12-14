@@ -24,6 +24,7 @@ test('a gif feed cover uses the poster shown on the first card', async t => {
   await page.locator('[aria-label="回到首页"]').click()
   const cover = page.locator('.cover[title="r/space"] img')
   await cover.waitFor()
+  await page.waitForFunction(expected => document.querySelector('.cover[title="r/space"] img')?.getAttribute('src') === expected, poster)
   assert.equal(await cover.getAttribute('src'), poster)
 })
 

@@ -3,6 +3,7 @@
   import { on } from 'svelte/events'
 
   import Close from '~icons/mdi/close'
+  import ChevronLeft from '~icons/mdi/chevron-left'
   import Reddit from '~icons/mdi/reddit'
   import ShareVariant from '~icons/mdi/share-variant-outline'
   import LinkVariant from '~icons/mdi/link-variant'
@@ -20,13 +21,15 @@
   import { readPreference, writePreference } from '@utils/preferences'
   import VideoPlayer from './VideoPlayer.svelte'
   import { viewerEdge, type PagePhase, type RequestKind } from '@utils/feed/paging'
+  import { onLastPost, postSpan, stepImage, stepPost } from '@utils/viewer/posts'
   import { createWheel } from '@utils/viewer/wheel'
   import { viewerShortcut } from '@utils/viewer/keyboard'
   import { createViewerTouch } from '@utils/viewer/touch.svelte'
   import { lockViewer } from '@utils/viewer/modal'
   import { createPhotoZoom } from '@utils/viewer/photoZoom.svelte'
+  import { fittedPixels } from '@utils/viewer/zoom'
   import { videoSource } from '@utils/videoSource'
-  import { drawOverview, intrinsicWidth, intrinsicHeight, type PhotoSurface } from '@utils/photo/browser'
+  import { drawOverview, type PhotoSurface } from '@utils/photo/browser'
   import { PHOTO_PRIORITY } from '@utils/photo/grid'
   import { watchPhoto, retryPhoto, photoDisplayError, restrictFullDecode } from '@utils/photo/photos'
   import PhotoDetail from './PhotoDetail.svelte'
@@ -49,7 +52,13 @@
   }: Props = $props()
 
   const done = $derived(phase === 'ended')
-  const edge = $derived(viewerEdge(phase, busy, currentIndex, posts.length))
+  const edge = $derived(viewerEdge(phase, busy, onLastPost(posts, currentIndex)))
+  const span = $derived(postSpan(posts, currentIndex))
+  let opened = new Map<string, string>()
+  $effect(() => {
+    const post = posts[currentIndex]
+    if (post) opened.set(post.postName, post.id)
+  })
   const current = $derived(posts[currentIndex])
   let player = $state.raw<ReturnType<typeof VideoPlayer>>()
   const draggingTimeline = $derived(player?.status.dragging ?? false)
@@ -123,7 +132,7 @@
   /** The user pushed past either end. Past the last one it asks the parent for more. */
   function hitEdge(dir: -1 | 1) {
     if (dir < 0) {
-      hints.flash(offset ? '更早的图片已释放' : '已经是第一张')
+      hints.flash(offset ? '更早的帖子已释放' : '已经是第一个帖子')
       return
     }
     if (busy) return
@@ -169,8 +178,51 @@
   let ignoreClickUntil = 0
   let viewW = $state(0)
   let viewH = $state(0)
+  // A post with no listed size can still learn one from the file that just decoded.
+  let measured = $state<{ id: string; width: number; height: number } | null>(null)
 
-  const wheel = createWheel({ markGesture, next, prev, close })
+  function sourcePixels(post: Post | undefined, index: number, decoded?: { width: number; height: number }) {
+    if (post?.width && post.height) return { width: post.width, height: post.height }
+    if (decoded && decoded.width > 0 && decoded.height > 0) return decoded
+    if (measured && post && measured.id === post.id) return { width: measured.width, height: measured.height }
+    const img = document.getElementById(`card-${index}`)?.querySelector('img')
+    if (img instanceof HTMLImageElement && img.complete && img.naturalWidth > 0 && img.naturalHeight > 0)
+      return { width: img.naturalWidth, height: img.naturalHeight }
+    return null
+  }
+
+  function frameOf(post: Post | undefined, index: number, decoded?: { width: number; height: number }) {
+    const source = sourcePixels(post, index, decoded)
+    if (!source) return null
+    return fittedPixels(source.width, source.height, viewW || innerWidth, viewH || innerHeight)
+  }
+
+  function frameVars(box: { width: number; height: number } | null) {
+    return box ? `--frame-w:${box.width}px;--frame-h:${box.height}px` : undefined
+  }
+
+  function rememberPixels(id: string, width: number, height: number) {
+    if (!(width > 0 && height > 0)) return
+    if (measured?.id === id && measured.width === width && measured.height === height) return
+    measured = { id, width, height }
+  }
+
+  // A cached file can be complete before the load listener exists.
+  function revealSlide(node: HTMLImageElement, id: string) {
+    if (!id) return
+    function paint() {
+      if (node.naturalWidth > 0) rememberPixels(id, node.naturalWidth, node.naturalHeight)
+    }
+    paint()
+    node.addEventListener('load', paint)
+    return { destroy() { node.removeEventListener('load', paint) } }
+  }
+
+  const wheel = createWheel({
+    markGesture,
+    image: dir => shiftImage(dir, true),
+    post: shiftPost
+  })
   function markGesture() {
     ignoreClickUntil = performance.now() + 400
   }
@@ -198,24 +250,37 @@
     }
   })
 
-  function smallImage(width = 0, height = 0) {
-    return width > 0 && height > 0 && width * height <= 2_000_000
-  }
-
-  // Keep the blurred backdrop for small photos. A large one would need an
-  // extra full-screen filter surface while the user is zooming.
-  let smallPhoto = $state(false)
-  const backdrop = $derived(directVideo ? '' : embedUrl ? posterUrl || sharpCover(url) : smallPhoto && photo?.kind === 'native' ? photo.src : '')
-
   function go(index: number) {
     touch.resetTap()
     // A closing session can reject a move. Its keyed image then stays
     // mounted and will never fire another load event.
-    if (!onindexchange(index)) return
+    if (!onindexchange(index)) return false
     if (clean || (!finePointer && posts[index]?.embedUrl)) reveal()
     imgLoaded = false
-    smallPhoto = false
     zoomOut()
+    return true
+  }
+
+  function shiftImage(dir: -1 | 1, dismissEdge = false) {
+    touch.interrupt()
+    const target = stepImage(posts, currentIndex, dir)
+    if (target == null) {
+      if (dismissEdge && dir < 0) touch.animateDismiss()
+      return
+    }
+    const from = currentIndex
+    if (go(target)) touch.enterFrom(from, 'x', dir > 0 ? -1 : 1)
+  }
+
+  function shiftPost(dir: -1 | 1) {
+    touch.interrupt()
+    const target = stepPost(posts, currentIndex, dir, opened)
+    if (target == null) {
+      hitEdge(dir)
+      return
+    }
+    const from = currentIndex
+    if (go(target)) touch.enterFrom(from, 'y', dir > 0 ? -1 : 1)
   }
 
   let imgLoaded = $state(false)
@@ -237,6 +302,28 @@
     get photo() { return !embedUrl },
     get count() { return posts.length },
     get index() { return currentIndex },
+    neighbors() {
+      return {
+        prevImage: stepImage(posts, currentIndex, -1),
+        nextImage: stepImage(posts, currentIndex, 1),
+        prevPost: stepPost(posts, currentIndex, -1, opened),
+        nextPost: stepPost(posts, currentIndex, 1, opened)
+      }
+    },
+    liveStep(axis: 'x' | 'y', dir: -1 | 1) {
+      return axis === 'x'
+        ? stepImage(posts, currentIndex, dir)
+        : stepPost(posts, currentIndex, dir, opened)
+    },
+    idAt(index: number) { return posts[index]?.id ?? null },
+    get ready() {
+      if (embedUrl) return playback === 'video' || playback === 'iframe'
+      return imgLoaded || photo?.kind === 'error'
+    },
+    find(id: string) {
+      const index = posts.findIndex(post => post.id === id)
+      return index < 0 ? null : index
+    },
     go, close, hitEdge,
     toggleChrome() { chromeHidden = !chromeHidden }
   }
@@ -257,7 +344,7 @@
   }
 
   function close(gesture?: 'wheel' | 'drag') {
-    if (gesture !== 'drag') touch.interrupt()
+    if (!touch.dismissing) touch.interrupt()
     player?.pause()
     onclose({ gesture })
   }
@@ -301,19 +388,27 @@
   const hints = createViewerHints(() => isZoomed ? undefined : edge)
   const showCaption = $derived(!!current && !embedUrl)
 
-  function prev() {
-    touch.interrupt()
-    if (currentIndex > 0) go(currentIndex - 1)
-    else hitEdge(-1)
-  }
-
-  function next() {
-    touch.interrupt()
-    if (currentIndex < posts.length - 1) go(currentIndex + 1)
-    else hitEdge(1)
-  }
-
   let overlayEl: HTMLDivElement
+
+  // A cached frame is already decoded. Paint it on this frame; a later fade reads as a blink.
+  function showDecoded(node: HTMLImageElement) {
+    if (!(node.complete && node.naturalWidth)) return
+    // Keep the first painted frame at the final size. A later layout pass reads as a zoom.
+    if (!node.style.getPropertyValue('--frame-w')) {
+      if (current) rememberPixels(current.id, node.naturalWidth, node.naturalHeight)
+      const box = fittedPixels(node.naturalWidth, node.naturalHeight, viewW || innerWidth, viewH || innerHeight)
+      if (box) {
+        node.style.setProperty('--frame-w', `${box.width}px`)
+        node.style.setProperty('--frame-h', `${box.height}px`)
+      }
+    }
+    node.style.opacity = '1'
+    imgLoaded = true
+  }
+
+  function showCanvas(node: HTMLCanvasElement) {
+    if (node.width) node.style.opacity = '1'
+  }
 
   onMount(() => {
     const unlock = lockViewer(overlayEl)
@@ -323,7 +418,7 @@
     wake()
     if (!hints.notice && finePointer && !embedUrl && !readFlag(KEYS_HINT_KEY)) {
       writeFlag(KEYS_HINT_KEY, true)
-      hints.flash('← → 或滚轮翻页 · Z 放大 · C 复制链接 · O 原帖 · Esc 关闭', 4200)
+      hints.flash('↑↓ 换帖 · ←→ 图集 · Z 放大 · C 复制链接 · O 原帖 · Esc 关闭', 4200)
     }
     return () => {
       offMove()
@@ -352,8 +447,10 @@
       case 'mute': player?.toggleSound(); break
       case 'clean': toggleClean(); break
       case 'play': player?.togglePlay(); break
-      case 'prev': prev(); break
-      case 'next': next(); break
+      case 'image-prev': shiftImage(-1); break
+      case 'image-next': shiftImage(1); break
+      case 'post-prev': shiftPost(-1); break
+      case 'post-next': shiftPost(1); break
     }
   }
 </script>
@@ -395,6 +492,7 @@
   class:has-timeline={playback === 'video' && !videoError}
   class:chrome-off={chromeOff || draggingTimeline}
   class:idle={chromeHidden && finePointer}
+  class:settling={touch.settling}
   role="dialog"
   aria-modal="true"
   aria-label={title || '查看图片'}
@@ -409,21 +507,16 @@
   onmousemove={wake}
 >
 
-  <!-- Blurred background. A sibling of the video, so its fade never wraps the player. -->
-  {#if backdrop}
-    <img
-      use:releaseImage
-      class="blur-bg"
-      src={backdrop}
-      alt=""
-      referrerpolicy="no-referrer"
-      aria-hidden="true"
-      style={touch.fade < 1 ? `opacity: ${touch.fade}` : ''}
-    />
-  {/if}
-
   {#if !isZoomed}
-    <Navigation showArrows={finePointer && !clean} useZones={!embedUrl} atStart={currentIndex <= 0} {edge} {prev} {next} />
+    <Navigation
+      showArrows={finePointer && !clean && !!span && span.count > 1}
+      useZones={!embedUrl}
+      atStart={!span || span.at === 1}
+      atEnd={!span || span.at === span.count}
+      loading={edge === 'loading'}
+      prev={() => shiftImage(-1)}
+      next={() => shiftImage(1)}
+    />
   {/if}
 
   <div class="top-actions chrome" inert={clean}>
@@ -458,8 +551,9 @@
       <Reddit />
     </a>
   </div>
-  <button class="icon-btn close-btn chrome" inert={clean} onclick={() => close()} title="关闭 (Esc)" aria-label="关闭">
-    <Close />
+  <button class="icon-btn close-btn chrome" inert={clean} onclick={() => close()}
+    title={finePointer ? '关闭 (Esc)' : '返回'} aria-label={finePointer ? '关闭' : '返回'}>
+    {#if finePointer}<Close />{:else}<ChevronLeft />{/if}
   </button>
 
   {#if isZoomed && !touch.previewing && detailFailed}
@@ -474,13 +568,15 @@
     <div class="hint" class:edge-notice={hints.edgeHint} role="status">{hints.text}</div>
   {/if}
 
-  <!-- Content -->
+  <!-- Content. Video stays outside the transformed track: a transformed clip goes black on iPhone. -->
+  <div class="stage">
   <div
     class="img-wrap"
     role="presentation"
     class:zoomed={isZoomed}
     class:panning={zoom.panning}
     class:settling={touch.settling}
+    class:holding={touch.covering}
     style={touch.stageStyle}
     bind:this={scrollContainer}
     onscroll={onPanScroll}
@@ -494,42 +590,33 @@
     onpointerup={panEnd}
     onpointercancel={panEnd}
   >
-    {#if embedUrl && playback !== 'iframe'}
-      {#if !videoUrl}<div class="spinner"></div>{/if}
-      <VideoPlayer bind:this={player} {soundOn} {rateLocked} rate={rateLocked ? 2 : rate}
-        {videoUrl} {posterUrl} {current} currentIndex={offset + currentIndex} count={offset + posts.length} {done}
-        {finePointer} {clean} hidden={chromeOff} controls={dockControls ? playbackControls : undefined}
-        onsound={enabled => {
-          soundOn = enabled
-          writeFlag(SOUND_KEY, enabled)
-        }}
-        onhold={() => { touch.cancelTouch(); markGesture() }}
-        onlock={() => { rateLocked = true; chromeHidden = false; wake() }}
-        onreset={() => { rateLocked = false; rate = 1 }}
-        ontogglechrome={view.toggleChrome}
-        onbegin={() => clearTimeout(idleTimer)}
-        onwake={() => wake()} onreveal={reveal} />
-    {:else if embedUrl && playback === 'iframe'}
-      <iframe
-        src={embedUrl}
-        title={title}
-        frameborder="0"
-        allowfullscreen
-        scrolling="no"
-        allow="autoplay; fullscreen"
-        sandbox="allow-scripts allow-same-origin"
-        class="embed-frame"
-      ></iframe>
-    {:else}
+    {#if touch.side != null && posts[touch.side]}
+      {@const neighbor = posts[touch.side]}
+      {@const neighborFrame = frameOf(neighbor, touch.side)}
+      <div class="page" style:transform={touch.sideShift}>
+        {#if (neighbor.fullUrl || neighbor.url) && (neighborFrame || !neighbor.embedUrl)}
+          <img class="slide" class:ready={!!neighborFrame} style={frameVars(neighborFrame)}
+            src={neighbor.fullUrl || neighbor.url} alt="" referrerpolicy="no-referrer"
+            use:revealSlide={neighborFrame ? '' : neighbor.id} />
+        {/if}
+      </div>
+    {/if}
+    {#if embedUrl && (touch.moving || playback !== 'video')}
+      {@const posterFrame = frameOf(current, currentIndex)}
+      {#if posterUrl && posterFrame}
+        <img class="slide ready" style={frameVars(posterFrame)} src={posterUrl} alt="" referrerpolicy="no-referrer" />
+      {/if}
+    {:else if !embedUrl}
       {#if photo?.kind === 'error'}
         <div class="photo-error" role="status">
           <span>{photo.message}</span>
           <button type="button" onclick={() => retryPhoto(url)}>重新加载图片</button>
         </div>
       {:else}
-        {#if !imgLoaded}<div class="spinner"></div>{/if}
+        {#if !imgLoaded && !touch.covering}<div class="spinner"></div>{/if}
         {#if photo}
           {#key current?.id}
+            {@const frame = frameOf(current, currentIndex, large)}
             <div class="photo-box" class:regional={!!large} bind:this={photoBox}
               role="button" tabindex="0" aria-pressed={isZoomed} aria-label={title || '图片'}
               onkeydown={photoKeydown}
@@ -541,7 +628,8 @@
               style:--fit-width={large ? Math.min(viewW, viewH * large.width / large.height) + 'px' : undefined}>
               {#if photo.kind === 'browser'}
                 <canvas class="overview" data-photo data-region-photo aria-label={title || '图片'}
-                  use:drawOverview={photo.overview} bind:this={imgEl}
+                  use:drawOverview={photo.overview} use:showCanvas bind:this={imgEl}
+                  style={frameVars(frame)}
                   class:visible={imgLoaded} class:fit={!isZoomed} onload={() => imgLoaded = true}
                   onerror={() => { if (photo?.kind === 'browser') photoDisplayError(url, photo.src) }}>{title}</canvas>
               {:else}
@@ -552,13 +640,18 @@
                   referrerpolicy="no-referrer"
                   data-photo
                   data-region-photo={large ? true : undefined}
+                  style={frameVars(frame)}
                   class:visible={imgLoaded}
                   class:fit={!isZoomed}
                   bind:this={imgEl}
+                  use:showDecoded
                   onerror={(e) => { if (e.currentTarget instanceof HTMLImageElement) photoDisplayError(url, e.currentTarget.src) }}
-                  onload={() => {
+                  onload={(e) => {
+                    const img = e.currentTarget
+                    if (!(img instanceof HTMLImageElement)) return
+                    if (!frame && img.naturalWidth && current) rememberPixels(current.id, img.naturalWidth, img.naturalHeight)
+                    else img.style.opacity = '1'
                     imgLoaded = true
-                    smallPhoto = !large && smallImage(intrinsicWidth(imgEl), intrinsicHeight(imgEl))
                   }}
                 />
               {/if}
@@ -571,6 +664,40 @@
         {/if}
       {/if}
     {/if}
+  </div>
+  {#if embedUrl && playback !== 'iframe'}
+    <div class="media-layer" class:concealed={touch.moving}>
+      {#if !videoUrl}<div class="spinner"></div>{/if}
+      <VideoPlayer bind:this={player} {soundOn} {rateLocked} rate={rateLocked ? 2 : rate}
+        {videoUrl} {posterUrl} {current} currentIndex={offset + currentIndex} count={offset + posts.length} {done}
+        aspectWidth={sourcePixels(current, currentIndex)?.width ?? 0}
+        aspectHeight={sourcePixels(current, currentIndex)?.height ?? 0}
+        {finePointer} {clean} hidden={chromeOff} controls={dockControls ? playbackControls : undefined}
+        onsound={enabled => {
+          soundOn = enabled
+          writeFlag(SOUND_KEY, enabled)
+        }}
+        onhold={() => { touch.cancelTouch(); markGesture() }}
+        onlock={() => { rateLocked = true; chromeHidden = false; wake() }}
+        onreset={() => { rateLocked = false; rate = 1 }}
+        ontogglechrome={view.toggleChrome}
+        onbegin={() => clearTimeout(idleTimer)}
+        onwake={() => wake()} onreveal={reveal} />
+    </div>
+  {:else if embedUrl && playback === 'iframe'}
+    <div class="media-layer" class:concealed={touch.moving}>
+      <iframe
+        src={embedUrl}
+        title={title}
+        frameborder="0"
+        allowfullscreen
+        scrolling="no"
+        allow="autoplay; fullscreen"
+        sandbox="allow-scripts allow-same-origin"
+        class="embed-frame"
+      ></iframe>
+    </div>
+  {/if}
   </div>
 
   {#if showCaption}
@@ -589,6 +716,7 @@
     justify-content: center;
     cursor: default;
     touch-action: none;
+    &.settling { transition: background-color 0.28s var(--ease-out); }
     overscroll-behavior: none;
     outline: none;
     /* 视频在这一层里面。给它做淡入或位移，iPhone 上画面会黑。 */
@@ -600,27 +728,15 @@
     -webkit-touch-callout: none;
   }
 
-  /* ── Blurred background (behind everything) ── */
-  .blur-bg {
-    position: absolute;
-    inset: -40px;   // slightly oversized to hide blur-edge artifacts
-    width: calc(100% + 80px);
-    height: calc(100% + 80px);
-    object-fit: cover;
-    object-position: center;
-    filter: blur(32px) brightness(0.42) saturate(1.7);
-    pointer-events: none;
-    user-select: none;
-    -webkit-user-drag: none;
-    animation: enter 0.18s ease;
-  }
-
   .photo-box { display: flex; flex: none; }
   .img-wrap .photo-box.regional {
     display: grid;
     position: relative;
     flex: none;
-    img.fit, canvas.overview.fit { width: var(--fit-width); }
+    img.fit, canvas.overview.fit {
+      width: var(--frame-w, var(--fit-width));
+      height: var(--frame-h, auto);
+    }
   }
   .photo-error, .detail-error {
     color: #fff;
@@ -638,6 +754,35 @@
     button { font-weight: 600; }
   }
 
+  .stage {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+  }
+
+  .page {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    pointer-events: none;
+  }
+
+  .media-layer {
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+
+    &.concealed {
+      visibility: hidden;
+      pointer-events: none;
+    }
+  }
+
   /* ── Scroll / content container ── */
   .img-wrap {
     position: absolute;
@@ -645,12 +790,17 @@
     display: flex;
     align-items: center;
     justify-content: center;
-    overflow: hidden;
+    overflow: visible;
     cursor: default;
     overscroll-behavior: none;
 
     &.settling {
       transition: transform 0.28s var(--ease-out);
+    }
+
+    &.holding img.visible,
+    &.holding canvas.overview.visible {
+      transition: none;
     }
 
     // Zoomed: allow native scroll. Use flex-start so scroll coords begin at 0
@@ -669,8 +819,6 @@
       display: block;
       flex: none;
       opacity: 0;
-      transition: opacity 0.2s;
-      animation: scaleIn 0.15s ease;
       user-select: none;
       -webkit-user-drag: none;
 
@@ -680,8 +828,8 @@
       &.fit {
         max-width: 100vw;
         max-height: 100vh;
-        width: auto;
-        height: auto;
+        width: var(--frame-w, auto);
+        height: var(--frame-h, auto);
         object-fit: contain;
         cursor: zoom-in;
         // Reset any inline margin set by zoomIn
@@ -702,19 +850,26 @@
       cursor: grabbing;
     }
 
-    .embed-frame {
-      width: 100vw;
-      height: 100vh;
-      border: none;
-      background: #000;
-      cursor: default;
-      flex-shrink: 0;
+    img.slide {
+      opacity: 0;
+      animation: none;
+      transition: none;
+      width: var(--frame-w, auto);
+      height: var(--frame-h, auto);
+      max-width: 100%;
+      max-height: 100%;
+      object-fit: contain;
+      &.ready { opacity: 1; }
     }
   }
 
-  @keyframes scaleIn {
-    from { transform: scale(0.97); }
-    to   { transform: scale(1); }
+  .embed-frame {
+    width: 100vw;
+    height: 100vh;
+    border: none;
+    background: #000;
+    cursor: default;
+    flex-shrink: 0;
   }
 
   /* ── Spinner ── */

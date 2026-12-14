@@ -1,11 +1,10 @@
 type WheelActions = {
   markGesture(): void
-  next(): void
-  prev(): void
-  close(gesture: 'wheel'): void
+  image(dir: -1 | 1): void
+  post(dir: -1 | 1): void
 }
 
-export function createWheel({ markGesture, next, prev, close }: WheelActions) {
+export function createWheel({ markGesture, image, post }: WheelActions) {
   let wheelDx = 0
   let wheelDy = 0
   let wheelReady = true
@@ -32,14 +31,13 @@ export function createWheel({ markGesture, next, prev, close }: WheelActions) {
       wheelKind = null
     }, 280)
 
-    // A mouse wheel turns pages, one notch at a time. Only a trackpad swipe closes.
+    // A mouse wheel turns posts, one notch at a time.
     if (wheelKind === 'mouse') {
       if (Math.abs(event.deltaY) < Math.abs(event.deltaX)) return
       if (event.timeStamp - mouseStepAt < 180) return
       mouseStepAt = event.timeStamp
       markGesture()
-      if (event.deltaY > 0) next()
-      else prev()
+      post(event.deltaY > 0 ? 1 : -1)
       return
     }
 
@@ -50,7 +48,7 @@ export function createWheel({ markGesture, next, prev, close }: WheelActions) {
     }
     if (!wheelReady) return
 
-    // 先转回手指方向：向右、向下为正。和手机一样，向左是下一张，上下滑都关闭。
+    // 先转回手指方向：向右、向下为正。向左是图集下一张，向上是下一个帖子。
     // 只有 Safari 报告是否自然滚动；Chrome 报不出来，按 macOS 默认的自然滚动算。
     const natural = (event as WheelEvent & { webkitDirectionInvertedFromDevice?: boolean }).webkitDirectionInvertedFromDevice ?? true
     const sign = natural ? -1 : 1
@@ -70,14 +68,11 @@ export function createWheel({ markGesture, next, prev, close }: WheelActions) {
     wheelFalling = false
     if (absX >= absY) {
       markGesture()
-      if (dx < 0) next()
-      else prev()
+      image(dx < 0 ? 1 : -1)
       return
     }
-    if (Math.abs(dy) >= 48) {
-      markGesture()
-      close('wheel')
-    }
+    markGesture()
+    post(dy < 0 ? 1 : -1)
   }
 
   /**

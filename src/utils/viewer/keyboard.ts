@@ -17,8 +17,14 @@ export function viewerShortcut(e: KeyboardEvent, { draggingTimeline, isZoomed, p
     if (key === 'f' && video) return 'clean'
   }
   if (!isZoomed) {
-    if (e.key === 'ArrowLeft') return 'prev'
-    if (e.key === 'ArrowRight') return 'next'
+    // Up and down would otherwise scroll the page behind the viewer.
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+      e.preventDefault()
+      if (e.key === 'ArrowLeft') return 'image-prev'
+      if (e.key === 'ArrowRight') return 'image-next'
+      if (e.key === 'ArrowUp') return 'post-prev'
+      return 'post-next'
+    }
     if (e.key === ' ' && video) {
       if (e.target instanceof Element && e.target.closest('button, a')) return 'wake'
       e.preventDefault()
