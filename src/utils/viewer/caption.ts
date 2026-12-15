@@ -1,12 +1,3 @@
-import type { Post } from '@utils/feed/model'
-import { postSpan } from './posts'
-
-/** Position inside a gallery post, which the listing splits into neighbours. */
-export function galleryAt(list: Post[], index: number) {
-  const span = postSpan(list, index)
-  return span && span.count > 1 ? { at: span.at, count: span.count } : null
-}
-
 export type GalleryDot = { index: number; size: 'current' | 'near' | 'edge' }
 
 const DOTS = 5

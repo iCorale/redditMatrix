@@ -687,3 +687,72 @@ test('PNG scanlines reconstruct all five filters before cropping and preserve al
   await assert.rejects(pngPixels({ file, rawWidth: 10, rawHeight }))
   await assert.rejects(pngPixels({ file, rawWidth, rawHeight, region: { ...region, outputWidth: 1000000 } }))
 })
+
+test('two baseline decodes can overlap while a heavy overview runs alone and an aborted job releases its place', async () => {
+  const { decodeQueue } = await server.ssrLoadModule('/src/utils/photo/scheduler.ts')
+  const schedule = decodeQueue(2, entry => entry.rank)
+  const gate = Promise.withResolvers()
+  const stop = new AbortController()
+  const order = []
+  const run = (name, slots, rank, signal = new AbortController().signal) =>
+    schedule({ rank }, signal, async () => {
+      order.push(name)
+      if (name === 'first' || name === 'second') await gate.promise
+    }, slots)
+  const first = run('first', 1, 2)
+  const cancelled = run('cancelled', 2, 3, stop.signal)
+  const second = run('second', 1, 2)
+  assert.deepEqual(order, ['first'])
+  stop.abort()
+  await assert.rejects(cancelled, { name: 'AbortError' })
+  const heavy = run('heavy', 2, 2)
+  const last = run('last', 1, 1)
+  assert.deepEqual(order, ['first', 'second'])
+  gate.resolve()
+  await Promise.all([first, second, heavy, last])
+  assert.deepEqual(order, ['first', 'second', 'heavy', 'last'])
+})
+
+test('cancelled and failed neighbour preloads do not pin work or poison the next viewer request', async t => {
+  const host = imageHost(t)
+  const url = 'https://images.example/warm-failure.jpg'
+  host.online = false
+  await photos.warmPhoto(url, new AbortController().signal)
+  await flush()
+  host.online = true
+  assert.equal((await nextPhoto(url)).kind, 'browser')
+  const abort = new AbortController()
+  const requested = Promise.withResolvers()
+  const cancelled = Promise.withResolvers()
+  globalThis.fetch.mock.mockImplementation((_, options) => {
+    requested.resolve()
+    return new Promise((_, reject) => {
+      options.signal.addEventListener('abort', () => {
+        cancelled.resolve()
+        reject(options.signal.reason)
+      })
+    })
+  })
+  const warming = photos.warmPhoto('https://images.example/warm-cancel.jpg', abort.signal)
+  await requested.promise
+  abort.abort()
+  await Promise.all([warming, cancelled.promise])
+})
+
+test('huge native canvas draws wait for scroll to settle but a viewer gets immediate priority', async t => {
+  const host = imageHost(t)
+  let draws = 0
+  globalThis.document.createElement = () => ({ getContext: () => ({ drawImage() { draws++ } }) })
+  photos.noteGridMotion()
+  const pending = nextPhoto('https://images.example/scrolling.jpg')
+  await flush()
+  assert.equal(host.decoded.length, 1)
+  assert.equal(draws, 0)
+  assert.equal((await pending).kind, 'browser')
+  assert.equal(draws, 1)
+  photos.noteGridMotion()
+  const viewer = nextPhoto('https://images.example/urgent.jpg', grid.PHOTO_PRIORITY.lightbox)
+  await flush()
+  assert.equal(draws, 2)
+  await viewer
+})

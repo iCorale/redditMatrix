@@ -3,6 +3,8 @@ import type { Post } from './model'
 
 export type GridPosition = {
   sizes: ReadonlyMap<number, Dimensions>
+  expanded?: boolean
+  opened?: ReadonlyMap<string, string>
   y: number
   anchor?: string
   anchorIndex?: number

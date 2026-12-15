@@ -1,6 +1,7 @@
 import { SvelteMap } from 'svelte/reactivity'
+import type { PostIndex } from '@utils/viewer/posts'
 
-export type Choice = { rank: number; url: string }
+export type Choice = { rank: number; url: string; gallery?: string[] }
 
 /** Each view has a stable feed order. A choice outlives its mounted card. */
 export function createSelection() {
@@ -18,9 +19,22 @@ export function createSelection() {
     selected.clear()
   }
 
+  function syncGalleries(index: PostIndex, offset: number) {
+    for (const [id, choice] of selected) {
+      const i = choice.rank - offset
+      // A selection survives eviction. Only replace it if the same cover
+      // is still retained and its post has gained more original files.
+      if (index.media[i]?.id !== id) continue
+      const group = index.gallery(i)
+      if (!group || group.count === choice.gallery?.length) continue
+      selected.set(id, { ...choice, gallery: index.links(index.card(i)) })
+      revision++
+    }
+  }
+
   async function copy() {
     const snapshot = revision
-    const urls = [...selected.values()].sort((a, b) => a.rank - b.rank).map(item => item.url)
+    const urls = [...selected.values()].sort((a, b) => a.rank - b.rank).flatMap(item => item.gallery ?? [item.url])
     if (!urls.length || urls.some(url => !url)) return { copied: false, count: 0 }
     try {
       await navigator.clipboard.writeText(urls.join('\n'))
@@ -34,6 +48,6 @@ export function createSelection() {
   return {
     has: (id: string) => selected.has(id),
     get size() { return selected.size },
-    toggle, clear, copy
+    toggle, clear, copy, syncGalleries
   }
 }

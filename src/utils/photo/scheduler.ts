@@ -12,7 +12,7 @@ export function priority(entry: Entry) {
 // downloaded before a long fling. Cancelled jobs release their Blob immediately.
 export function decodeQueue(limit: number, rank = priority) {
   let running = 0
-  type Job = { entry: Entry; start: () => void }
+  type Job = { entry: Entry; slots: number; start: () => void }
   const waiting = new Set<Job>()
   function advance() {
     while (running < limit && waiting.size) {
@@ -27,29 +27,30 @@ export function decodeQueue(limit: number, rank = priority) {
           best = level
         }
       }
-      if (!next) return
+      if (!next || running + next.slots > limit) return
       waiting.delete(next)
       next.start()
     }
   }
-  return function schedule<T>(entry: Entry, signal: AbortSignal, work: () => Promise<T>) {
+  return function schedule<T>(entry: Entry, signal: AbortSignal, work: () => Promise<T>, slots = 1) {
     return new Promise<T>((resolve, reject) => {
       checkAbort(signal)
       const cancel = () => {
         waiting.delete(job)
         reject(signal.reason)
+        advance()
       }
       const job = {
-        entry,
+        entry, slots: Math.min(limit, Math.max(1, slots)),
         async start() {
           signal.removeEventListener('abort', cancel)
-          running++
+          running += job.slots
           try {
             resolve(await work())
           } catch (error) {
             reject(error)
           } finally {
-            running--
+            running -= job.slots
             advance()
           }
         }

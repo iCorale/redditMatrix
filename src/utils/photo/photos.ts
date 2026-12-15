@@ -32,15 +32,31 @@ export function photoPixels(url: string) {
   return entries.get(url)?.pixels
 }
 
-const scheduleOverview = decodeQueue(touchDevice ? 1 : 2)
+const scheduleOverview = decodeQueue(2)
 const scheduleBrowser = decodeQueue(1, entry => {
   const level = priority(entry)
-  // For slower, serialized browser decodes, a fast-moving viewport can pass
-  // the current card before it finishes. Favor the predicted screen only
-  // when its file is already here. Network priority stays with visible cards.
+  // A fast-moving viewport can pass a card before it finishes. Favor the
+  // predicted screen only for local bytes. Network priority stays unchanged.
   if (entry.cached && Math.floor(level) === PHOTO_PRIORITY.predicted) return PHOTO_PRIORITY.visible + 0.5
   return level
 })
+
+// When a host forbids reading its bytes, the first draw of a huge native
+// image can block the main thread for an entire scroll gesture in WebKit.
+// Delay that one operation while scrolling. Worker previews are unaffected.
+let drawAfter = 0
+export function noteGridMotion() {
+  drawAfter = performance.now() + 100
+}
+
+async function waitForGridRest(entry: Entry, signal: AbortSignal) {
+  while (priority(entry) < PHOTO_PRIORITY.landing) {
+    const delay = drawAfter - performance.now()
+    if (delay <= 0) return
+    await new Promise(resolve => void setTimeout(resolve, Math.ceil(delay)))
+    checkAbort(signal)
+  }
+}
 
 // Release the native image before generating the next overview. The cache
 // holds a small canvas and, when available, the compressed original.
@@ -85,6 +101,8 @@ function browserPhoto(entry: Entry, signal: AbortSignal, file?: Blob): Promise<P
       }
 
       const limited = restrictFullDecode(width, height)
+      if (width * height > 32_000_000) await waitForGridRest(entry, signal)
+      checkAbort(signal)
       const overview = makeOverview(image, limited ? undefined : entry.targetWidth)
       if (!overview) {
         if (limited) throw Error('图片过大，无法生成概览')
@@ -145,17 +163,22 @@ async function prepare(entry: Entry, signal: AbortSignal): Promise<Photo> {
     entry.bytes = file.size + width * height * 4
     return { kind: 'native', src: URL.createObjectURL(file) }
   }
-  const limited = restrictFullDecode(width, height)
+  // On desktop, even a single 96 MP RGBA decode exceeds 360 MiB.
+  const limited = restrictFullDecode(width, height) || width * height > 96_000_000
   const png = info.type === 'png' && limited
   const jpeg = info.type === 'jpg' && (limited || !source.progressiveJpeg)
-  if (!png && !jpeg) return browserPhoto(entry, signal, file)
+  if ((!png && !jpeg) || typeof Worker === 'undefined') return browserPhoto(entry, signal, file)
   const orientation = info.orientation && info.orientation <= 8 ? info.orientation : 1
   const header = { rawWidth: width, rawHeight: height, orientation }
   const targetWidth = entry.targetWidth
   let overview: Blob
   try {
     const request = { ...header, file, targetWidth }
-    overview = await scheduleOverview(entry, signal, () => png ? decodePng(request, signal) : decodeJpeg(request, signal))
+    // Two small baseline JPEG workers can overlap. Keep memory-heavy
+    // sources serialized on touch devices and for very large progressives.
+    const heavy = png || source.progressiveJpeg || (touchDevice && file.size > 12 * 1024 * 1024)
+    overview = await scheduleOverview(entry, signal,
+      () => png ? decodePng(request, signal) : decodeJpeg(request, signal), heavy ? 2 : 1)
   } catch {
     checkAbort(signal)
     return browserPhoto(entry, signal, file)
@@ -268,6 +291,27 @@ export function photoDisplayError(url: string, src: string) {
   else entry.browserOnly = true
   entry.listeners.forEach((_, notify) => notify(entry.result ?? null))
   schedulePump()
+}
+
+// Prepare one neighbour at a time through the normal queues. A real card
+// or viewer can take over the job. Once ready it shares the idle cache
+// budget instead of pinning another original for the entire visit.
+export function warmPhoto(url: string, signal: AbortSignal) {
+  if (signal.aborted || !/^https?:\/\//i.test(url) || entries.get(url)?.result) return
+  const entry = recentEntry(url)
+  return new Promise<void>(resolve => {
+    const finish = () => {
+      signal.removeEventListener('abort', finish)
+      entry.listeners.delete(ready)
+      if (!entry.listeners.size && entry.result?.kind === 'error') releaseResult(entry)
+      schedulePump(entry)
+      resolve()
+    }
+    const ready = (photo: Photo | null) => { if (photo) finish() }
+    signal.addEventListener('abort', finish, { once: true })
+    entry.listeners.set(ready, 0.95)
+    schedulePump()
+  })
 }
 
 export function watchPhoto(url: string, priority = 0, targetWidth?: number) {

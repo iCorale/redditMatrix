@@ -127,19 +127,26 @@ async function checkPixels(page, samples) {
   }
 }
 
+function colorsAlbum() {
+  const ids = ['red', 'lime']
+  const album = { data: {
+    name: 't3_colors', title: 'Colors', url: 'https://www.reddit.com/gallery/colors',
+    is_gallery: true, gallery_data: { items: ids.map(media_id => ({ media_id })) },
+    media_metadata: Object.fromEntries(ids.map(id => [id, {
+      status: 'valid', e: 'Image', m: 'image/png',
+      s: { u: 'https://i.redd.it/' + id + '.png', x: 1200, y: 900 },
+      p: [{ u: 'https://images.example/blue.svg' }]
+    }]))
+  } }
+  return album
+}
+
 for (const width of [390, 900]) {
-  test('gallery paints originals in the grid and viewer at ' + width + 'px', async t => {
-    const ids = ['red', 'lime']
-    const album = { data: {
-      name: 't3_colors', title: 'Colors', url: 'https://www.reddit.com/gallery/colors',
-      is_gallery: true, gallery_data: { items: ids.map(media_id => ({ media_id })) },
-      media_metadata: Object.fromEntries(ids.map(id => [id, {
-        status: 'valid', e: 'Image', m: 'image/png',
-        s: { u: 'https://i.redd.it/' + id + '.png', x: 1200, y: 900 },
-        p: [{ u: 'https://images.example/blue.svg' }]
-      }]))
-    } }
+  test('expanded gallery paints originals in the grid and viewer at ' + width + 'px', async t => {
+    const album = colorsAlbum()
+    const ids = Object.keys(album.data.media_metadata)
     const { page, open } = await fixture(t, () => [album, ...rows(40)], width === 390)
+    await page.addInitScript(() => localStorage.setItem('redditMatrix:gallery-mode', 'expanded'))
     await page.setViewportSize({ width, height: 844 })
     await page.route('https://i.redd.it/*.png', route => {
       const color = new URL(route.request().url()).pathname.slice(1, -4)
@@ -693,4 +700,458 @@ test('closing a video before an edge jump releases its media and old grid window
   assert.ok(await page.evaluate(() => !window.clip.isConnected && window.clip.paused &&
     !window.clip.hasAttribute('src') && !window.clip.hasAttribute('poster')))
   assert.equal(calls.length, 1)
+})
+
+async function albumFixture(t, touch = false, listing = () => [colorsAlbum(), ...rows(40)]) {
+  const result = await fixture(t, listing, touch)
+  const { page } = result
+  const requested = []
+  await page.route('https://i.redd.it/*.png', route => {
+    const color = new URL(route.request().url()).pathname.slice(1, -4)
+    requested.push(color)
+    return route.fulfill({
+      contentType: 'image/svg+xml',
+      body: '<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="900">' +
+        '<rect width="1200" height="900" fill="' + color + '"/></svg>'
+    })
+  })
+  return { ...result, requested }
+}
+
+async function dragViewer(page, ...points) {
+  const layer = page.locator('.overlay')
+  const finger = ([clientX, clientY]) => [{ clientX, clientY, identifier: 0 }]
+  await layer.dispatchEvent('touchstart', { touches: finger(points[0]) })
+  for (const point of points.slice(1)) await layer.dispatchEvent('touchmove', { touches: finger(point) })
+  await layer.dispatchEvent('touchend', { changedTouches: finger(points.at(-1)) })
+}
+
+test('collapsed gallery loads one cover, remembers both directions and restores the exact media ID', async t => {
+  const { page, open, requested, calls } = await albumFixture(t, false,
+    () => [...rows(1, 'moon'), colorsAlbum(), ...rows(40)])
+  await open()
+  await page.waitForSelector('#card-1 .shown')
+  assert.equal(await page.locator('#card-1 .gallery-badge').textContent(), '2')
+  await page.waitForSelector('#card-2 .shown[alt="sky0"]')
+  assert.ok(requested.includes('red') && !requested.includes('lime'))
+  await page.locator('#card-1 .img').click()
+  await page.getByText('图集 1/2').waitFor()
+  await page.getByRole('button', { name: '下一张' }).click()
+  const second = page.getByText('图集 2/2')
+  await second.waitFor()
+  await page.locator('.counter').filter({ hasText: '帖子 2 / 42+' }).waitFor()
+  await page.waitForSelector('[data-photo].visible')
+  await checkPixels(page, [{ x: 450, y: 325, rgb: [0, 255, 0] }])
+  for (const [away, back, title] of [['下一帖', '上一帖', 'sky0'], ['上一帖', '下一帖', 'moon0']]) {
+    await page.getByRole('button', { name: away }).click()
+    await page.waitForSelector('[data-photo].visible[alt="' + title + '"]')
+    await page.getByRole('button', { name: back }).click()
+    await second.waitFor()
+  }
+  await page.goBack()
+  await page.waitForSelector('#card-1 .img:focus')
+  await page.waitForSelector('#card-1 .shown')
+  const box = await page.locator('#card-1 .shown').boundingBox()
+  await checkPixels(page, [{ x: box.x + box.width / 2, y: box.y + box.height / 2, rgb: [255, 0, 0] }])
+  await page.goForward()
+  await second.waitFor()
+  assert.equal(await page.evaluate(() => history.state.rmLightbox), 't3_colors_lime')
+  await page.keyboard.press('Escape')
+  await page.waitForSelector('#card-1 .img:focus')
+  await page.locator('#card-1 .img').click()
+  await second.waitFor()
+  assert.equal(calls.length, 1)
+})
+
+test('gallery settings persist and multi-select copies the group or a single original in grid order', async t => {
+  const { page, open } = await albumFixture(t)
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: value => { window.copied = value } } })
+  })
+  await open()
+  await page.waitForSelector('#card-0 .gallery-badge')
+  const select = async (...cards) => {
+    await page.getByRole('button', { name: '多选' }).click()
+    for (const i of cards) await page.locator('#card-' + i + ' .img').click()
+    await page.getByRole('button', { name: '复制链接' }).click()
+    return page.evaluate(() => window.copied)
+  }
+  assert.equal(await select(1, 0), 'https://i.redd.it/red.png\nhttps://i.redd.it/lime.png\nhttps://images.example/sky0.svg')
+  await page.locator('[aria-label="回到首页"]').click()
+  await page.locator('[aria-label="外观设置"]').click()
+  const expanded = page.getByRole('radio', { name: '展开图集' })
+  await expanded.click()
+  await page.reload()
+  await expanded.waitFor()
+  assert.equal(await expanded.getAttribute('aria-checked'), 'true')
+  await open()
+  await page.waitForSelector('#card-1 .shown[alt="Colors"]')
+  assert.equal(await page.locator('.gallery-badge').count(), 0)
+  assert.equal(await select(1), 'https://i.redd.it/lime.png')
+})
+
+test('touch gallery never retries a failed page horizontally and keeps its cover on close', async t => {
+  const { page, open, calls } = await albumFixture(t, true, n => n === 1 ? [colorsAlbum()] : n === 2 ? 502 : [])
+  await page.setViewportSize({ width: 390, height: 844 })
+  await open()
+  await page.getByText('加载失败', { exact: false }).waitFor()
+  await page.locator('#card-0 .img').tap()
+  await dragViewer(page, [330, 400], [80, 400])
+  await page.getByText('图集 2/2').waitFor()
+  await dragViewer(page, [330, 400], [80, 400])
+  await dragViewer(page, [80, 400], [330, 400])
+  await page.getByText('图集 1/2').waitFor()
+  assert.equal(calls.length, 2)
+  await dragViewer(page, [180, 650], [180, 150])
+  await page.getByText('已经是最后一个帖子').waitFor()
+  assert.equal(calls.length, 3)
+  assert.equal(calls[2].searchParams.get('after'), 't3_colors')
+  await dragViewer(page, [80, 400], [300, 400])
+  await page.waitForSelector('#card-0 .img:focus')
+})
+
+test('rapid animated swipes commit once each and a slight initial diagonal does not dismiss', async t => {
+  const { page, open } = await fixture(t, undefined, true)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await open()
+  await page.locator('#card-0 .img').tap()
+  await page.waitForSelector('[data-photo].visible')
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await dragViewer(page, [150, 600], [164, 595], [166, 240])
+  assert.equal(await page.evaluate(() => history.state.rmLightbox), 't3_sky1')
+  await dragViewer(page, [150, 600], [150, 240])
+  assert.equal(await page.evaluate(() => history.state.rmLightbox), 't3_sky2')
+  await page.waitForSelector('[data-photo][alt="sky2"].visible')
+  await page.waitForFunction(() => !document.querySelector('.img-wrap').style.transform)
+  await dragViewer(page, [150, 600], [174, 595], [166, 240])
+  await page.waitForFunction(() => !document.querySelector('.img-wrap').style.transform)
+  assert.equal(await page.evaluate(() => history.state.rmLightbox), 't3_sky2')
+})
+
+test('small photos stay native until zoomed and a stalled swipe target has visible loading feedback', async t => {
+  const items = rows(40)
+  Object.assign(items[0].data, { width: 200, height: 150 })
+  const { page, open } = await fixture(t, () => items, true)
+  await page.route('**/sky0.svg', route => route.fulfill({
+    contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="150"/>'
+  }))
+  await page.route('**/sky1.svg', () => {})
+  await open()
+  await page.locator('#card-0 .img').tap()
+  const image = page.locator('[data-photo].visible')
+  await image.waitFor()
+  assert.equal((await image.boundingBox()).width, 200)
+  await image.click()
+  assert.ok((await image.boundingBox()).width > 200)
+  await page.keyboard.press('Escape')
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await dragViewer(page, [150, 550], [150, 150])
+  await page.waitForFunction(() => !document.querySelector('.img-wrap').style.transform)
+  await page.waitForFunction(() => getComputedStyle(document.querySelector('.overlay .spinner')).opacity === '1')
+  await page.keyboard.press('ArrowUp')
+  await image.waitFor()
+  assert.equal(await page.locator('.overlay .spinner').count(), 0)
+})
+
+test('a clip failing before metadata replaces its spinner with retry feedback', async t => {
+  const clip = { data: { name: 't3_clip', title: 'clip', url: 'https://images.example/clip.mp4' } }
+  const { page, open } = await fixture(t, () => [clip, ...rows(40)])
+  await page.route('**/clip.mp4', route => route.abort())
+  await open()
+  await page.locator('#card-0 .img').click()
+  await page.locator('.detail-error').waitFor()
+  assert.equal(await page.locator('.clip-spinner').count(), 0)
+})
+
+for (const touch of [false, true]) {
+  test('timeline shows keyboard focus only on the thumb and clears it on ' + (touch ? 'tap' : 'click'), async t => {
+    const clip = { data: { name: 't3_clock', title: 'Clock', width: 1280, height: 720, url: 'https://images.example/clock.mp4' } }
+    const { page, open } = await fixture(t, () => [clip, ...rows(40)], touch)
+    if (touch) await page.setViewportSize({ width: 390, height: 844 })
+    await page.route('**/clock.mp4', () => {})
+    await open()
+    const activate = locator => touch ? locator.tap() : locator.click()
+    await activate(page.locator('#card-0 .img'))
+    await page.locator('video').evaluate(el => {
+      Object.defineProperty(el, 'duration', { value: 60 })
+      el.dispatchEvent(new Event('loadedmetadata'))
+    })
+    const rail = page.getByRole('slider', { name: '播放进度' })
+    const outlines = () => rail.evaluate(el => [
+      getComputedStyle(el).outlineStyle, getComputedStyle(el.querySelector('.thumb')).outlineStyle
+    ])
+    assert.equal((await rail.boundingBox()).height, 56)
+    await activate(rail)
+    assert.deepEqual(await outlines(), ['none', 'none'])
+    const before = Number(await rail.getAttribute('aria-valuenow'))
+    await page.keyboard.press('ArrowRight')
+    assert.ok(Math.abs(Number(await rail.getAttribute('aria-valuenow')) - before - 1) < 0.1)
+    assert.deepEqual(await outlines(), ['none', 'solid'])
+    // Reusing the same focused element can leave the browser's :focus-visible active.
+    await activate(rail)
+    assert.deepEqual(await outlines(), ['none', 'none'])
+    await page.keyboard.press('Shift+ArrowLeft')
+    assert.deepEqual(await outlines(), ['none', 'solid'])
+    await page.locator('.close-btn').focus()
+    assert.equal(await rail.evaluate(el => el === document.activeElement), false)
+    assert.deepEqual(await outlines(), ['none', 'none'])
+  })
+}
+
+test('a late gallery member joins the original card and an existing selection across intervening posts', async t => {
+  const late = colorsAlbum()
+  late.data.gallery_data.items.push({ media_id: 'blue' })
+  late.data.media_metadata.blue = { ...late.data.media_metadata.red,
+    s: { u: 'https://i.redd.it/blue.png', x: 1200, y: 900 } }
+  const gate = Promise.withResolvers()
+  t.after(() => gate.resolve([]))
+  const { page, open, calls } = await albumFixture(t, false, n => n === 1 ? [colorsAlbum(), ...rows(1)] : n === 2 ? gate.promise : [])
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: value => { window.copied = value } } })
+  })
+  await open()
+  await page.waitForSelector('#card-0 .shown')
+  await page.getByRole('button', { name: '多选' }).click()
+  await page.locator('#card-0 .img').click()
+  await page.getByText('整组 2 张').waitFor()
+  gate.resolve([late, ...rows(1, 'moon')])
+  await page.getByText('整组 3 张').waitFor()
+  await page.getByText('已经到底了', { exact: false }).waitFor()
+  assert.equal(await page.locator('.masonry .img').count(), 3)
+  assert.equal(calls[2].searchParams.get('after'), 't3_moon0')
+  await page.getByRole('button', { name: '复制链接' }).click()
+  assert.equal(await page.evaluate(() => window.copied), 'https://i.redd.it/red.png\nhttps://i.redd.it/lime.png\nhttps://i.redd.it/blue.png')
+  await page.locator('#card-0 .img').click()
+  await page.getByText('图集 1/3').waitFor()
+  await page.keyboard.press('ArrowRight')
+  await page.keyboard.press('ArrowRight')
+  await page.getByText('图集 3/3').waitFor()
+  assert.equal(await page.evaluate(() => history.state.rmLightbox), 't3_colors_blue')
+  await page.keyboard.press('ArrowDown')
+  await page.waitForSelector('[data-photo][alt="sky0"].visible')
+  await page.keyboard.press('ArrowUp')
+  await page.getByText('图集 3/3').waitFor()
+  await page.keyboard.press('Escape')
+  await page.waitForSelector('#card-0[data-returned]')
+})
+
+for (const expanded of [false, true]) {
+  test('return highlights the ' + (expanded ? 'actual expanded image' : 'collapsed gallery cover') + ' after switching images', async t => {
+    const { page, open } = await albumFixture(t)
+    if (expanded) await page.addInitScript(() => localStorage.setItem('redditMatrix:gallery-mode', 'expanded'))
+    await open()
+    await page.locator('#card-0 .img').click()
+    await page.getByText('图集 1/2').waitFor()
+    await page.keyboard.press('ArrowRight')
+    await page.getByText('图集 2/2').waitFor()
+    await page.goBack()
+    const target = expanded ? '#card-1' : '#card-0'
+    await page.waitForSelector(target + '[data-returned] .img:focus')
+    assert.equal(await page.locator('[data-returned]').count(), 1)
+    assert.notEqual(await page.locator(target).evaluate(el => getComputedStyle(el, '::after').boxShadow), 'none')
+    await page.locator(target + ' .img').click()
+    await page.getByText('图集 2/2').waitFor()
+    assert.equal(await page.locator('[data-returned]').count(), 0)
+    await page.keyboard.press('ArrowDown')
+    await page.waitForSelector('[data-photo][alt="sky0"].visible')
+    await page.keyboard.press('Escape')
+    await page.waitForSelector((expanded ? '#card-2' : '#card-1') + '[data-returned]')
+    await page.waitForSelector('[data-returned]', { state: 'detached' })
+  })
+}
+
+test('return to the opening card flashes after the photo transition completes', async t => {
+  const { page, open } = await fixture(t)
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await open()
+  await page.waitForSelector('#card-0 img.shown')
+  await page.locator('#card-0 .img').click()
+  await page.waitForSelector('[data-photo].visible')
+  await page.waitForFunction(() => !document.documentElement.classList.contains('rm-morph'))
+  await page.keyboard.press('Escape')
+  await page.waitForSelector('#card-0[data-returned]')
+  assert.equal(await page.locator('html.rm-morph').count(), 0)
+  assert.notEqual(await page.locator('#card-0').evaluate(el => getComputedStyle(el, '::after').animationName), 'none')
+})
+
+test('a vertical swipe with an initial sideways movement cannot dismiss the lightbox', async t => {
+  const { page, open } = await fixture(t, undefined, true)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await open()
+  await page.locator('#card-0 .img').tap()
+  await page.waitForSelector('[data-photo].visible')
+  await dragViewer(page, [138, 640], [160, 632], [208, 400], [240, 220])
+  assert.equal(await page.locator('.overlay').count(), 1)
+  assert.equal(await page.evaluate(() => history.state.rmLightbox), 't3_sky0')
+  await dragViewer(page, [80, 400], [300, 400])
+  await page.waitForSelector('#card-0[data-returned]')
+})
+
+test('tall native photos and the next slide fit the visible height when browser bars reduce innerHeight', async t => {
+  const list = rows(40)
+  for (const { data } of list) Object.assign(data, { width: 600, height: 1800 })
+  const { page, open } = await fixture(t, () => list, true)
+  await page.route('https://images.example/**', r => r.fulfill({
+    contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="600" height="1800"/>'
+  }))
+  await page.setViewportSize({ width: 390, height: 844 })
+  await open()
+  await page.locator('#card-0 .img').tap()
+  await page.waitForSelector('[data-photo].visible')
+  await page.addStyleTag({ content: '.overlay { bottom: 154px !important; }' })
+  await page.evaluate(() => {
+    Object.defineProperty(window, 'innerHeight', { get: () => 690, configurable: true })
+    window.dispatchEvent(new Event('resize'))
+  })
+  await afterPaint(page)
+  const rect = await page.locator('[data-photo]').boundingBox()
+  assert.ok(Math.abs(rect.y) < 1 && Math.abs(rect.height - 690) < 1)
+  const overlay = page.locator('.overlay')
+  const point = clientY => [{ clientX: 180, clientY, identifier: 0 }]
+  await overlay.dispatchEvent('touchstart', { touches: point(510) })
+  await overlay.dispatchEvent('touchmove', { touches: point(340) })
+  await page.waitForSelector('.page img')
+  assert.ok(Math.abs((await page.locator('.page img').boundingBox()).height - 690) < 1)
+})
+
+test('a video without dimensions displays the poster before metadata', async t => {
+  const clip = { data: { name: 't3_clip', title: 'clip', url: 'https://images.example/clip.mp4',
+    thumbnail: 'https://images.example/still.svg' } }
+  const { page, open } = await fixture(t, () => [clip, ...rows(40)])
+  await page.route('**/clip.mp4', () => {})
+  await open()
+  await page.waitForSelector('#card-0 img.shown')
+  await page.locator('#card-0 .img').click()
+  await page.waitForSelector('.loading-poster')
+  await page.locator('.loading-poster').evaluate(img => img.decode())
+  assert.equal(await page.locator('.loading-poster').getAttribute('src'), clip.data.thumbnail)
+  await page.waitForSelector('.clip-spinner')
+  await afterPaint(page)
+  await checkPixels(page, [{ x: 370, y: 260, rgb: [0, 0, 255] }])
+})
+
+test('after pointer seeking and idle playback arrows return to the viewer', async t => {
+  const clip = { data: { name: 't3_clip', title: 'clip', url: 'https://images.example/clip.mp4' } }
+  const { page, open } = await fixture(t, () => [clip, ...rows(40)])
+  await page.route('**/clip.mp4', () => {})
+  await open()
+  await page.locator('#card-0 .img').click()
+  await page.locator('video').evaluate(el => {
+    Object.defineProperty(el, 'duration', { value: 60 })
+    Object.defineProperty(el, 'paused', { get: () => false })
+    el.play = async () => el.dispatchEvent(new Event('play'))
+    el.dispatchEvent(new Event('loadedmetadata'))
+    el.dispatchEvent(new Event('play'))
+  })
+  await page.getByRole('slider').click()
+  await page.mouse.move(100, 200)
+  await page.locator('video').evaluate(el => {
+    el.dispatchEvent(new Event('seeked'))
+    el.dispatchEvent(new Event('play'))
+  })
+  await page.waitForSelector('.overlay.idle:focus')
+  await page.keyboard.press('ArrowDown')
+  await page.waitForSelector('[data-photo][alt="sky0"].visible')
+})
+
+test('Escape after mouse zoom leaves the fitted gallery image free of a keyboard outline', async t => {
+  const { page, open } = await albumFixture(t)
+  await open()
+  await page.locator('#card-0 .img').click()
+  await page.getByText('图集 1/2').waitFor()
+  await page.keyboard.press('ArrowRight')
+  await page.locator('[data-photo].visible').click()
+  await page.waitForSelector('.img-wrap.zoomed')
+  await page.keyboard.press('Escape')
+  await page.waitForSelector('[data-photo].fit')
+  assert.equal(await page.locator('.photo-box').evaluate(el => getComputedStyle(el).outlineStyle), 'none')
+  assert.equal(await page.locator('.overlay:focus').count(), 1)
+  await page.keyboard.press('ArrowLeft')
+  await page.getByText('图集 1/2').waitFor()
+  await page.keyboard.press('Escape')
+  await page.waitForSelector('#card-0[data-returned]')
+})
+
+test('the viewer warms only the next gallery original and hands off an in-flight request', async t => {
+  const album = colorsAlbum()
+  for (const media_id of ['blue', 'gold']) {
+    album.data.gallery_data.items.push({ media_id })
+    album.data.media_metadata[media_id] = { ...album.data.media_metadata.red,
+      s: { u: 'https://i.redd.it/' + media_id + '.png', x: 1200, y: 900 } }
+  }
+  const { page, open, calls } = await fixture(t, () => [album, ...rows(50)])
+  const requests = []
+  page.on('request', request => {
+    const url = new URL(request.url())
+    if (url.host === 'i.redd.it') requests.push(url.pathname.slice(1, -4))
+  })
+  const gate = Promise.withResolvers()
+  t.after(() => gate.resolve())
+  await page.route('https://i.redd.it/*.png', async route => {
+    const color = new URL(route.request().url()).pathname.slice(1, -4)
+    if (color === 'lime') await gate.promise
+    await route.fulfill({ contentType: 'image/svg+xml', headers: { 'Access-Control-Allow-Origin': '*' },
+      body: '<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="900"><rect width="1200" height="900" fill="' + color + '"/></svg>' })
+  })
+  await open()
+  await page.waitForSelector('#card-0 .shown')
+  assert.deepEqual(requests, ['red'])
+  const warming = page.waitForRequest('**/lime.png')
+  await page.locator('#card-0 .img').click()
+  await warming
+  assert.deepEqual(requests, ['red', 'lime'])
+  const next = page.waitForResponse('**/blue.png')
+  await page.keyboard.press('ArrowRight')
+  await page.getByText('图集 2/4').waitFor()
+  gate.resolve()
+  await next
+  await afterPaint(page)
+  assert.deepEqual(requests, ['red', 'lime', 'blue'])
+  await page.keyboard.press('ArrowRight')
+  await page.waitForSelector('[data-photo].visible')
+  await checkPixels(page, [{ x: 450, y: 325, rgb: [0, 0, 255] }])
+  assert.equal(requests.filter(color => color === 'blue').length, 1)
+  assert.equal(calls.length, 1)
+})
+
+test('data saver prevents speculative album transfers without blocking explicit navigation', async t => {
+  const { page, open, requested } = await albumFixture(t)
+  await page.addInitScript(() => Object.defineProperty(navigator, 'connection', { value: { saveData: true } }))
+  await open()
+  await page.locator('#card-0 .img').click()
+  await page.waitForSelector('[data-photo].visible')
+  await page.waitForTimeout(350)
+  assert.ok(!requested.includes('lime'))
+  await page.keyboard.press('ArrowRight')
+  await page.waitForSelector('[data-photo].visible')
+  assert.ok(requested.includes('lime'))
+})
+
+test('a video keeps the same poster and single delayed spinner until the first frame', async t => {
+  const clip = { data: { name: 't3_clock', title: 'Clock', thumbnail: 'https://images.example/still.svg',
+    url: 'https://images.example/clock.mp4' } }
+  const { page, open } = await fixture(t, () => [clip, ...rows(40)])
+  await page.route('**/clock.mp4', () => {})
+  await open()
+  await page.locator('#card-0 .img').click()
+  await page.waitForSelector('.loading-poster')
+  await page.waitForSelector('.overlay .spinner')
+  const read = () => page.locator('.overlay .spinner').evaluate(el => {
+    const style = getComputedStyle(el)
+    return [style.width, style.height, style.borderTopColor]
+  })
+  const initial = await read()
+  await page.locator('video').evaluate(el => {
+    window.loadingRing = document.querySelector('.overlay .spinner')
+    Object.defineProperty(el, 'videoWidth', { value: 1280 })
+    Object.defineProperty(el, 'videoHeight', { value: 720 })
+    el.dispatchEvent(new Event('loadedmetadata'))
+  })
+  await page.waitForSelector('video.sized')
+  assert.deepEqual(await read(), initial)
+  assert.equal(await page.evaluate(() => window.loadingRing === document.querySelector('.overlay .spinner')), true)
+  assert.equal(await page.locator('.loading-poster').count(), 1)
+  assert.equal(await page.locator('.overlay .rm-spinner').count(), 0)
+  await page.locator('video').evaluate(el => el.dispatchEvent(new Event('loadeddata')))
+  await page.waitForSelector('.overlay .spinner, .loading-poster', { state: 'detached' })
 })

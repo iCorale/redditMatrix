@@ -430,7 +430,7 @@ test('keyboard navigation takes over an animated swipe without blanking or rever
   await page.emulateMedia({ reducedMotion: 'no-preference' })
   await page.clock.install()
   await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now() + 1000)))
-  for (const [key, index] of [['ArrowDown', 1], ['ArrowUp', 0]]) {
+  for (const [key, index] of [['ArrowDown', 2], ['ArrowUp', 2]]) {
     await swipeUp(page)
     await page.keyboard.press(key)
     const image = page.locator('[data-photo][alt="sky' + index + '"].visible')

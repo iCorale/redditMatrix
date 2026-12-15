@@ -33,6 +33,9 @@
 
   let rail: HTMLDivElement
   let pointer: number | null = null
+  // A second tap on an already focused rail can leave :focus-visible set.
+  // Keep arrow-key seeking available without pinning the keyboard indicator.
+  let pointerFocus = $state(false)
   let drag = $state.raw<ReturnType<typeof beginDrag> | null>(null)
   let hover = $state<number | null>(null)
   let left = 0
@@ -42,6 +45,14 @@
   const position = $derived(drag?.fraction ?? played)
   const preview = $derived(drag?.fraction ?? (seeking ? played : hover))
   const quiet = $derived(hidden && !paused && preview === null)
+
+  // Arrow keys belong to the viewer once a pointer-focused rail fades.
+  // Keyboard focus holds the controls open and keeps slider semantics.
+  $effect(() => {
+    if (quiet && pointerFocus && document.activeElement === rail) {
+      rail.closest<HTMLElement>('[role="dialog"]')?.focus({ preventScroll: true })
+    }
+  })
 
   function followFrame() {
     if (drag) onfollow(drag.fraction * duration)
@@ -61,6 +72,7 @@
     const rect = rail.getBoundingClientRect()
     if (!rect.width) return
     rail.focus({ preventScroll: true })
+    pointerFocus = document.activeElement === rail
     rail.setPointerCapture(e.pointerId)
     pointer = e.pointerId
     left = rect.left
@@ -112,6 +124,7 @@
     if (!Object.hasOwn(times, e.key)) return
     e.stopPropagation()
     e.preventDefault()
+    pointerFocus = false
     hover = null
     onwake()
     onseek(Math.max(0, Math.min(duration, times[e.key])))
@@ -120,7 +133,7 @@
 
 <svelte:window onblur={cancel} onresize={cancel} />
 
-<div class="dock" inert={clean} class:quiet class:active={preview !== null}
+<div class="dock" inert={clean} class:quiet class:pointer-focus={pointerFocus} class:active={preview !== null}
     style:--position={position * 100 + '%'} onfocusin={onwake}>
   <div class="details" class:compact={!!controls} class:off={preview !== null}>
     <button type="button" aria-label={paused ? '播放' : '暂停'} onclick={ontoggle}>
@@ -141,6 +154,7 @@
     aria-valuenow={ready ? position * duration : 0}
     aria-valuetext={ready ? clock(position * duration, true) + ' / ' + clock(Math.round(duration)) : '正在加载'}
     aria-disabled={!ready}
+    onblur={() => pointerFocus = false}
     onkeydown={keydown}
     onpointerdown={start}
     onpointermove={move}
@@ -187,7 +201,7 @@
       inset: -70px -100vw calc(-1 * var(--bottom));
       background: linear-gradient(transparent, rgb(0 0 0 / 76%));
     }
-    &.quiet:not(:focus-within)::before { opacity: 0; }
+    &.quiet:is(:not(:focus-within), .pointer-focus)::before { opacity: 0; }
   }
   .details {
     position: relative;
@@ -196,7 +210,7 @@
     align-items: center;
     margin: 0 0 -6px -9px;
     transition: opacity 120ms;
-    &.off, .quiet:not(:focus-within) & {
+    &.off, .quiet:is(:not(:focus-within), .pointer-focus) & {
       opacity: 0;
       button { pointer-events: none; }
     }
@@ -208,7 +222,7 @@
     .credit { grid-area: 1 / 1 / 2 / -1; margin: 0 0 4px 9px; }
     .time { font-variant-numeric: tabular-nums; }
     &.off .playback-tools,
-    .quiet:not(:focus-within) & .playback-tools { visibility: hidden; }
+    .quiet:is(:not(:focus-within), .pointer-focus) & .playback-tools { visibility: hidden; }
   }
   .playback-tools {
     display: flex;
@@ -252,8 +266,8 @@
     cursor: pointer;
     touch-action: none;
     pointer-events: auto;
-    outline-offset: -4px;
-    border-radius: 10px;
+    // The 56px hit area is invisible. Draw keyboard focus on the thumb instead.
+    &:focus-visible { outline: none; }
   }
   .line {
     width: 100%;
@@ -276,9 +290,15 @@
     box-shadow: 0 1px 5px #0009;
     opacity: 0;
   }
-  .active, .scrub:focus-visible {
+  .active, .dock:not(.pointer-focus) .scrub:focus-visible {
     .line { height: 6px; }
     .thumb { opacity: 1; }
+  }
+  .dock:not(.pointer-focus) .scrub:focus-visible .thumb {
+    outline: 2px solid white;
+    outline-offset: 3px;
+    box-shadow: 0 0 0 6px rgb(0 0 0 / 72%);
+    @media (forced-colors: active) { outline-color: Highlight; }
   }
   .preview {
     --room: calc(100dvh - var(--bottom) - env(safe-area-inset-top, 0px));

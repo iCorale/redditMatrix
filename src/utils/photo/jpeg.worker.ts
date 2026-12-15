@@ -1,12 +1,11 @@
 import type { DecodeRequest } from './decode'
-import { GRID_LONG_EDGE, GRID_PIXELS, overviewDenominator, overviewSize } from './grid'
+import { overviewDenominator, overviewSize } from './grid'
 
 type Codec = {
   memory: WebAssembly.Memory
   _initialize(): void
   malloc(length: number): number
   free(ptr: number): void
-  decode_region(...args: number[]): number
   decode_patch(...args: number[]): number
 }
 
@@ -55,7 +54,7 @@ async function render(request: DecodeRequest) {
   const { codec, src } = loaded ??= await load(request)
   const denominator = region?.denominator ?? overviewDenominator(rawWidth, rawHeight)
   const w = Math.ceil(rawWidth / denominator), h = Math.ceil(rawHeight / denominator)
-  let x = 0, y = 0, width = w, height = h, step = 1
+  let x = 0, y = 0, width = w, height = h
   if (region) {
     const [a, b, c, d, e, f] = transform(orientation, w, h)
     const x1 = region.x - e, y1 = region.y - f
@@ -64,29 +63,24 @@ async function render(request: DecodeRequest) {
     y = Math.min(c * x1 + d * y1, c * x2 + d * y2)
     width = orientation >= 5 ? region.height : region.width
     height = orientation >= 5 ? region.width : region.height
-  } else {
-    while (Math.ceil(w / step) * Math.ceil(h / step) > GRID_PIXELS ||
-           Math.max(w, h) / step > GRID_LONG_EDGE) step *= 2
   }
 
-  // A rotated crop also swaps the requested output axes. The decoder
-  // resamples directly into this bounded surface, even for a very wide crop.
-  const outW = region ? (orientation >= 5 ? region.outputHeight : region.outputWidth) : Math.ceil(width / step)
-  const outH = region ? (orientation >= 5 ? region.outputWidth : region.outputHeight) : Math.ceil(height / step)
-  const ptr = region
-    ? codec.decode_patch(src, file.size, rawWidth, rawHeight, denominator, x, y, width, height, outW, outH)
-    : codec.decode_region(src, file.size, rawWidth, rawHeight, denominator, x, y, width, height, step)
+  // Resample from scanlines directly to physical card pixels. A 140 MP
+  // photo otherwise creates a second 1250x1750 surface even on a small grid.
+  const size = region ? { width: region.outputWidth, height: region.outputHeight }
+    : overviewSize(orientation >= 5 ? h : w, orientation >= 5 ? w : h, targetWidth)
+  const outW = orientation >= 5 ? size.height : size.width
+  const outH = orientation >= 5 ? size.width : size.height
+  const ptr = codec.decode_patch(src, file.size, rawWidth, rawHeight, denominator, x, y, width, height, outW, outH)
+  if (!ptr) throw Error('JPEG decode failed')
   const raw = new OffscreenCanvas(outW, outH)
   const pixels = new Uint8ClampedArray(codec.memory.buffer as ArrayBuffer, ptr, outW * outH * 4)
   raw.getContext('2d')!.putImageData(new ImageData(pixels, outW, outH), 0, 0)
   codec.free(ptr)
   let output = raw
-  const orientedW = orientation >= 5 ? outH : outW, orientedH = orientation >= 5 ? outW : outH
-  const size = region ? { width: orientedW, height: orientedH } : overviewSize(orientedW, orientedH, targetWidth)
-  if (orientation !== 1 || size.width !== outW || size.height !== outH) {
+  if (orientation !== 1) {
     output = new OffscreenCanvas(size.width, size.height)
     const ctx = output.getContext('2d')!
-    ctx.scale(size.width / orientedW, size.height / orientedH)
     ctx.transform(...transform(orientation, outW, outH))
     ctx.drawImage(raw, 0, 0)
   }

@@ -157,7 +157,7 @@
     <div class="foot note">为节省内存，已释放最早的 {offset} 张图片。重新选择当前排序可从头浏览。</div>
   {/if}
   {#key revision}
-    <Grid bind:this={grid} posts={list.posts} {offset} phase={list.phase} {position} {busy}
+    <Grid bind:this={grid} media={list.posts} {offset} postOffset={list.postOffset ?? 0} phase={list.phase} {position} {busy}
       oncover={loadedCover} onneedmore={loadPage} />
   {/key}
   {#if refreshing && !empty}

@@ -14,20 +14,21 @@
   import Caption from './lightbox/Caption.svelte'
   import Navigation from './lightbox/Navigation.svelte'
   import { createViewerHints } from './lightbox/hints.svelte'
+  import { prepareNeighbors } from '@utils/viewer/preload'
 
   import { getRedgifsMedia, peekRedgifsMedia, redgifsSlug, sharpCover } from '@utils/api'
-  import type { Post } from '@utils/feed/model'
+  import Slide from './lightbox/Slide.svelte'
   import { guardMediaTouch, releaseImage } from '@utils/actions'
   import { readPreference, writePreference } from '@utils/preferences'
   import VideoPlayer from './VideoPlayer.svelte'
   import { viewerEdge, type PagePhase, type RequestKind } from '@utils/feed/paging'
-  import { onLastPost, postSpan, stepImage, stepPost } from '@utils/viewer/posts'
+  import type { PostIndex } from '@utils/viewer/posts'
   import { createWheel } from '@utils/viewer/wheel'
   import { viewerShortcut } from '@utils/viewer/keyboard'
   import { createViewerTouch } from '@utils/viewer/touch.svelte'
   import { lockViewer } from '@utils/viewer/modal'
   import { createPhotoZoom } from '@utils/viewer/photoZoom.svelte'
-  import { fittedPixels } from '@utils/viewer/zoom'
+  import { fittedPhoto } from '@utils/viewer/zoom'
   import { videoSource } from '@utils/videoSource'
   import { drawOverview, type PhotoSurface } from '@utils/photo/browser'
   import { PHOTO_PRIORITY } from '@utils/photo/grid'
@@ -36,7 +37,8 @@
   import { showToast } from '@store/toast.svelte'
 
   interface Props {
-    posts: Post[]
+    catalog: PostIndex
+    opened: ReadonlyMap<string, string>
     offset: number
     currentIndex: number
     onindexchange: (index: number) => boolean
@@ -47,18 +49,15 @@
   }
 
   let {
-    posts, offset, currentIndex, onindexchange,
+    catalog, opened, offset, currentIndex, onindexchange,
     phase, busy, onedge, onclose
   }: Props = $props()
 
   const done = $derived(phase === 'ended')
-  const edge = $derived(viewerEdge(phase, busy, onLastPost(posts, currentIndex)))
-  const span = $derived(postSpan(posts, currentIndex))
-  let opened = new Map<string, string>()
-  $effect(() => {
-    const post = posts[currentIndex]
-    if (post) opened.set(post.postName, post.id)
-  })
+  const posts = $derived(catalog.media)
+  const postIndex = $derived(catalog.postOf[currentIndex])
+  const edge = $derived(viewerEdge(phase, busy, postIndex === catalog.count - 1))
+  const gallery = $derived(catalog.gallery(currentIndex))
   const current = $derived(posts[currentIndex])
   let player = $state.raw<ReturnType<typeof VideoPlayer>>()
   const draggingTimeline = $derived(player?.status.dragging ?? false)
@@ -84,7 +83,8 @@
   let videoUrl = $state('')
   let posterUrl = $state('')
   const SOUND_KEY = 'redditMatrix:sound'
-  const KEYS_HINT_KEY = 'redditMatrix:hint:lightbox-keys'
+  const KEYS_HINT_KEY = 'redditMatrix:hint:lightbox-keys-v2'
+  const TOUCH_HINT_KEY = 'redditMatrix:hint:lightbox-touch-v2'
 
   function readFlag(key: string) {
     return readPreference(key) === '1'
@@ -178,45 +178,7 @@
   let ignoreClickUntil = 0
   let viewW = $state(0)
   let viewH = $state(0)
-  // A post with no listed size can still learn one from the file that just decoded.
-  let measured = $state<{ id: string; width: number; height: number } | null>(null)
-
-  function sourcePixels(post: Post | undefined, index: number, decoded?: { width: number; height: number }) {
-    if (post?.width && post.height) return { width: post.width, height: post.height }
-    if (decoded && decoded.width > 0 && decoded.height > 0) return decoded
-    if (measured && post && measured.id === post.id) return { width: measured.width, height: measured.height }
-    const img = document.getElementById(`card-${index}`)?.querySelector('img')
-    if (img instanceof HTMLImageElement && img.complete && img.naturalWidth > 0 && img.naturalHeight > 0)
-      return { width: img.naturalWidth, height: img.naturalHeight }
-    return null
-  }
-
-  function frameOf(post: Post | undefined, index: number, decoded?: { width: number; height: number }) {
-    const source = sourcePixels(post, index, decoded)
-    if (!source) return null
-    return fittedPixels(source.width, source.height, viewW || innerWidth, viewH || innerHeight)
-  }
-
-  function frameVars(box: { width: number; height: number } | null) {
-    return box ? `--frame-w:${box.width}px;--frame-h:${box.height}px` : undefined
-  }
-
-  function rememberPixels(id: string, width: number, height: number) {
-    if (!(width > 0 && height > 0)) return
-    if (measured?.id === id && measured.width === width && measured.height === height) return
-    measured = { id, width, height }
-  }
-
-  // A cached file can be complete before the load listener exists.
-  function revealSlide(node: HTMLImageElement, id: string) {
-    if (!id) return
-    function paint() {
-      if (node.naturalWidth > 0) rememberPixels(id, node.naturalWidth, node.naturalHeight)
-    }
-    paint()
-    node.addEventListener('load', paint)
-    return { destroy() { node.removeEventListener('load', paint) } }
-  }
+  const frame = $derived(large ? fittedPhoto(large.width, large.height, viewW, viewH) : null)
 
   const wheel = createWheel({
     markGesture,
@@ -250,37 +212,32 @@
     }
   })
 
+  let imageDirection = $state<1 | -1>(1)
+  let postDirection = $state<1 | -1>(1)
+
   function go(index: number) {
     touch.resetTap()
+    const previous = currentIndex
+    const previousPost = postIndex
     // A closing session can reject a move. Its keyed image then stays
     // mounted and will never fire another load event.
     if (!onindexchange(index)) return false
+    if (catalog.postOf[index] !== previousPost) {
+      postDirection = catalog.postOf[index] > previousPost ? 1 : -1
+      imageDirection = 1
+    } else imageDirection = index > previous ? 1 : -1
     if (clean || (!finePointer && posts[index]?.embedUrl)) reveal()
     imgLoaded = false
     zoomOut()
     return true
   }
 
-  function shiftImage(dir: -1 | 1, dismissEdge = false) {
-    touch.interrupt()
-    const target = stepImage(posts, currentIndex, dir)
-    if (target == null) {
-      if (dismissEdge && dir < 0) touch.animateDismiss()
-      return
-    }
-    const from = currentIndex
-    if (go(target)) touch.enterFrom(from, 'x', dir > 0 ? -1 : 1)
+  function shiftImage(dir: -1 | 1, wheel = false) {
+    touch.step('x', dir, wheel)
   }
 
   function shiftPost(dir: -1 | 1) {
-    touch.interrupt()
-    const target = stepPost(posts, currentIndex, dir, opened)
-    if (target == null) {
-      hitEdge(dir)
-      return
-    }
-    const from = currentIndex
-    if (go(target)) touch.enterFrom(from, 'y', dir > 0 ? -1 : 1)
+    touch.step('y', dir)
   }
 
   let imgLoaded = $state(false)
@@ -300,30 +257,11 @@
     clearFailure() { detailFailed = false },
     markGesture,
     get photo() { return !embedUrl },
-    get count() { return posts.length },
     get index() { return currentIndex },
-    neighbors() {
-      return {
-        prevImage: stepImage(posts, currentIndex, -1),
-        nextImage: stepImage(posts, currentIndex, 1),
-        prevPost: stepPost(posts, currentIndex, -1, opened),
-        nextPost: stepPost(posts, currentIndex, 1, opened)
-      }
-    },
-    liveStep(axis: 'x' | 'y', dir: -1 | 1) {
-      return axis === 'x'
-        ? stepImage(posts, currentIndex, dir)
-        : stepPost(posts, currentIndex, dir, opened)
+    neighbor(axis: 'x' | 'y', dir: -1 | 1) {
+      return axis === 'x' ? catalog.image(currentIndex, dir) : catalog.resume(postIndex + dir, opened)
     },
     idAt(index: number) { return posts[index]?.id ?? null },
-    get ready() {
-      if (embedUrl) return playback === 'video' || playback === 'iframe'
-      return imgLoaded || photo?.kind === 'error'
-    },
-    find(id: string) {
-      const index = posts.findIndex(post => post.id === id)
-      return index < 0 ? null : index
-    },
     go, close, hitEdge,
     toggleChrome() { chromeHidden = !chromeHidden }
   }
@@ -337,14 +275,42 @@
   } = $derived(zoom.levels)
 
   const touch = createViewerTouch(view, zoom)
-  const { swipeStart, swipeMove, swipeEnd, cancelTouch } = touch
+  const { pager, swipeStart, swipeMove, swipeEnd, cancelTouch } = touch
+
+  // Derive the actual neighbours so unrelated appends leave work in flight.
+  const nextImage = $derived.by(() => {
+    const index = view.neighbor('x', imageDirection)
+    return index === null ? undefined : posts[index]
+  })
+  const nextPost = $derived.by(() => {
+    const index = view.neighbor('y', postDirection)
+    return index === null ? undefined : posts[index]
+  })
+  $effect(() => {
+    if (!pageVisible || isZoomed || pager.moving || (embedUrl ? !player?.status.ready : !imgLoaded)) return
+    return prepareNeighbors(nextImage, nextPost)
+  })
+
+  // One indicator spans URL resolution and first-frame decoding. A cached
+  // slide or a fast flick never paints a spinner over the transition.
+  const pendingMedia = $derived(embedUrl
+    ? playback !== 'iframe' && !videoError && !player?.status.ready
+    : !imgLoaded && photo?.kind !== 'error')
+  let spinnerFor = $state<string>()
+  $effect(() => {
+    const id = current?.id
+    spinnerFor = undefined
+    if (!id || !pendingMedia || !pageVisible) return
+    const timer = setTimeout(() => { spinnerFor = id }, 220)
+    return () => clearTimeout(timer)
+  })
 
   export function isRevealingGrid() {
-    return touch.revealing
+    return pager.revealing
   }
 
   function close(gesture?: 'wheel' | 'drag') {
-    if (!touch.dismissing) touch.interrupt()
+    if (!pager.dismissing) touch.interrupt()
     player?.pause()
     onclose({ gesture })
   }
@@ -384,7 +350,7 @@
   }
 
   const dockControls = $derived(!finePointer || viewW < 720)
-  const chromeOff = $derived(clean || chromeHidden || touch.revealing || (boosting && lockProgress > 0))
+  const chromeOff = $derived(clean || chromeHidden || pager.revealing || (boosting && lockProgress > 0))
   const hints = createViewerHints(() => isZoomed ? undefined : edge)
   const showCaption = $derived(!!current && !embedUrl)
 
@@ -393,15 +359,6 @@
   // A cached frame is already decoded. Paint it on this frame; a later fade reads as a blink.
   function showDecoded(node: HTMLImageElement) {
     if (!(node.complete && node.naturalWidth)) return
-    // Keep the first painted frame at the final size. A later layout pass reads as a zoom.
-    if (!node.style.getPropertyValue('--frame-w')) {
-      if (current) rememberPixels(current.id, node.naturalWidth, node.naturalHeight)
-      const box = fittedPixels(node.naturalWidth, node.naturalHeight, viewW || innerWidth, viewH || innerHeight)
-      if (box) {
-        node.style.setProperty('--frame-w', `${box.width}px`)
-        node.style.setProperty('--frame-h', `${box.height}px`)
-      }
-    }
     node.style.opacity = '1'
     imgLoaded = true
   }
@@ -419,6 +376,10 @@
     if (!hints.notice && finePointer && !embedUrl && !readFlag(KEYS_HINT_KEY)) {
       writeFlag(KEYS_HINT_KEY, true)
       hints.flash('↑↓ 换帖 · ←→ 图集 · Z 放大 · C 复制链接 · O 原帖 · Esc 关闭', 4200)
+    }
+    if (!hints.notice && !finePointer && !readFlag(TOUCH_HINT_KEY)) {
+      writeFlag(TOUCH_HINT_KEY, true)
+      hints.flash('上下换帖 · 左右浏览图集', 3000)
     }
     return () => {
       offMove()
@@ -439,7 +400,12 @@
     if (!draggingTimeline) wake()
     switch (action) {
       case 'cancel': player?.cancelDrag(); break
-      case 'fit': zoomOut(); break
+      case 'fit':
+        // Escape switches the browser to keyboard focus indicators. End
+        // the zoom interaction without outlining the entire fitted photo.
+        if (document.activeElement === photoBox) overlayEl.focus({ preventScroll: true })
+        zoomOut()
+        break
       case 'close': if (clean) reveal(); else close(); break
       case 'zoom': toggleZoom(); break
       case 'copy': void copyLink(); break
@@ -492,13 +458,13 @@
   class:has-timeline={playback === 'video' && !videoError}
   class:chrome-off={chromeOff || draggingTimeline}
   class:idle={chromeHidden && finePointer}
-  class:settling={touch.settling}
+  class:settling={pager.settling}
   role="dialog"
   aria-modal="true"
   aria-label={title || '查看图片'}
   tabindex="-1"
   bind:this={overlayEl}
-  style={touch.fade < 1 ? `background: rgb(0 0 0 / ${touch.fade})` : ''}
+  style={pager.fade < 1 ? `background: rgb(0 0 0 / ${pager.fade})` : ''}
   onclickcapture={swallowClick}
   onpointerdowncapture={() => { ignoreClickUntil = 0 }}
   ontouchstart={swipeStart}
@@ -509,10 +475,13 @@
 
   {#if !isZoomed}
     <Navigation
-      showArrows={finePointer && !clean && !!span && span.count > 1}
-      useZones={!embedUrl}
-      atStart={!span || span.at === 1}
-      atEnd={!span || span.at === span.count}
+      showPosts={finePointer && !clean}
+      firstPost={postIndex === 0}
+      lastPost={edge === 'ended'}
+      onpost={shiftPost}
+      showArrows={finePointer && !clean && !!gallery}
+      atStart={!gallery || gallery.at === 1}
+      atEnd={!gallery || gallery.at === gallery.count}
       loading={edge === 'loading'}
       prev={() => shiftImage(-1)}
       next={() => shiftImage(1)}
@@ -569,15 +538,14 @@
   {/if}
 
   <!-- Content. Video stays outside the transformed track: a transformed clip goes black on iPhone. -->
-  <div class="stage">
+  <div class="stage" style:--view-height={viewH ? viewH + 'px' : undefined}>
   <div
     class="img-wrap"
     role="presentation"
     class:zoomed={isZoomed}
     class:panning={zoom.panning}
-    class:settling={touch.settling}
-    class:holding={touch.covering}
-    style={touch.stageStyle}
+    class:settling={pager.settling}
+    style={pager.stageStyle}
     bind:this={scrollContainer}
     onscroll={onPanScroll}
     onclick={event => {
@@ -590,21 +558,16 @@
     onpointerup={panEnd}
     onpointercancel={panEnd}
   >
-    {#if touch.side != null && posts[touch.side]}
-      {@const neighbor = posts[touch.side]}
-      {@const neighborFrame = frameOf(neighbor, touch.side)}
-      <div class="page" style:transform={touch.sideShift}>
-        {#if (neighbor.fullUrl || neighbor.url) && (neighborFrame || !neighbor.embedUrl)}
-          <img class="slide" class:ready={!!neighborFrame} style={frameVars(neighborFrame)}
-            src={neighbor.fullUrl || neighbor.url} alt="" referrerpolicy="no-referrer"
-            use:revealSlide={neighborFrame ? '' : neighbor.id} />
-        {/if}
+    {#if pager.side != null && posts[pager.side]}
+      <div class="page" aria-hidden="true" style:transform={pager.sideShift}>
+        {#key posts[pager.side].id}
+          <Slide item={posts[pager.side]} width={viewW} height={viewH} />
+        {/key}
       </div>
     {/if}
-    {#if embedUrl && (touch.moving || playback !== 'video')}
-      {@const posterFrame = frameOf(current, currentIndex)}
-      {#if posterUrl && posterFrame}
-        <img class="slide ready" style={frameVars(posterFrame)} src={posterUrl} alt="" referrerpolicy="no-referrer" />
+    {#if embedUrl && (pager.moving || playback === 'iframe')}
+      {#if posterUrl}
+        <img class="slide" use:releaseImage src={posterUrl} alt="" referrerpolicy="no-referrer" />
       {/if}
     {:else if !embedUrl}
       {#if photo?.kind === 'error'}
@@ -613,10 +576,8 @@
           <button type="button" onclick={() => retryPhoto(url)}>重新加载图片</button>
         </div>
       {:else}
-        {#if !imgLoaded && !touch.covering}<div class="spinner"></div>{/if}
         {#if photo}
           {#key current?.id}
-            {@const frame = frameOf(current, currentIndex, large)}
             <div class="photo-box" class:regional={!!large} bind:this={photoBox}
               role="button" tabindex="0" aria-pressed={isZoomed} aria-label={title || '图片'}
               onkeydown={photoKeydown}
@@ -625,11 +586,11 @@
                 if (isZoomed) zoomOut()
                 else zoomIn(event)
               }}
-              style:--fit-width={large ? Math.min(viewW, viewH * large.width / large.height) + 'px' : undefined}>
+              style:--frame-w={frame ? frame.width + 'px' : undefined}
+              style:--frame-h={frame ? frame.height + 'px' : undefined}>
               {#if photo.kind === 'browser'}
                 <canvas class="overview" data-photo data-region-photo aria-label={title || '图片'}
                   use:drawOverview={photo.overview} use:showCanvas bind:this={imgEl}
-                  style={frameVars(frame)}
                   class:visible={imgLoaded} class:fit={!isZoomed} onload={() => imgLoaded = true}
                   onerror={() => { if (photo?.kind === 'browser') photoDisplayError(url, photo.src) }}>{title}</canvas>
               {:else}
@@ -640,7 +601,6 @@
                   referrerpolicy="no-referrer"
                   data-photo
                   data-region-photo={large ? true : undefined}
-                  style={frameVars(frame)}
                   class:visible={imgLoaded}
                   class:fit={!isZoomed}
                   bind:this={imgEl}
@@ -649,8 +609,7 @@
                   onload={(e) => {
                     const img = e.currentTarget
                     if (!(img instanceof HTMLImageElement)) return
-                    if (!frame && img.naturalWidth && current) rememberPixels(current.id, img.naturalWidth, img.naturalHeight)
-                    else img.style.opacity = '1'
+                    img.style.opacity = '1'
                     imgLoaded = true
                   }}
                 />
@@ -666,12 +625,11 @@
     {/if}
   </div>
   {#if embedUrl && playback !== 'iframe'}
-    <div class="media-layer" class:concealed={touch.moving}>
-      {#if !videoUrl}<div class="spinner"></div>{/if}
+    <div class="media-layer" class:concealed={pager.moving}>
       <VideoPlayer bind:this={player} {soundOn} {rateLocked} rate={rateLocked ? 2 : rate}
-        {videoUrl} {posterUrl} {current} currentIndex={offset + currentIndex} count={offset + posts.length} {done}
-        aspectWidth={sourcePixels(current, currentIndex)?.width ?? 0}
-        aspectHeight={sourcePixels(current, currentIndex)?.height ?? 0}
+        {videoUrl} {posterUrl} {current} currentIndex={offset + postIndex} count={offset + catalog.count} {done}
+        aspectWidth={current?.width ?? 0}
+        aspectHeight={current?.height ?? 0}
         {finePointer} {clean} hidden={chromeOff} controls={dockControls ? playbackControls : undefined}
         onsound={enabled => {
           soundOn = enabled
@@ -685,7 +643,7 @@
         onwake={() => wake()} onreveal={reveal} />
     </div>
   {:else if embedUrl && playback === 'iframe'}
-    <div class="media-layer" class:concealed={touch.moving}>
+    <div class="media-layer" class:concealed={pager.moving}>
       <iframe
         src={embedUrl}
         title={title}
@@ -700,8 +658,12 @@
   {/if}
   </div>
 
+  {#if spinnerFor && spinnerFor === current?.id && pendingMedia && !pager.moving}
+    <div class="spinner" class:clip-spinner={!!embedUrl} role="status"
+      aria-label={embedUrl ? '正在加载视频' : '正在加载图片'}></div>
+  {/if}
   {#if showCaption}
-    <Caption {posts} {offset} {currentIndex} {done} zoomed={isZoomed} hidden={chromeOff} />
+    <Caption {current} {gallery} number={offset + postIndex + 1} count={offset + catalog.count} {done} zoomed={isZoomed} hidden={chromeOff} />
   {/if}
 </div>
 
@@ -716,7 +678,7 @@
     justify-content: center;
     cursor: default;
     touch-action: none;
-    &.settling { transition: background-color 0.28s var(--ease-out); }
+    &.settling { transition: background-color 0.24s var(--ease-out); }
     overscroll-behavior: none;
     outline: none;
     /* 视频在这一层里面。给它做淡入或位移，iPhone 上画面会黑。 */
@@ -733,10 +695,6 @@
     display: grid;
     position: relative;
     flex: none;
-    img.fit, canvas.overview.fit {
-      width: var(--frame-w, var(--fit-width));
-      height: var(--frame-h, auto);
-    }
   }
   .photo-error, .detail-error {
     color: #fff;
@@ -795,12 +753,7 @@
     overscroll-behavior: none;
 
     &.settling {
-      transition: transform 0.28s var(--ease-out);
-    }
-
-    &.holding img.visible,
-    &.holding canvas.overview.visible {
-      transition: none;
+      transition: transform 0.24s var(--ease-out);
     }
 
     // Zoomed: allow native scroll. Use flex-start so scroll coords begin at 0
@@ -827,7 +780,7 @@
       // Normal: fit the viewport, zoom-in cursor
       &.fit {
         max-width: 100vw;
-        max-height: 100vh;
+        max-height: var(--view-height, 100dvh);
         width: var(--frame-w, auto);
         height: var(--frame-h, auto);
         object-fit: contain;
@@ -850,22 +803,17 @@
       cursor: grabbing;
     }
 
-    img.slide {
-      opacity: 0;
-      animation: none;
-      transition: none;
-      width: var(--frame-w, auto);
-      height: var(--frame-h, auto);
-      max-width: 100%;
-      max-height: 100%;
+    img.slide:not(.fit) {
+      opacity: 1;
+      width: 100%;
+      height: 100%;
       object-fit: contain;
-      &.ready { opacity: 1; }
     }
   }
 
   .embed-frame {
     width: 100vw;
-    height: 100vh;
+    height: 100%;
     border: none;
     background: #000;
     cursor: default;
@@ -875,12 +823,16 @@
   /* ── Spinner ── */
   .spinner {
     position: absolute;
-    width: 2rem;
-    height: 2rem;
+    z-index: 3;
+    pointer-events: none;
+    box-sizing: border-box;
+    width: 1.6rem;
+    height: 1.6rem;
     border: 2px solid rgba(255,255,255,0.2);
     border-top-color: #fff;
     border-radius: 50%;
-    animation: spin 0.7s linear infinite;
+    filter: drop-shadow(0 1px 2px rgb(0 0 0 / 45%));
+    animation: spin 0.8s linear infinite, enter 0.1s ease-out;
   }
   @keyframes spin { to { transform: rotate(360deg); } }
 
@@ -985,6 +937,7 @@
     top: calc(4rem + env(safe-area-inset-top));
     left: 50%;
     z-index: 11;
+    width: max-content;
     max-width: calc(100vw - 2rem);
     transform: translateX(-50%);
     padding: 0.5rem 1rem;

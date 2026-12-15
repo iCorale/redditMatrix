@@ -167,6 +167,28 @@ test('a returning reader defers eviction and a later trim keeps a gallery togeth
   await listing.load('gesture')
   assert.equal(listing.list.phase, 'ended')
   assert.equal(listing.list.offset, 10_003)
+  assert.equal(listing.list.postOffset, 10_001)
   await listing.load('refresh')
   assert.deepEqual(listing.list, { posts: [post(0)], cursor: 't3_0', phase: 'ready' })
+})
+
+test('prefix eviction keeps late gallery members with the cover and counts each post once', async () => {
+  const { createPostIndexer } = await server.ssrLoadModule('/src/utils/viewer/posts.ts')
+  const index = createPostIndexer(false)
+  const posts = Array.from({ length: 50_000 }, (_, i) => post(i))
+  posts[8].postName = posts[4].postName
+  posts[20_000].postName = posts[9800].postName
+  const before = index(posts)
+  assert.equal(before.count, 49998)
+  assert.equal(before.image(9800, 1), 20000)
+  const listing = createListing(async () => [post(50000)])
+  listing.reset(source, { posts, cursor: 't3_49999', phase: 'ready' })
+  await listing.load('auto')
+  assert.equal(listing.list.offset, 9800)
+  assert.equal(listing.list.postOffset, 9799)
+  const after = index(listing.list.posts)
+  assert.equal(after.cards[0].id, 'p9800')
+  assert.equal(after.image(0, 1), 10200)
+  assert.equal(after.card(10200), 0)
+  assert.equal(after.count + listing.list.postOffset, 49999)
 })

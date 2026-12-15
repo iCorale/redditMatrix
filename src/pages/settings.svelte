@@ -1,6 +1,14 @@
 <script lang="ts">
+  import { readPreference, writePreference } from '@utils/preferences'
+  import { GALLERY_MODE } from '@utils/viewer/posts'
   import Check from '~icons/mdi/check'
   import { theme, solidText, ACCENTS, type Accent, type Scheme } from '@store/theme'
+
+  let expanded = $state(readPreference(GALLERY_MODE) === 'expanded')
+  function setGallery(value: boolean) {
+    expanded = value
+    writePreference(GALLERY_MODE, value ? 'expanded' : 'collapsed')
+  }
 
   const schemes: { value: Scheme; label: string }[] = [
     { value: 'system', label: '跟随系统' },
@@ -17,7 +25,7 @@
   }
 
   const { scheme, accent: selected, customAccent } = $derived(theme.current)
-  const isDefault = $derived(scheme === 'system' && selected === 'rose' && !customAccent)
+  const isDefault = $derived(scheme === 'system' && selected === 'rose' && !customAccent && !expanded)
 </script>
 
 <svelte:head><title>外观 · RMatrix</title></svelte:head>
@@ -70,6 +78,17 @@
     </div>
   </section>
 
+  <section>
+    <h2>图集展示</h2>
+    <p class="hint">{expanded ? '每张图片单独展示，可以逐张多选。' : '只显示首图，多选时选中整组。'}</p>
+    <div class="segmented gallery" role="radiogroup" aria-label="图集展示">
+      <button type="button" role="radio" aria-checked={!expanded} class:active={!expanded}
+        onclick={() => setGallery(false)}>折叠图集</button>
+      <button type="button" role="radio" aria-checked={expanded} class:active={expanded}
+        onclick={() => setGallery(true)}>展开图集</button>
+    </div>
+  </section>
+
   <section class="preview">
     <h2>预览</h2>
     <div class="sample">
@@ -81,7 +100,7 @@
   </section>
 
   {#if !isDefault}
-    <button type="button" class="reset" onclick={theme.reset}>恢复默认</button>
+    <button type="button" class="reset" onclick={() => { theme.reset(); setGallery(false) }}>恢复默认</button>
   {/if}
 </main>
 
@@ -104,11 +123,12 @@
   .hint {
     margin: -0.4rem 0 0.9rem;
     font-size: 0.85rem;
-    color: var(--faint-color);
+    color: var(--muted-color);
   }
   .segmented {
     display: grid;
     grid-template-columns: repeat(3, 1fr);
+    &.gallery { grid-template-columns: repeat(2, 1fr); }
     padding: 0.25rem;
     border-radius: 999px;
     background: var(--surface-2);

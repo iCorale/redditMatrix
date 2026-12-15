@@ -14,15 +14,9 @@ export function needsPage(bottom: number | null, viewport: number, postCount: nu
   return !postCount || (bottom !== null && bottom < viewport * 8)
 }
 
-/** True when the open image belongs to one of the last few posts, not the last few cards. */
-export function nearViewerEnd(posts: readonly { postName: string }[], index: number | null) {
-  if (index === null || index < 0 || index >= posts.length) return false
-  const name = posts[index].postName
-  const tail: string[] = []
-  for (let i = posts.length - 1; i >= 0 && tail.length < 3; i--) {
-    if (tail.at(-1) !== posts[i].postName) tail.push(posts[i].postName)
-  }
-  return tail.includes(name)
+/** Both arguments count posts, independent of grid mode and gallery position. */
+export function nearViewerEnd(post: number | null, count: number) {
+  return post !== null && post >= 0 && post < count && count - post <= 3
 }
 
 export function viewerEdge(phase: PagePhase, busy: RequestKind, atLastPost: boolean) {

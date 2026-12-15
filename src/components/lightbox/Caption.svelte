@@ -1,22 +1,22 @@
 <script lang="ts">
   import ArrowUp from '~icons/mdi/arrow-up-bold-outline'
   import CommentOutline from '~icons/mdi/comment-outline'
-  import { galleryAt, galleryDots, compact, ago } from '@utils/viewer/caption'
+  import { galleryDots, compact, ago } from '@utils/viewer/caption'
+  import type { GalleryPosition } from '@utils/viewer/posts'
   import type { Post } from '@utils/feed/model'
 
   interface Props {
-    posts: Post[]
-    offset: number
-    currentIndex: number
+    current: Post
+    gallery: GalleryPosition | null
+    number: number
+    count: number
     done: boolean
     zoomed: boolean
     hidden: boolean
   }
 
-  let { posts, offset, currentIndex, done, zoomed, hidden }: Props = $props()
-  const current = $derived(posts[currentIndex])
+  let { current, gallery, number, count, done, zoomed, hidden }: Props = $props()
   const title = $derived(current.title)
-  const gallery = $derived(galleryAt(posts, currentIndex))
   const dots = $derived(gallery ? galleryDots(gallery.count, gallery.at) : [])
 </script>
 
@@ -40,8 +40,8 @@
       </p>
     {/if}
   </div>
-  {#if posts.length > 1}
-    <span class="counter">{offset + currentIndex + 1} / {offset + posts.length}{done ? '' : '+'}</span>
+  {#if count > 1}
+    <span class="counter">帖子 {number} / {count}{done ? '' : '+'}</span>
   {/if}
 </div>
 

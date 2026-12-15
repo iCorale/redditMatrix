@@ -6,6 +6,8 @@
   import Card from '@components/Card.svelte'
   import { guardMediaTouch } from '@utils/actions'
 
+  import { readPreference } from '@utils/preferences'
+  import { GALLERY_MODE, createPostIndexer } from '@utils/viewer/posts'
   import type { Post } from '@utils/feed/model'
   import { showToast } from '@store/toast.svelte'
   import { createViewerSession, type Viewer } from './lightbox/session.svelte'
@@ -17,10 +19,11 @@
   import { planPictures } from '@utils/feed/visibility'
   import { frame, moveGrid } from '@utils/feed/landing'
   import { clearRecent } from '@utils/photo/browser'
-  import { clearIdlePhotos, createPrimeWindow } from '@utils/photo/photos'
+  import { clearIdlePhotos, createPrimeWindow, noteGridMotion } from '@utils/photo/photos'
 
   interface Props {
-    posts: Post[]
+    media: Post[]
+    postOffset: number
     offset: number
     position?: GridPosition
     phase: PagePhase
@@ -29,12 +32,36 @@
     oncover: (cover: { rank: number; url: string }) => void
   }
 
-  let { posts, offset, position, phase, busy, onneedmore, oncover }: Props = $props()
+  let { media, offset, postOffset, position, phase, busy, onneedmore, oncover }: Props = $props()
   // The parent keys a fresh grid for every restored entry or new feed.
-  let pendingPosition = untrack(() => position)
+  const expanded = readPreference(GALLERY_MODE) === 'expanded'
+  const indexPosts = createPostIndexer(expanded)
+  const catalog = $derived(indexPosts(media))
+  const posts = $derived(catalog.cards)
+  const opened = new Map<string, string>(untrack(() => position?.opened))
+  let pendingPosition = untrack(() => {
+    if (!position || position.expanded === expanded) return position
+    // A changed mode invalidates measured card indices. Restore by media ID.
+    const index = media.findIndex(item => item.id === position.anchor)
+    const anchorIndex = index < 0 ? undefined : catalog.card(index)
+    return { ...position, expanded, sizes: new Map<number, Dimensions>(), anchorIndex,
+      anchor: anchorIndex == null ? undefined : posts[anchorIndex]?.id }
+  })
+
+  function openCard(card: number) {
+    const index = expanded ? card : catalog.resume(card, opened)
+    if (index != null) void viewer.open(index)
+  }
+
   let masonry: HTMLDivElement
 
   const feed = feedControls()
+  $effect.pre(() => {
+    if (expanded || !feed.selecting) return
+    const current = catalog, base = offset
+    untrack(() => feed.syncGalleries(current, base))
+  })
+
   const jump = createJump((edge, signal) => {
     resetMotion()
     return moveGrid(masonry, edge, signal, currentLayout, target => {
@@ -64,7 +91,8 @@
   const retries = createRetryGate()
 
   const viewer = createViewerSession({
-    get posts() { return posts },
+    get catalog() { return catalog },
+    opened,
     get phase() { return phase },
     get top() { return -masonry.getBoundingClientRect().top },
     layout: currentLayout,
@@ -77,9 +105,10 @@
   let lightbox = $state.raw<ReturnType<Viewer>>()
   const revealingGrid = $derived(!viewer.active || !!lightbox?.isRevealingGrid())
   const lightboxIndex = $derived(viewer.index)
+  const viewerPost = $derived(lightboxIndex === null ? null : catalog.postOf[lightboxIndex])
 
   $effect(() => {
-    if (visible && nearViewerEnd(posts, lightboxIndex) && canLoadPage(phase, busy, 'auto')) {
+    if (visible && nearViewerEnd(viewerPost, catalog.count) && canLoadPage(phase, busy, 'auto')) {
       untrack(() => onneedmore('auto'))
     }
   })
@@ -168,6 +197,7 @@
 
   function onScroll() {
     if (destroyed || pendingPosition || jump.moving || document.hidden || lightboxIndex !== null) return
+    noteGridMotion()
     scheduler.scroll(window.scrollY, performance.now(), innerHeight)
   }
 
@@ -203,14 +233,17 @@
     // Back/Forward can leave a visit before its first layout frame. The
     // temporary top-of-page scroll offset does not belong to this visit.
     if (pendingPosition) return pendingPosition
-    return captureGrid(currentLayout(), -masonry.getBoundingClientRect().top, posts, sizes)
+    return { ...captureGrid(currentLayout(), -masonry.getBoundingClientRect().top, posts, sizes),
+      expanded, opened: new Map(opened) }
   }
 
-  export function prepareTrim(count: number) {
+  export function prepareTrim(mediaCount: number) {
     if (destroyed || pendingPosition || jump.moving || document.hidden) return false
+    const count = catalog.card(mediaCount)
     const saved = lightboxIndex === null ? capturePosition() : undefined
     if (saved && (saved.anchorIndex === undefined || saved.anchorIndex < count)) return false
-    if (!viewer.trimPrefix(count)) return false
+    if (!viewer.trimPrefix(mediaCount, count)) return false
+    for (let i = 0; i < mediaCount; i++) opened.delete(media[i].postName)
 
     const focused = document.activeElement?.closest('[id^="card-"]')
     const focusIndex = focused ? Number(focused.id.slice(5)) - count : -1
@@ -361,7 +394,7 @@
   function handleCardLoad(i: number, size: { url: string; width: number; height: number }) {
     const post = posts[i]
     if (!post || destroyed) return
-    oncover({ rank: offset + i, url: size.url })
+    oncover({ rank: offset + catalog.first(i), url: size.url })
     const { width, height } = size
     if ((!post.width || !post.height) && !sizes.has(i) && width > 0 && height > 0) {
       sizes.set(i, { width, height })
@@ -413,18 +446,20 @@
     {@const post = posts[i]}
     {@const height = cell.bottom - cell.top}
     {#if post}
-      <div id="card-{i}" style:width={columnWidth + 'px'} style:height={height + 'px'}
+      <div id="card-{i}" data-returned={viewer.highlighted === post.id ? '' : undefined}
+        style:width={columnWidth + 'px'} style:height={height + 'px'}
         style:--card-left={cell.column * (columnWidth + GAP) + 'px'} style:top={cell.top + 'px'}>
         <Card
           onmeasure={size => handleCardLoad(i, size)}
-          onview={() => viewer.open(i)}
+          onview={() => openCard(i)}
+          gallery={catalog.links(i)}
           url={post.fullUrl ?? post.url}
           embedUrl={post.embedUrl ?? ''}
           title={post.title}
           isEmbed={!!post.embedUrl}
           priority={active.get(i) ?? 0}
           postId={post.id}
-          rank={offset + i}
+          rank={offset + catalog.first(i)}
           {targetWidth}
           panorama={height <= MIN_CARD_HEIGHT}
         />
@@ -440,8 +475,9 @@
 {#if Lightbox && lightboxIndex !== null}
   <Lightbox
     bind:this={lightbox}
-    {posts}
-    {offset}
+    {catalog}
+    {opened}
+    offset={postOffset}
     currentIndex={lightboxIndex}
     onindexchange={viewer.change}
     {phase}
@@ -471,10 +507,20 @@
     left: min(100%, var(--card-left));
     max-width: max(0px, 100% - var(--card-left));
   }
-  @keyframes -global-cardRingFlash {
-    0%   { box-shadow: inset 0 0 0 0 transparent; }
-    15%  { box-shadow: inset 0 0 0 3px var(--accent-color); }
-    70%  { box-shadow: inset 0 0 0 3px color-mix(in srgb, var(--accent-color) 50%, transparent); }
-    100% { box-shadow: inset 0 0 0 3px transparent; }
+  .masonry > div[data-returned]::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    pointer-events: none;
+    border-radius: var(--radius-s);
+    box-shadow: inset 0 0 0 3px var(--accent-color), inset 0 0 0 4px rgb(0 0 0 / 30%);
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .masonry > div[data-returned]::after { animation: cardRingFlash 0.9s ease-out forwards; }
+  }
+  @keyframes cardRingFlash {
+    0%, 35% { opacity: 1; }
+    100% { opacity: 0; }
   }
 </style>

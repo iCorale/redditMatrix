@@ -3,23 +3,6 @@ import { reducedMotion } from '../motion'
 import { frame as nextFrame } from './landing'
 import { smoothScrollTo } from './scroll'
 
-function flashCard(el: HTMLElement) {
-  if (!el.isConnected || document.querySelector('[aria-modal="true"]')) return
-  // Keep the ring attached to the card if the user immediately scrolls.
-  const ring = document.createElement('div')
-  const reduced = reducedMotion()
-  ring.style.cssText = [
-    'position:absolute',
-    'inset:0',
-    'pointer-events:none',
-    'z-index:1',
-    'border-radius:var(--radius-s)',
-    reduced ? 'box-shadow:inset 0 0 0 3px var(--accent-color)' : 'animation:cardRingFlash 0.9s ease-out forwards'
-  ].join(';')
-  el.appendChild(ring)
-  setTimeout(() => ring.remove(), reduced ? 600 : 900)
-}
-
 export function focusCard(idx: number) {
   document.querySelector<HTMLElement>(`#card-${idx} .img`)?.focus({ preventScroll: true })
 }
@@ -71,12 +54,10 @@ export async function scrollToCard(idx: number, current: () => boolean, arrived:
     if (reducedMotion() || Math.abs(delta) > innerHeight * 2) {
       el.scrollIntoView({ block: 'center', behavior: 'instant' })
       arrived(el)
-      requestAnimationFrame(() => requestAnimationFrame(() => flashCard(el)))
     } else {
       smoothScrollTo(window.scrollY + delta, 450, () => {
         if (!current()) return
         arrived(el)
-        flashCard(el)
       })
     }
     return

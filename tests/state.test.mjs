@@ -245,6 +245,9 @@ test('a fresh gesture has an independent zoom origin and respects the image budg
   assert.equal(swipe(33, 10, 32, null).passed, true)
   assert.equal(swipe(33, 10, 400, null).passed, false)
   assert.equal(swipe(83, 12, 400, 'y').axis, 'y')
+  assert.equal(swipe(83, 12, 400, 'y').passed, false)
+  assert.equal(swipe(16, -360, 400, 'x').passed, false)
+  assert.equal(swipe(60, 59, 100, null).passed, false)
   assert.equal(isDoubleTap({ x: 0, y: 0, at: 0 }, 10, 10, 100), false)
 })
 
@@ -291,16 +294,13 @@ test('paging and viewer use the same request and end conditions', async () => {
       assert.equal(viewerEdge(phase, busy, true), loading ? 'loading' : phase)
     }
   }
-  const named = names => names.split('').map(postName => ({ postName }))
-  const five = named('abcde')
-  assert.equal(nearViewerEnd(five, null), false)
-  assert.equal(nearViewerEnd(five, 1), false)
-  assert.equal(nearViewerEnd(five, 2), true)
-  const gallery = named('abcddde')
-  assert.equal(nearViewerEnd(gallery, 0), false)
-  assert.equal(nearViewerEnd(gallery, 1), false)
-  assert.equal(nearViewerEnd(gallery, 2), true)
-  assert.equal(nearViewerEnd(gallery, 6), true)
+  const { indexPosts } = await server.ssrLoadModule('/src/utils/viewer/posts.ts')
+  assert.equal(nearViewerEnd(null, 5), false)
+  assert.equal(nearViewerEnd(1, 5), false)
+  assert.equal(nearViewerEnd(2, 5), true)
+  const gallery = indexPosts('abcddde'.split('').map(postName => ({ postName })))
+  assert.deepEqual([...gallery.postOf].map(i => nearViewerEnd(i, gallery.count)),
+    [false, false, true, true, true, true, true])
   assert.equal(needsPage(null, 650, 0), true)
   assert.equal(needsPage(null, 650, 20), false)
   assert.equal(needsPage(5200, 650, 20), false)

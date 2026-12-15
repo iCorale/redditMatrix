@@ -2,6 +2,7 @@
   import { untrack, type Snippet } from 'svelte'
   import { fade } from 'svelte/transition'
   import { reducedMotion } from '@utils/motion'
+  import { releaseImage } from '@utils/actions'
   import SpeedFeedback from './lightbox/SpeedFeedback.svelte'
   import type { Post } from '@utils/feed/model'
   import { watchSeekFrame } from '@utils/seekFrame'
@@ -54,7 +55,10 @@
 
   let draggingTimeline = $state(false)
   let videoError = $state(false)
+  let readyId = $state<string>()
+  const ready = $derived(readyId === current.id)
   export const status = {
+    get ready() { return ready },
     get boosting() { return hold.active },
     get lockProgress() { return hold.progress },
     get dragging() { return draggingTimeline },
@@ -272,6 +276,7 @@
 
   function retryVideo() {
     if (!videoEl) return
+    readyId = undefined
     videoError = false
     videoEl.load()
     start(videoEl)
@@ -327,6 +332,7 @@
       followTarget = null
       currentTime = duration = 0
       blocked = started = videoError = false
+      readyId = undefined
       paused = true
       if (!src) return
       applySound(node)
@@ -370,21 +376,21 @@
 
 <svelte:window onresize={syncViewport} />
 
-<div class="player" hidden={!videoUrl}>
-  {#if videoUrl && !videoBox}<div class="rm-spinner clip-spinner"></div>{/if}
+<div class="player" hidden={!videoUrl && !posterUrl}>
   <video
     class="rg-player"
     class:sized={!!videoBox}
     style:width={videoBox ? `${videoBox.width}px` : undefined}
     style:height={videoBox ? `${videoBox.height}px` : undefined}
     bind:this={videoEl}
-    poster={posterUrl || undefined}
     muted
     playsinline
     loop
     preload="auto"
     use:mountVideo
     onloadedmetadata={noteVideoSize}
+    onloadeddata={() => readyId = current.id}
+    onplaying={() => readyId = current.id}
     onplay={onPlay}
     onpause={onPause}
     onerror={onVideoError}
@@ -398,6 +404,9 @@
     }}
     onclick={tapVideo}
   ></video>
+  {#if !ready && posterUrl}
+    <img class="loading-poster" use:releaseImage src={posterUrl} alt="" referrerpolicy="no-referrer" />
+  {/if}
   <div class="video-gestures" aria-hidden="true" use:gestures></div>
   {#if started && paused && !timelineActive && !clean}
     <div class="paused-mark" aria-hidden="true">
@@ -468,11 +477,14 @@
     &:not(.sized) { visibility: hidden; }
   }
 
-  .clip-spinner {
-    position: absolute;
-    left: 50%;
-    top: 50%;
-    margin: -0.8rem 0 0 -0.8rem;
+  // WebKit can leave the video surface black until metadata arrives.
+  .loading-poster {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    pointer-events: none;
   }
 
   .paused-mark {

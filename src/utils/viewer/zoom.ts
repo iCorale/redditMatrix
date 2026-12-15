@@ -7,11 +7,19 @@ export function fittedPixels(width: number, height: number, viewW: number, viewH
   return { width: Math.max(1, Math.floor(width * scale)), height: Math.max(1, Math.floor(height * scale)) }
 }
 
+// Native photos use their intrinsic CSS size with viewport maximums.
+// Use the source dimensions for a downsampled overview, never its bitmap size.
+export function fittedPhoto(width: number, height: number, viewW: number, viewH: number) {
+  if (!(width > 0 && height > 0 && viewW > 0 && viewH > 0)) return null
+  const scale = Math.min(1, viewW / width, viewH / height)
+  return { width: width * scale, height: height * scale }
+}
+
 export function zoomLevels(
   sourceWidth: number, sourceHeight: number, viewW: number, viewH: number, pixelRatio: number,
   zoomWidth: number, imgLoaded: boolean, large: boolean, pixelBudget: number, limitToNative = false
 ) {
-  const fittedWidth = sourceHeight ? Math.min(sourceWidth, viewW, viewH * sourceWidth / sourceHeight) : 0
+  const fittedWidth = fittedPhoto(sourceWidth, sourceHeight, viewW, viewH)?.width ?? 0
   const nativeWidth = sourceWidth / pixelRatio
   const isZoomed = zoomWidth > 0
   // CSS layout rounds fractional widths. Treat less than half a physical pixel as equal.

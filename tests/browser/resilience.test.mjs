@@ -371,3 +371,60 @@ test('1:1 on a large PNG resolves single-pixel stripes from the original without
   await page.waitForSelector('canvas.detail', { state: 'detached' })
   assert.equal(requests, 1)
 })
+
+test('animated transitions reuse the bounded overview without a second large image request', async t => {
+  const url = 'https://images.example/transition.jpg'
+  const width = 8000, height = 5000
+  const { page, open } = await fixture(t, () => [
+    { data: { name: 't3_large', title: 'large', url, width, height } }, ...rows(60)
+  ], true)
+  const requests = []
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.route(url, route => {
+    requests.push(route.request().resourceType())
+    return route.fulfill({
+      contentType: 'image/jpeg', headers: { 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' },
+      body: greyJpeg(width, height)
+    })
+  })
+  await open()
+  await page.locator('#card-0 .img').tap()
+  await page.waitForSelector('img[data-region-photo].visible')
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await page.clock.install()
+  await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now() + 1000)))
+  await page.keyboard.press('ArrowDown')
+  const slide = page.locator('.page img')
+  await slide.waitFor({ state: 'attached' })
+  assert.match(await slide.getAttribute('src'), /^blob:/)
+  await slide.evaluate(img => img.decode())
+  assert.ok(await slide.evaluate(img => img.naturalWidth < 2048))
+  await page.clock.runFor(600)
+  assert.equal(await slide.count(), 0)
+  assert.deepEqual(requests, ['fetch'])
+})
+
+test('140 MP originals stay card-sized through grid scroll, lightbox and return', async t => {
+  const width = 10000, height = 14000
+  const body = greyJpeg(width, height)
+  const list = rows(32).map(({ data }) => ({ data: { ...data, width, height, url: data.url.replace('.svg', '.jpg') } }))
+  const { page, open } = await fixture(t, () => list, true)
+  await page.setViewportSize({ width: 390, height: 844 })
+  const types = []
+  await page.route('https://images.example/*.jpg', route => {
+    types.push(route.request().resourceType())
+    return route.fulfill({ contentType: 'image/jpeg', headers: { 'Access-Control-Allow-Origin': '*' }, body })
+  })
+  await open()
+  for (const i of [0, 4, 8]) {
+    await page.evaluate(index => scrollTo(0, index * 549), i)
+    const img = page.locator('#card-' + i + ' img.shown[data-region-photo]')
+    await img.waitFor({ timeout: 15000 })
+    assert.deepEqual(await img.evaluate(el => [el.naturalWidth, el.naturalHeight]), [390, 546])
+  }
+  await page.locator('#card-8 .img').tap()
+  await page.waitForSelector('[data-photo][alt="sky8"].visible')
+  await page.keyboard.press('Escape')
+  await page.waitForSelector('#card-8[data-returned] .img:focus')
+  assert.ok(types.length > 2 && types.every(type => type === 'fetch'))
+})

@@ -12,6 +12,7 @@ export type Listing = {
   posts: Post[]
   // Absolute rank of the first retained card. Older snapshots start at zero.
   offset?: number
+  postOffset?: number
   cursor: string
   // A failed refresh can leave a valid list, but must not start another fetch.
   phase: PagePhase
@@ -48,12 +49,21 @@ const RETAIN_POSTS = 40_000
 
 // Drop an old prefix in batches. Never split a gallery, trim a page that
 // just arrived, or discard the viewport if the reader has scrolled back.
-function trimCount(posts: Post[], incoming: number) {
-  if (!incoming || posts.length + incoming <= MAX_ACTIVE_POSTS) return 0
+function trimCount(posts: Post[], incoming: Post[]) {
+  if (!incoming.length || posts.length + incoming.length <= MAX_ACTIVE_POSTS) return 0
   let count = posts.length - RETAIN_POSTS
   if (count <= 0) return 0
   while (count < posts.length && posts[count].postName === posts[count - 1].postName) count++
-  return count === posts.length ? 0 : count
+  if (count === posts.length) return 0
+  // An overlapping page may have filled in a gallery far past its cover.
+  // Back up to a boundary that keeps every retained post intact.
+  const retained = new Set(incoming.map(post => post.postName))
+  for (let i = count; i < posts.length; i++) retained.add(posts[i].postName)
+  for (let i = count - 1; i >= 0; i--) {
+    if (!retained.has(posts[i].postName)) continue
+    while (count > i) retained.add(posts[--count].postName)
+  }
+  return count
 }
 
 export function createListing(
@@ -111,15 +121,21 @@ export function createListing(
     })
     let retained = list.posts
     let offset = refresh ? 0 : list.offset ?? 0
-    const count = refresh ? 0 : trimCount(retained, fresh.length)
+    let postOffset = refresh ? 0 : list.postOffset ?? 0
+    const count = refresh ? 0 : trimCount(retained, fresh)
     if (count && (!prepareTrim || prepareTrim(count))) {
-      for (let i = 0; i < count; i++) ids.delete(retained[i].id)
+      const removed = new Set<string>()
+      for (let i = 0; i < count; i++) {
+        ids.delete(retained[i].id)
+        removed.add(retained[i].postName)
+      }
+      postOffset += removed.size
       retained = retained.slice(count)
       offset += count
     }
     list = {
       posts: refresh ? fresh : fresh.length ? retained.concat(fresh) : retained,
-      ...(offset ? { offset } : {}),
+      ...(offset ? { offset, postOffset } : {}),
       // The final post's name advances pagination even if the UI already has it.
       cursor: page.at(-1)?.postName ?? after,
       phase: !page.length ? 'ended' : fresh.length ? 'ready' : 'repeated'

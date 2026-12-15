@@ -4,12 +4,21 @@ export function isDoubleTap(previous: Point & { at: number }, x: number, y: numb
   return previous.at > 0 && at - previous.at < 320 && Math.hypot(x - previous.x, y - previous.y) < 40
 }
 
+export function swipeAxis(dx: number, dy: number) {
+  const x = Math.abs(dx), y = Math.abs(dy)
+  if (Math.max(x, y) < 16) return null
+  if (y >= x * 1.3) return 'y'
+  if (x >= y * 1.3) return 'x'
+  return null
+}
+
 export function swipe(dx: number, dy: number, elapsed: number, lockedAxis: 'x' | 'y' | null) {
-  const travel = Math.max(Math.abs(dx), Math.abs(dy))
+  const axis = lockedAxis ?? swipeAxis(dx, dy)
+  const travel = !axis ? 0 : Math.abs(axis === 'x' ? dx : dy)
   const speed = travel / Math.max(16, elapsed)
   return {
-    passed: travel >= 64 || (travel >= 32 && speed >= 0.5),
-    axis: lockedAxis ?? (Math.abs(dx) >= Math.abs(dy) ? 'x' : 'y')
+    passed: travel >= (axis === 'x' ? 50 : 60) || (travel >= 32 && speed >= 0.5),
+    axis
   }
 }
 

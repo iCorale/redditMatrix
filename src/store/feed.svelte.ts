@@ -67,6 +67,7 @@ function createFeedControls() {
     endViewer() { if (mode === 'viewer') mode = 'idle' },
     dismiss,
     isSelected: selection.has,
+    syncGalleries: selection.syncGalleries,
     get selectedCount() { return selection.size },
     toggleSelection,
     copySelection

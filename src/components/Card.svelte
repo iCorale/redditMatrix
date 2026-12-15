@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Images from '~icons/mdi/image-multiple-outline'
   import Check from '~icons/mdi/check-circle'
   import { feedControls } from '@store/feed.svelte'
   import { showToast } from '@store/toast.svelte'
@@ -12,6 +13,7 @@
 
   interface Props {
     postId: string
+    gallery?: string[]
     title: string
     url: string
     embedUrl?: string
@@ -26,7 +28,7 @@
   }
 
   let {
-    postId, title, url, embedUrl = '', isEmbed = false, priority = 0, rank = 0,
+    postId, gallery, title, url, embedUrl = '', isEmbed = false, priority = 0, rank = 0,
     targetWidth = 0, panorama = false, onmeasure, onview
   }: Props = $props()
   const feed = feedControls()
@@ -95,7 +97,7 @@
       showToast('此项没有可复制的直链')
       return
     }
-    feed.toggleSelection(postId, { rank, url: link })
+    feed.toggleSelection(postId, { rank, url: link, gallery })
   }
 
   function activate() {
@@ -115,6 +117,11 @@
       </div>
     </div>
   {/if}
+  {#if gallery}
+    <div class="gallery-badge" class:selected={checked} aria-hidden="true">
+      <Images />{feed.selecting ? `整组 ${gallery.length} 张` : gallery.length}
+    </div>
+  {/if}
   {#if isEmbed}
     <div class="play-badge">
       <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
@@ -126,7 +133,7 @@
     class="img"
     role="button"
     tabindex="0"
-    aria-label={title || '查看图片'}
+    aria-label={gallery ? `${title || '图集'}，共 ${gallery.length} 张${feed.selecting ? '，整组选取' : ''}` : title || '查看图片'}
     aria-pressed={feed.selecting ? checked : undefined}
     class:dim={checked}
     class:onscreen={priority >= PHOTO_PRIORITY.visible}
@@ -222,6 +229,23 @@
     font-size: 1.2rem;
     box-shadow: 0 4px 14px rgb(0 0 0 / 0.35);
   }
+  .gallery-badge {
+    z-index: 3;
+    pointer-events: none;
+    align-self: start;
+    display: flex;
+    align-items: center;
+    gap: 0.3rem;
+    margin: 0.6rem;
+    padding: 0.28rem 0.5rem;
+    border-radius: 0.6rem;
+    background: rgb(0 0 0 / 58%);
+    color: white;
+    font: 600 0.82rem/1 var(--font-sans);
+    font-variant-numeric: tabular-nums;
+    &.selected { justify-self: start; }
+    :global(svg) { width: 1rem; height: 1rem; }
+  }
   div.play-badge {
     justify-self: start;
     align-self: end;
@@ -274,7 +298,7 @@
     z-index: 2;
     clip-path: circle(0% at center bottom);
     transition: clip-path 0.2s ease-in-out;
-    backdrop-filter: brightness(50%);
+    background: rgb(0 0 0 / 50%);
   }
   .recent, .overview {
     position: absolute;
@@ -298,7 +322,7 @@
     height: 100%;
     object-fit: cover;
     opacity: 0;
-    transition: transform 0.6s var(--ease-out);
+    transition: transform 0.18s var(--ease-out);
     &.shown {
       opacity: 1;
     }
@@ -371,6 +395,7 @@
         transform: none;
       }
       img.shown, .overview.shown {
+        transition: transform 0.25s 0.12s var(--ease-out);
         transform: scale(1.025);
       }
     }
