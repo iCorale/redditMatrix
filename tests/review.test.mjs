@@ -1,0 +1,50 @@
+import assert from 'node:assert/strict'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { test } from 'node:test'
+
+test('review reports failures, runs independent checks and never reuses an old site', {
+  skip: process.platform === 'win32'
+}, t => {
+  const cwd = mkdtempSync(join(tmpdir(), 'matrix-review-test-'))
+  t.after(() => rmSync(cwd, { recursive: true, force: true }))
+  const summary = join(cwd, 'summary.md')
+  const env = {
+    HOME: cwd, PATH: cwd + ':' + process.env.PATH, GIT_CONFIG_NOSYSTEM: '1',
+    GITHUB_STEP_SUMMARY: summary, MATRIX_TEST_BUILD: 'stale', MATRIX_BROWSER: 'chrome'
+  }
+  execFileSync('git', ['init', '--quiet'], { cwd, env })
+  execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+    'commit', '--allow-empty', '-qm', 'fixture'], { cwd, env })
+  writeFileSync(join(cwd, 'pnpm'), `#!/bin/sh
+set -eu
+echo "$2 $MATRIX_BROWSER $MATRIX_TEST_BUILD" >> steps
+if [ "$2" = "$FAIL" ]; then exit 1; fi
+if [ "$2" = build ]; then touch "$3/built"; fi
+if [ "$2" = report:ux ] && [ -f "$MATRIX_TEST_BUILD/built" ]; then
+  echo 'measured the fresh build' >> "$GITHUB_STEP_SUMMARY"
+fi
+`, { mode: 0o755 })
+  function review(fail) {
+    writeFileSync(summary, '')
+    writeFileSync(join(cwd, 'steps'), '')
+    const result = spawnSync(process.execPath, [resolve('scripts/review.mjs')], { cwd, env: { ...env, FAIL: fail } })
+    assert.equal(result.status, fail ? 1 : 0, result.stderr.toString())
+    const report = readFileSync(join(cwd, 'reports/review.md'), 'utf8')
+    assert.equal(readFileSync(summary, 'utf8'), report)
+    return { report, steps: readFileSync(join(cwd, 'steps'), 'utf8') }
+  }
+  const failed = review('build')
+  assert.doesNotMatch(failed.steps, /test:chromium|test:portable|report:ux|report:size/)
+  assert.match(failed.report, /test:chromium .*跳过/)
+  const partial = review('test:chromium')
+  assert.match(partial.steps, /test:portable webkit /)
+  assert.match(partial.report, /measured the fresh build/)
+  const { steps, report } = review('')
+  assert.match(report, /measured the fresh build/)
+  const site = steps.match(/test:portable webkit (.+)/)[1]
+  assert.notEqual(site, 'stale')
+  assert.equal(existsSync(site), false)
+})

@@ -1,0 +1,69 @@
+import { execFileSync, spawnSync } from 'node:child_process'
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+const report = 'reports/review.md'
+const revision = execFileSync('git', ['rev-parse', '--short', 'HEAD'], { encoding: 'utf8' }).trim()
+const dirty = execFileSync('git', ['status', '--porcelain'], { encoding: 'utf8' }).length > 0
+const started = new Date().toISOString()
+const soak = process.env.MATRIX_SOAK ?? '1'
+const work = mkdtempSync(join(tmpdir(), 'matrix-review-'))
+const site = join(work, 'site')
+const details = join(work, 'metrics.md')
+const results = []
+
+function run(script, { args = [], env = {}, needsSite = false } = {}) {
+  if (needsSite && !built) {
+    results.push([script, '跳过（构建失败）', '—'])
+    return false
+  }
+  const start = performance.now()
+  console.log('\n▶ ' + script)
+  const result = spawnSync('pnpm', ['run', script, ...args], {
+    stdio: 'inherit',
+    env: { ...process.env, MATRIX_SOAK: soak, MATRIX_TEST_BUILD: site, GITHUB_STEP_SUMMARY: details, ...env }
+  })
+  if (result.error) console.error(result.error)
+  const ok = result.status === 0
+  results.push([script, ok ? '通过' : '失败', ((performance.now() - start) / 1000).toFixed(1)])
+  if (!ok) process.exitCode = 1
+  if (result.signal) throw Error(script + ' interrupted by ' + result.signal)
+  return ok
+}
+
+let built = false
+try {
+  mkdirSync('reports', { recursive: true })
+  mkdirSync(site)
+  writeFileSync(details, '')
+  // Independent checks still provide evidence when an earlier check fails.
+  for (const script of ['validate', 'lint', 'format:check', 'test:coverage', 'test:scale']) run(script)
+  built = run('build', { args: [site] })
+  run('report:size', { args: [site], needsSite: true })
+  run('test:chromium', { needsSite: true })
+  run('test:portable', { needsSite: true, env: { MATRIX_BROWSER: 'webkit' } })
+  run('report:ux', { needsSite: true })
+
+  const summary = [
+    '## Reddit Matrix · ' + (process.exitCode ? '检查失败' : '自动检查通过'),
+    '',
+    [started, revision + (dirty ? '（含工作区改动）' : ''), process.version, process.platform, process.arch].join(' · '),
+    '',
+    '长滚动轮数 ' + (soak === '1' ? 10 : 1) + '。' +
+      (process.env.MATRIX_PARSER ? '已指定外部解析器。' : '未设置 MATRIX_PARSER，外部解析器用例跳过。') +
+      '浏览器使用模拟素材，真机体验未验证。',
+    '',
+    '| 检查 | 状态 | 秒 |',
+    '| --- | --- | ---: |',
+    ...results.map(row => '| ' + row.join(' | ') + ' |'),
+    ''
+  ].join('\n')
+  console.log('\n' + summary)
+  const markdown = summary + '\n' + readFileSync(details, 'utf8')
+  writeFileSync(report, markdown)
+  console.log('Report: ' + report)
+  if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, markdown)
+} finally {
+  rmSync(work, { recursive: true, force: true })
+}

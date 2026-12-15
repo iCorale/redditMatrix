@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { fixture, homeInput, homeUrl, origin, rows } from './fixture.mjs'
+import { fixture, homeInput, homeUrl, origin } from './fixture.mjs'
 
 test('a gif feed cover uses the poster shown on the first card', async t => {
   const poster = 'https://media.redgifs.com/Example-mobile.jpg'

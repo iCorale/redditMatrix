@@ -4,6 +4,12 @@
 
 ---
 
+## 产品与开发
+
+开发前读 [AGENTS.md](AGENTS.md)。体验目标见[产品原则](docs/PRODUCT.md)，具体行为见[交互约定](docs/UX.md)，历史取舍见[决策记录](docs/DECISIONS.md)。交付时按[验收场景](docs/ACCEPTANCE.md)选择路径，用[体验基线](docs/BASELINE.md)比较性能。列表来源与脚本维护见 [Surge 说明](docs/SURGE.md)。
+
+运行 `pnpm run review` 执行完整自动检查，结果在 `reports/review.md`。每周审查的 Agent 指令、复测和报告要求见[产品审查流程](docs/REVIEW.md)。
+
 ## 目录
 
 - [功能特性](#功能特性)
@@ -121,15 +127,15 @@ pnpm validate
 pnpm run lint
 pnpm run format:check
 pnpm run test:coverage
-pnpm test
 pnpm run test:browser
+pnpm run report:ux
 ```
 
 `validate` 检查 Svelte 和 TypeScript，错误和警告都会使检查失败。`test` 覆盖列表状态、存储、图片解码、手势和构建资源检查。未设置 `MATRIX_PARSER` 时跳过外部解析器用例。浏览器测试默认在临时目录构建，使用独立浏览器会话和模拟数据。
 
 `lint` 使用 ESLint 检查源码、脚本和通用测试，包含未使用变量、显式 `any`、重复导入、行尾空白和 Svelte 编译问题。`format:check` 使用 Prettier 检查项目、Lint 和 CI 配置。
 
-`test:coverage` 运行一次 `test:core`，通过 c8 为 `src/**/*.ts` 输出文本、HTML、LCOV 和 JSON 摘要。可打开 `coverage/index.html` 检查各模块。该指标只反映 Node 测试执行到的代码，包含未执行的 TypeScript 文件，受 Vite 转换影响。浏览器中的组件模板、交互和 Worker 执行不计入这项覆盖率。
+`test:coverage` 运行一次完整的 `pnpm test`（`test:core` 为兼容别名），通过 c8 为 `src/**/*.ts` 输出文本、HTML、LCOV 和 JSON 摘要。可打开 `coverage/index.html` 检查各模块。该指标只反映 Node 测试执行到的代码，包含未执行的 TypeScript 文件，受 Vite 转换影响。浏览器中的组件模板、交互和 Worker 执行不计入这项覆盖率。
 
 `scripts/report-coverage.mjs` 检查行、函数和分支覆盖率，最低分别为 53%、66% 和 75%。`src/store/listing.svelte.ts`、`src/store/persistence.ts` 和 `src/store/webValue.svelte.ts` 各自的行覆盖率还要达到 90%。报告缺失或未达标会使检查失败。
 
@@ -145,13 +151,13 @@ pnpm run test:chromium
 MATRIX_BROWSER=webkit pnpm run test:portable
 ```
 
-`test:core` 检查列表、存储、图片、手势和构建发布逻辑。`test:portable` 用同一批模拟数据检查翻页重试、灯箱、跳跃、多选、滚动、搜索历史恢复、404 页面、旧数据兼容、存储恢复和 5 万张图片的列表回收。两种内核均模拟断网与慢响应、后台切换、预取失败、触屏横竖屏切换和缩放。测试通过触发页面可见性事件模拟后台状态。还会在 390px 和 900px 宽的窗口中检查网格间距，并采样截图像素，确认网格和灯箱都显示原图。完整的 `test:browser` 包含依赖 Chrome 调试协议的手势用例，只适合 Chrome 或 Chromium。
+`test:core` 与 `pnpm test` 自动收集顶层 Node 测试和 JPEG 区域测试，覆盖列表、存储、图片、视频、手势、规模及构建发布逻辑。另跑 `test:scale` 开启显式垃圾回收并检查堆预算。`test:portable` 用同一批模拟数据检查翻页重试、灯箱、跳跃、多选、滚动、搜索历史恢复、404 页面、旧数据兼容、存储恢复和 5 万张图片的列表回收。两种内核均模拟断网与慢响应、后台切换、预取失败、触屏横竖屏切换和缩放。测试通过触发页面可见性事件模拟后台状态。还会在 390px 和 900px 宽的窗口中检查网格间距，并采样截图像素，确认网格和灯箱都显示原图。完整的 `test:browser` 包含依赖 Chrome 调试协议的手势用例，只适合 Chrome 或 Chromium。
 
-`test:chromium` 在可移植测试的基础上增加列表、交互和虚拟网格测试。设置 `MATRIX_SOAK=1` 可把 2,000 张图片的滚动测试从 1 轮延长到 10 轮，共 240 次滚动。日志报告挂载卡片数和存活的图片 Blob URL 数量峰值。Chromium 还会通过弱引用抽样图片节点，在强制垃圾回收后检查已卸载的图片是否仍被持有。真机内存占用仍需单独测量。
+`test:chromium` 使用 Chromium 运行全部 `tests/browser/*.test.mjs`，在可移植测试的基础上增加首页、列表、交互和虚拟网格测试。设置 `MATRIX_SOAK=1` 可把 2,000 张图片的滚动测试从 1 轮延长到 10 轮，共 240 次滚动。日志报告挂载卡片数和存活的图片 Blob URL 数量峰值。Chromium 还会通过弱引用抽样图片节点，在强制垃圾回收后检查已卸载的图片是否仍被持有。真机内存占用仍需单独测量。
 
 `test:scale` 在 Node 中按每页 50 条追加 1 万和 5 万条模拟帖子，检查增量布局、窗口规模、历史快照隔离和锚点恢复。单个列表及两套布局的堆增量须低于 8 MiB 加每帖 1.5 KiB。另一个用例依次保存 6 份各 5 万帖的快照，检查仅保留最后两份且游标完整，堆增量低于 55 MiB。连续追加 15 万张的用例检查游标、活动列表规模和恢复后的位置序号，堆增量低于 35 MiB。测试使用 Node 显式垃圾回收，未计入浏览器绘制和图片解码。耗时只用于同环境比较。
 
-GitHub Actions 在推送普通分支和提交拉取请求时执行静态检查、核心测试、规模测试和双内核回归。分支推送在 Chromium 和 WebKit 各运行 10 轮长滚动测试。两个内核通过 `MATRIX_TEST_BUILD` 共用本次构建的 Pages 产物。CI 将核心覆盖率和构建体积写入任务摘要。工作流只读仓库，不执行部署。
+GitHub Actions 在普通分支推送和拉取请求时运行 `pnpm run review`。工作流合入默认分支后，支持手动运行，并于每周五上海时间 10 点检查默认分支。拉取请求运行 1 轮长滚动，其余运行 10 轮。两个内核共用本次临时构建。任务摘要包含各步骤状态、覆盖率、体积和模拟触屏计时。计时用于观察，行为断言参与检查。工作流只读仓库，不执行部署。
 
 在 `pnpm run build` 后运行 `pnpm run report:size` 查看构建体积。入口 HTML 直接引用的 JS 和 CSS 去重后按 gzip 合计不超过 55 KiB。`assets/` 下全部 JS、CSS 和 WebAssembly 合计不超过 205 KiB，含按需加载的模块。超过任一项时检查失败。
 

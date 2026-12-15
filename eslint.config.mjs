@@ -4,13 +4,6 @@ import stylistic from '@stylistic/eslint-plugin'
 import svelte from 'eslint-plugin-svelte'
 
 export default [
-  {
-    ignores: [
-      'tests/browser/feed.test.mjs',
-      'tests/partial.test.mjs',
-      'tests/video-source.test.mjs'
-    ]
-  },
   ...svelte.configs.base,
   {
     files: ['**/*.{ts,svelte,mjs}'],

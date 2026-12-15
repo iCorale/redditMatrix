@@ -10,16 +10,18 @@
     "dev:start": "vite --host",
     "validate": "svelte-check --tsconfig ./tsconfig.json --fail-on-warnings",
     "test": "node --test --test-concurrency=1 tests/*.test.mjs tools/jpeg/region.test.mjs",
-    "test:core": "node --test --test-concurrency=1 tests/build.test.mjs tests/cleanup.test.mjs tests/deploy.test.mjs tests/history.test.mjs tests/listing.test.mjs tests/photo-fallback.test.mjs tests/seek-frame.test.mjs tests/state.test.mjs tests/video-scrub.test.mjs tests/viewer.test.mjs tools/jpeg/region.test.mjs",
+    "test:core": "pnpm test",
     "test:browser": "node --test --test-concurrency=2 tests/browser/*.test.mjs",
     "test:portable": "node --test --test-concurrency=2 tests/browser/portable.test.mjs tests/browser/resilience.test.mjs tests/browser/navigation.test.mjs tests/browser/web.test.mjs",
     "deploy": "./deploy.sh",
     "test:scale": "node --expose-gc --test tests/feed-scale.test.mjs",
-    "test:chromium": "MATRIX_BROWSER=chromium node --test --test-concurrency=2 tests/browser/portable.test.mjs tests/browser/resilience.test.mjs tests/browser/navigation.test.mjs tests/browser/web.test.mjs tests/browser/listing.test.mjs tests/browser/interactions.test.mjs tests/browser/grid.test.mjs",
+    "test:chromium": "MATRIX_BROWSER=chromium pnpm run test:browser",
     "report:size": "node scripts/report-size.mjs",
     "lint": "eslint --max-warnings=0 src scripts tests vite.config.ts eslint.config.mjs",
     "format:check": "prettier --check package.json tsconfig.json .prettierrc .github/workflows/tests.yml eslint.config.mjs",
-    "test:coverage": "c8 --all --include=\"src/**/*.ts\" --reporter=text --reporter=html --reporter=lcovonly --reporter=json-summary pnpm run test:core && node scripts/report-coverage.mjs"
+    "test:coverage": "c8 --all --include=\"src/**/*.ts\" --reporter=text --reporter=html --reporter=lcovonly --reporter=json-summary pnpm test && node scripts/report-coverage.mjs",
+    "review": "node scripts/review.mjs",
+    "report:ux": "MATRIX_BROWSER=chromium node --test tests/browser/experience.mjs"
   },
   "devDependencies": {
     "@iconify-json/mdi": "^1.2.3",

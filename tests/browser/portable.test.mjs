@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { afterPaint, fixture, rows } from './fixture.mjs'
+import { afterPaint, fixture, homeInput, homeUrl, rows } from './fixture.mjs'
 
 test('failure and repeated pages wait for a gesture, only an empty page ends the feed', async t => {
   const results = [rows(2), 502, rows(2).reverse(), []]
@@ -725,6 +725,35 @@ async function dragViewer(page, ...points) {
   for (const point of points.slice(1)) await layer.dispatchEvent('touchmove', { touches: finger(point) })
   await layer.dispatchEvent('touchend', { changedTouches: finger(points.at(-1)) })
 }
+
+test('touch journey keeps the home filter, gallery position and feed across Back and Forward', async t => {
+  const { page, calls } = await albumFixture(t, true)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto(homeUrl())
+  const input = page.locator(homeInput)
+  await input.fill('space')
+  await page.locator('.go').tap()
+  const cover = page.locator('#card-0 .img')
+  await cover.tap()
+  await page.getByText('图集 1/2').waitFor()
+  await dragViewer(page, [330, 400], [80, 400])
+  await page.getByText('图集 2/2').waitFor()
+  await page.goBack()
+  await page.waitForSelector('#card-0 .img:focus')
+  await page.goBack()
+  await input.waitFor()
+  assert.equal(await input.inputValue(), 'space')
+  await page.goForward()
+  await page.waitForSelector('#card-0 .shown')
+  await page.goForward()
+  await page.getByText('图集 2/2').waitFor()
+  assert.equal(await page.evaluate(() => history.state.rmLightbox), 't3_colors_lime')
+  await dragViewer(page, [180, 650], [180, 150])
+  await page.waitForSelector('[data-photo][alt="sky0"].visible')
+  await page.goBack()
+  await page.waitForSelector('#card-1 .img:focus')
+  assert.equal(calls.length, 1)
+})
 
 test('collapsed gallery loads one cover, remembers both directions and restores the exact media ID', async t => {
   const { page, open, requested, calls } = await albumFixture(t, false,

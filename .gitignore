@@ -9,3 +9,4 @@ package-lock.json
 /dist-pages/
 .pnpm-debug.log
 /coverage/
+/reports/review.md

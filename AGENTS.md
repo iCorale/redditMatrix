@@ -6,6 +6,23 @@
 
 每次改动都以最优的用户体验为基准。优先保证操作直观、反馈准确、交互流畅，兼顾画质、内存和稳定性。修改前后用实际使用场景验证，尤其关注手机触控和连续操作。
 
+## 每次交付
+
+- 开始前用几句话明确用户动作、问题、希望看到的结果和要保留的行为。结合现有证据补全边界，目标明确就继续。涉及未决定的产品取舍时，用具体场景说明差异再确认。
+- 先复现，检查相关测试。修改交互至少走通一次完整路径，再试一次中断、反向操作或迟到的响应。用户最新的操作优先，旧任务不得覆盖新选择。
+- 只改与需求相关的内容。保持已确认的默认值、画质和手势语义。用户明确改变选择时同步修订旧规则和测试。不要靠删断言、放宽预算或无关重构解决失败。
+- 修复可复现的缺陷，优先用改前失败、改后通过的测试留住经验。难以自动化的现象记到验收场景。涉及性能用相同条件比较，区分模拟、真机与推测。
+- 交付说明用户看到的变化、原因与范围、保留行为、验证结果、未验证风险和新增依据。小改动合并叙述即可。发现无关问题单独报告。
+
+## 按任务查阅
+
+- 完整或定期体验审查按[审查流程](docs/REVIEW.md)执行，统一入口为 `pnpm run review`。审查本身不授权修改或发布。
+- 产品取舍看[产品原则](docs/PRODUCT.md)，改交互查[行为与例外](docs/UX.md)，改过去的方案先查[决策记录](docs/DECISIONS.md)。
+- 从[验收场景](docs/ACCEPTANCE.md)选相关路径和测试。性能对比用 [体验基线](docs/BASELINE.md) 和 `pnpm run report:ux`。构建、架构、完整命令见 [README](README.md)。
+- 改列表来源、搜索解析、代理或 Surge 前先读 [Surge 维护说明](docs/SURGE.md)，沿用其中的来源限制、脚本地址、调试和推送更新流程。前端仓库不负责解析 HTML。
+
+Svelte 的 `<script context="module">` 和实例脚本共用 import。同一名字不要在两边各 import 一次。
+
 ## 图片
 
 网格使用原图：`url={post.fullUrl ?? post.url}`。不要改成预览图。
@@ -19,33 +36,3 @@
 灯箱下方转圈只在正在请求、信息流未结束、且停在最后一个帖子时出现。请求结束而没有新帖，转圈要停。失败时不要清掉「已经请求过」，否则会马上再请求。左右滑只在帖子内换图，不请求下一页。
 
 跳跃按钮不向 Reddit 要数据。本地缓冲不够就停住等；数据到了也不要自动跳。
-
-## 列表
-
-列表使用 `www.reddit.com`，不要改去 `old.reddit.com`。
-
-普通版块是 `<shreddit-post>`，翻页用帖子 id。版块搜索是另一套页面：`/svc/shreddit/r/{版块}/search/?q=&type=posts&sort=`。用 `data-thingid` 取帖，图片从 `preview.redd.it` 还原成 `i.redd.it`。下一页是 HTML 里的 `cursor`，不是帖子 id。应用的 `best` 对应搜索的 `relevance`，`rising` 对应 `hot`。
-
-本机终端直接请求 Reddit 经常是 403。核对列表用已登录浏览器，或走本机 Surge 代理。
-
-Svelte 的 `<script context="module">` 和实例脚本共用 import。同一名字不要在两边各 import 一次。
-
-## Surge
-
-Surge 仓库只放要推送的模块和脚本，不要在那里加说明文件。
-
-模块从 `https://raw.githubusercontent.com/iCorale/surge/main/Script/RedditMatrix.js` 拉取。不要改回 jsDelivr。
-
-本机启用的是已安装模块，脚本地址就是上面的 GitHub 链接。不要在配置目录再放一份 `RedditMatrix.js`。列表解析逻辑维护在 Surge 仓库的 `Script/RedditMatrix.js`。
-
-本地调试直接跑仓库里的脚本，最后一个参数是要测的列表地址。参数以 `http` 开头时，脚本按这个地址取列表，不检查 `Origin`：
-
-`surge-cli script evaluate <Surge 仓库>/Script/RedditMatrix.js http-request 45 auto <列表 URL>`
-
-这用的是 Surge 自己的运行环境。要连拦截和 `Origin` 一起测时，临时把已安装模块的 `script-path` 指到仓库里这份的绝对路径，用 `127.0.0.1:8888` 发请求。测完改回 GitHub 地址。不要把临时路径提交进模块。
-
-Surge 仓库改完直接提交并推送，不用先问。不推送就测不到实际效果。推送后用 `surge-cli external-resource list` 找到这条脚本，再 `external-resource update <对应的 key>`。更新成功后不用开关模块。
-
-Surge 脚本没有 `URL` 和 `btoa`。持久存储是 `$persistentStore.write(值, 键)`。键只能是字母、数字、`.`、`_`、`-`，最长 128。搜索游标写在这里，不能只放内存。
-
-只替换 `Origin` 或 `Referer` 来自这些地址的列表请求：`https://icorale.github.io`，以及 `localhost`、`127.0.0.1`、`*.local` 和局域网（`10.`、`172.16`–`172.31`、`192.168`）。核对时请求要走 Surge 的 HTTP 代理，并带上述来源。增强模式关闭时 curl 不会用系统代理；当前配置的代理是 `127.0.0.1:8888`。
