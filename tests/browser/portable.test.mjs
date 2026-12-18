@@ -726,6 +726,37 @@ async function dragViewer(page, ...points) {
   await layer.dispatchEvent('touchend', { changedTouches: finger(points.at(-1)) })
 }
 
+for (const cancel of [false, true]) {
+  test('one-thumb zoom ' + (cancel ? 'releases the next swipe after cancellation' : 'stays on the same post on release'), async t => {
+    const { page, open, calls } = await fixture(t, () => rows(60), true)
+    await page.setViewportSize({ width: 390, height: 844 })
+    await open()
+    await page.locator('#card-0 .img').tap()
+    const photo = page.locator('[data-photo].visible')
+    await photo.waitFor()
+    const layer = page.locator('.overlay')
+    const point = clientY => [{ clientX: 180, clientY, identifier: 0 }]
+    // Tap once, then hold the second tap. The first move starts the gesture.
+    await dragViewer(page, [180, 400])
+    await layer.dispatchEvent('touchstart', { touches: point(400) })
+    await layer.dispatchEvent('touchmove', { touches: point(425) })
+    await layer.dispatchEvent('touchmove', { touches: point(600) })
+    assert.match(await photo.evaluate(el => el.style.transform), /scale/)
+    if (cancel) {
+      await layer.dispatchEvent('touchcancel')
+      await afterPaint(page)
+      assert.equal(await photo.evaluate(el => el.style.transform), '')
+      await dragViewer(page, [180, 620], [180, 160])
+      await page.waitForSelector('[data-photo][alt="sky1"].visible')
+    } else {
+      await layer.dispatchEvent('touchend', { changedTouches: point(600) })
+      await page.waitForSelector('.img-wrap.zoomed')
+      assert.equal(await page.evaluate(() => history.state.rmLightbox), 't3_sky0')
+    }
+    assert.equal(calls.length, 1)
+  })
+}
+
 test('touch journey keeps the home filter, gallery position and feed across Back and Forward', async t => {
   const { page, calls } = await albumFixture(t, true)
   await page.setViewportSize({ width: 390, height: 844 })
@@ -936,19 +967,32 @@ test('a late gallery member joins the original card and an existing selection ac
   t.after(() => gate.resolve([]))
   const { page, open, calls } = await albumFixture(t, false, n => n === 1 ? [colorsAlbum(), ...rows(1)] : n === 2 ? gate.promise : [])
   await page.addInitScript(() => {
-    Object.defineProperty(navigator, 'clipboard', { value: { writeText: value => { window.copied = value } } })
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText(value) {
+      window.copied = value
+      if (!window.finishCopy) return new Promise(resolve => { window.finishCopy = resolve })
+      return Promise.resolve()
+    } } })
   })
   await open()
   await page.waitForSelector('#card-0 .shown')
   await page.getByRole('button', { name: '多选' }).click()
   await page.locator('#card-0 .img').click()
   await page.getByText('整组 2 张').waitFor()
+  // The cover and selection count stay the same while the pending copy becomes stale.
+  const copy = page.getByRole('button', { name: '复制链接' })
+  await copy.click()
+  await page.waitForFunction(() => !!window.finishCopy)
+  assert.equal(await page.evaluate(() => window.copied), 'https://i.redd.it/red.png\nhttps://i.redd.it/lime.png')
   gate.resolve([late, ...rows(1, 'moon')])
+  await page.getByText('整组 3 张').waitFor()
+  await page.evaluate(() => window.finishCopy())
+  await page.getByText('已复制 2 个链接').waitFor()
   await page.getByText('整组 3 张').waitFor()
   await page.getByText('已经到底了', { exact: false }).waitFor()
   assert.equal(await page.locator('.masonry .img').count(), 3)
   assert.equal(calls[2].searchParams.get('after'), 't3_moon0')
-  await page.getByRole('button', { name: '复制链接' }).click()
+  await copy.click()
+  await copy.waitFor({ state: 'detached' })
   assert.equal(await page.evaluate(() => window.copied), 'https://i.redd.it/red.png\nhttps://i.redd.it/lime.png\nhttps://i.redd.it/blue.png')
   await page.locator('#card-0 .img').click()
   await page.getByText('图集 1/3').waitFor()
