@@ -208,3 +208,96 @@ test('a change of direction shifts predicted work and a distant landing does not
   assert.deepEqual([...returning.active.keys()], [70, 10])
   assert.deepEqual(returning.primes, [])
 })
+
+test('video and photo predictions share the continuous buffer at the active playback speed', async () => {
+  const { watchPlayback } = await server.ssrLoadModule('/src/utils/viewer/clipQueue.ts')
+  const ranges = [[0, 12.5], [20, 90]]
+  const node = Object.assign(new EventTarget(), {
+    readyState: 3, currentTime: 10, playbackRate: 1, duration: 90,
+    buffered: { length: 2, start: i => ranges[i][0], end: i => ranges[i][1] }
+  })
+  const levels = []
+  const stop = watchPlayback(node, level => levels.push(level))
+  const emit = event => node.dispatchEvent(new Event(event))
+  node.playbackRate = 2
+  emit('ratechange')
+  node.currentTime = 12.2
+  emit('timeupdate')
+  node.currentTime = 16
+  emit('seeked')
+  node.currentTime = 30
+  emit('waiting')
+  emit('progress')
+  emit('playing')
+  stop()
+  emit('waiting')
+  assert.deepEqual(levels, ['healthy', 'limited', 'blocked', 'blocked', 'blocked', 'blocked', 'healthy'])
+})
+
+test('a failed clip gets one background retry and changing target cancels it', async t => {
+  const { createClipQueue } = await server.ssrLoadModule('/src/utils/viewer/clipQueue.ts')
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const videos = []
+  class Clip extends EventTarget {
+    loads = 0
+    readyState = 0
+    load() { if (this.src) this.loads++ }
+    removeAttribute() { this.src = '' }
+  }
+  setGlobal(t, 'document', { createElement() {
+    const node = new Clip()
+    videos.push(node)
+    return node
+  } })
+  const queue = createClipQueue(() => {}, () => {})
+  const sync = id => queue.sync({ id, embedUrl: 'https://images.example/' + id + '.mp4' }, undefined, 'healthy')
+  sync('first')
+  videos[0].dispatchEvent(new Event('error'))
+  t.mock.timers.tick(350)
+  assert.equal(videos[0].loads, 2)
+  videos[0].dispatchEvent(new Event('error'))
+  t.mock.timers.tick(2000)
+  assert.equal(videos[0].loads, 2)
+  sync('second')
+  videos[1].dispatchEvent(new Event('error'))
+  sync('third')
+  t.mock.timers.tick(500)
+  assert.equal(videos[1].src, '')
+  assert.equal(videos[1].loads, 1)
+  assert.equal(queue.take('third', false), videos[2])
+  queue.clear()
+  assert.ok(videos[2].src.endsWith('/third.mp4'))
+})
+
+test('the nearest clip and poster start on eligibility without a dwell timer', async t => {
+  const { createClipQueue } = await server.ssrLoadModule('/src/utils/viewer/clipQueue.ts')
+  const { prepareNeighbor } = await server.ssrLoadModule('/src/utils/viewer/preload.ts')
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const loads = []
+  class Video extends EventTarget {
+    readyState = 0
+    load() { if (this.src) loads.push([this.src, this.preload]) }
+    removeAttribute() { this.src = '' }
+  }
+  setGlobal(t, 'document', { createElement: () => new Video() })
+  setGlobal(t, 'Image', class {
+    set src(value) { if (value) loads.push([value, this.fetchPriority]) }
+    removeAttribute() {}
+  })
+  const clip = { id: 'lake', embedUrl: 'https://images.example/lake.mp4', url: 'https://images.example/lake.jpg' }
+  const queue = createClipQueue(() => {}, () => {})
+  queue.sync(clip, undefined, 'blocked')
+  assert.deepEqual(loads, [])
+  queue.sync(clip)
+  const cancel = prepareNeighbor(clip)
+  assert.deepEqual(loads, [[clip.embedUrl, 'auto'], [clip.url, 'low']])
+  cancel()
+  queue.clear()
+  queue.sync(clip, undefined, 'limited')
+  assert.deepEqual(loads.at(-1), [clip.embedUrl, 'metadata'])
+  queue.sync(clip, undefined, 'swipe')
+  assert.equal(queue.take(clip.id, false).preload, 'auto')
+  t.mock.timers.tick(1000)
+  assert.equal(loads.length, 3)
+  queue.clear()
+})

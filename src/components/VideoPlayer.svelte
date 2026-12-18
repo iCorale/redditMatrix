@@ -15,6 +15,7 @@
     currentIndex: number
     count: number
     done: boolean
+    promoted?: HTMLVideoElement
     videoUrl: string
     posterUrl: string
     aspectWidth?: number
@@ -27,6 +28,7 @@
     rate: number
     rateLocked: boolean
     onreset: () => void
+    ondenied: (node: HTMLVideoElement) => boolean
     onsound: (enabled: boolean) => void
     onhold: () => void
     onlock: () => void
@@ -37,12 +39,14 @@
   }
 
   let {
-    current, currentIndex, count, done, videoUrl, posterUrl, aspectWidth = 0, aspectHeight = 0,
+    current, currentIndex, count, done, promoted, videoUrl, posterUrl, aspectWidth = 0, aspectHeight = 0,
     finePointer, hidden, clean,
-    controls, soundOn, rate, rateLocked, onreset, onsound, onhold, onlock, ontogglechrome, onbegin, onwake, onreveal
+    controls, soundOn, rate, rateLocked, onreset, ondenied, onsound, onhold, onlock, ontogglechrome, onbegin, onwake, onreveal
   }: Props = $props()
   let timeline = $state.raw<ReturnType<typeof VideoTimeline>>()
-  let videoEl = $state.raw<HTMLVideoElement>()
+  let host: HTMLDivElement
+  const departures = new WeakSet<HTMLVideoElement>()
+  const videoEl = $derived(promoted ?? document.createElement('video'))
   let playAttempt = 0
   let blocked = $state(false)
   let followTarget: number | null = null
@@ -55,10 +59,12 @@
 
   let draggingTimeline = $state(false)
   let videoError = $state(false)
+  let metadataId = $state<string>()
   let readyId = $state<string>()
   const ready = $derived(readyId === current.id)
   export const status = {
     get ready() { return ready },
+    get metadata() { return metadataId === current.id },
     get boosting() { return hold.active },
     get lockProgress() { return hold.progress },
     get dragging() { return draggingTimeline },
@@ -132,6 +138,7 @@
     node.play().catch((err) => {
       if ((err as DOMException)?.name !== 'NotAllowedError' || node.muted) return
       if (node !== videoEl || attempt !== playAttempt) return
+      if (ondenied(node)) return
       // Only this clip lost autoplay. The next source still gets the user's preference.
       blocked = true
       applySound(node, false)
@@ -310,6 +317,7 @@
   function noteVideoSize() {
     const video = videoEl
     if (!video) return
+    if (video.readyState >= 1) metadataId = current.id
     if (video.duration > 0) duration = video.duration
     if (aspectWidth > 0 && aspectHeight > 0) return
     if (video.videoWidth > 0 && video.videoHeight > 0 && measured?.id !== current.id)
@@ -320,6 +328,53 @@
     viewW = innerWidth
     viewH = innerHeight
   }
+
+  $effect(() => {
+    const node = videoEl
+    node.className = 'rg-player'
+    node.playsInline = node.loop = true
+    node.preload = 'auto'
+    host.prepend(node)
+    const controller = new AbortController()
+    const options = { signal: controller.signal }
+    const ready = () => { readyId = current.id }
+    node.addEventListener('loadedmetadata', noteVideoSize, options)
+    node.addEventListener('loadeddata', ready, options)
+    node.addEventListener('playing', ready, options)
+    node.addEventListener('play', onPlay, options)
+    node.addEventListener('pause', onPause, options)
+    node.addEventListener('error', onVideoError, options)
+    node.addEventListener('timeupdate', onTime, options)
+    node.addEventListener('seeked', onFollowSettled, options)
+    node.addEventListener('click', tapVideo, options)
+    node.addEventListener('keydown', event => {
+      if (event.key !== 'Enter' && event.key !== ' ') return
+      event.preventDefault()
+      event.stopPropagation()
+      if (!event.repeat) togglePlay()
+    }, options)
+    // Keep the playhead in step with short clips between timeupdate events.
+    let frameId: number | undefined
+    function trackFrame() {
+      if (node !== videoEl) return
+      if (!node.paused && !node.seeking && !draggingTimeline) currentTime = node.currentTime
+      frameId = node.requestVideoFrameCallback(trackFrame)
+    }
+    if (typeof node.requestVideoFrameCallback === 'function') {
+      frameId = node.requestVideoFrameCallback(trackFrame)
+    }
+    return () => {
+      controller.abort()
+      if (frameId !== undefined) node.cancelVideoFrameCallback(frameId)
+      if (!departures.has(node)) node.remove()
+    }
+  })
+
+  $effect(() => {
+    videoEl.classList.toggle('sized', !!videoBox)
+    videoEl.style.width = videoBox ? videoBox.width + 'px' : ''
+    videoEl.style.height = videoBox ? videoBox.height + 'px' : ''
+  })
 
   // Reuse the element that was unmuted by the user. Reset only per-clip
   // state, even when two different posts point at the same file.
@@ -332,12 +387,13 @@
       followTarget = null
       currentTime = duration = 0
       blocked = started = videoError = false
-      readyId = undefined
+      metadataId = readyId = undefined
       paused = true
       if (!src) return
       applySound(node)
       node.defaultPlaybackRate = node.playbackRate = rate
-      node.src = src
+      if (node.src !== src) node.src = src
+      if (node.readyState >= 2) readyId = clipId
       noteVideoSize()
       start(node)
     })
@@ -346,64 +402,25 @@
       hold.cancel()
       clearSeekFeedback()
       node.pause()
+      if (departures.has(node)) return
       node.removeAttribute('src')
       node.load()
     }
   })
 
-  function mountVideo(node: HTMLVideoElement) {
-    // Keep the playhead in step with short clips between timeupdate events.
-    let frameId: number | undefined
-    function trackFrame() {
-      if (node !== videoEl) return
-      if (!node.paused && !node.seeking && !draggingTimeline) currentTime = node.currentTime
-      frameId = node.requestVideoFrameCallback(trackFrame)
-    }
-    if (typeof node.requestVideoFrameCallback === 'function') {
-      frameId = node.requestVideoFrameCallback(trackFrame)
-    }
-    return {
-      destroy() {
-        if (frameId !== undefined) node.cancelVideoFrameCallback(frameId)
-        node.removeAttribute('poster')
-      }
-    }
+  export function surface() { return videoEl }
+  export function releaseSurface() {
+    departures.add(videoEl)
+    videoEl.pause()
+    return videoEl
   }
-
   export function cancelDrag() { timeline?.cancel() }
   export function pause() { playAttempt++; hold.cancel(); videoEl?.pause() }
 </script>
 
 <svelte:window onresize={syncViewport} />
 
-<div class="player" hidden={!videoUrl && !posterUrl}>
-  <video
-    class="rg-player"
-    class:sized={!!videoBox}
-    style:width={videoBox ? `${videoBox.width}px` : undefined}
-    style:height={videoBox ? `${videoBox.height}px` : undefined}
-    bind:this={videoEl}
-    muted
-    playsinline
-    loop
-    preload="auto"
-    use:mountVideo
-    onloadedmetadata={noteVideoSize}
-    onloadeddata={() => readyId = current.id}
-    onplaying={() => readyId = current.id}
-    onplay={onPlay}
-    onpause={onPause}
-    onerror={onVideoError}
-    ontimeupdate={onTime}
-    onseeked={onFollowSettled}
-    onkeydown={event => {
-      if (event.key !== 'Enter' && event.key !== ' ') return
-      event.preventDefault()
-      event.stopPropagation()
-      if (!event.repeat) togglePlay()
-    }}
-    onclick={tapVideo}
-  ></video>
+<div class="player" bind:this={host} hidden={!videoUrl && !posterUrl}>
   {#if !ready && posterUrl}
     <img class="loading-poster" use:releaseImage src={posterUrl} alt="" referrerpolicy="no-referrer" />
   {/if}
@@ -463,7 +480,7 @@
     line-height: 0;
   }
 
-  .rg-player {
+  .player :global(.rg-player) {
     display: block;
     flex: none;
     max-width: 100%;
@@ -474,7 +491,7 @@
     min-height: 0;
     object-fit: contain;
     cursor: pointer;
-    &:not(.sized) { visibility: hidden; }
+    &:not(:global(.sized)) { visibility: hidden; }
   }
 
   // WebKit can leave the video surface black until metadata arrives.

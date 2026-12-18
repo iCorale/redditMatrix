@@ -1,10 +1,10 @@
 import { checkAbort } from './browser'
-import { readFile } from './file'
+import { MAX_FILE, readFile } from './file'
 import { PHOTO_PRIORITY } from './grid'
 import { releaseResult, type Entry, type Photo, type createPhotoCache } from './cache'
 
 export function priority(entry: Entry) {
-  if (!entry.listeners.size) return -1 - (entry.primeOrder ?? 0)
+  if (!entry.listeners.size) return -1 - (entry.galleryOrder ?? entry.primeOrder ?? 0)
   return Math.max(...entry.listeners.values())
 }
 
@@ -65,7 +65,8 @@ export function decodeQueue(limit: number, rank = priority) {
 export function createPhotoScheduler(
   cache: ReturnType<typeof createPhotoCache>,
   prepare: (entry: Entry, signal: AbortSignal) => Promise<Photo>,
-  downloadLimit: number
+  downloadLimit: number,
+  galleryFileLimit = MAX_FILE
 ) {
   const { entries, trim } = cache
   function run(entry: Entry) {
@@ -90,17 +91,36 @@ export function createPhotoScheduler(
     })
   }
 
-  function download(entry: Entry) {
+  // A partially occupied queue can grow from two to four. Account for
+  // the original reservations before admitting each new transfer.
+  const reservations = new Map<Entry, number>()
+  function download(entry: Entry, allowance = MAX_FILE) {
     const controller = new AbortController()
     entry.fileAbort = controller
-    readFile(entry.url, controller.signal, entry.reload ? 'reload' : 'default').then(source => {
+    const started = performance.now()
+    const measure = entry.measure
+    function record(bytes: number) {
+      if (measure && entry.measure === measure && !controller.signal.aborted) measure(bytes, performance.now() - started)
+    }
+    // Promote an in-flight gallery file without restarting its transfer
+    // or applying the speculative byte cap to an explicit request.
+    const limit = () => entry.galleryOrder !== undefined && !entry.listeners.size ? allowance : MAX_FILE
+    readFile(entry.url, controller.signal, entry.reload ? 'reload' : 'default', limit).then(source => {
       if (!controller.signal.aborted) entry.cached = source
+      record(source.file.size)
     }).catch(() => {
+      record(0)
       // Unreadable bytes can still be displayed through a native image request.
       if (!controller.signal.aborted && entry.listeners.size) entry.browserOnly = true
     }).finally(() => {
+      reservations.delete(entry)
       entry.fileAbort = undefined
-      if (!controller.signal.aborted) entry.wantPrime = false
+      if (!controller.signal.aborted) {
+        entry.wantPrime = false
+        entry.galleryOrder = undefined
+        entry.galleryLimit = undefined
+        entry.measure = undefined
+      }
       schedulePump(entry)
     })
   }
@@ -110,7 +130,8 @@ export function createPhotoScheduler(
   const released = new Set<Entry>()
   let scheduled = false
   function schedulePump(possiblyIdle?: Entry) {
-    if (possiblyIdle && !possiblyIdle.listeners.size) released.add(possiblyIdle)
+    if (possiblyIdle && (!possiblyIdle.listeners.size ||
+      (possiblyIdle.original && possiblyIdle.warmers === possiblyIdle.listeners.size))) released.add(possiblyIdle)
     if (scheduled) return
     scheduled = true
     queueMicrotask(() => {
@@ -121,7 +142,7 @@ export function createPhotoScheduler(
         for (const entry of released) {
           if (entry.listeners.size || entries.get(entry.url) !== entry) continue
           entry.task?.abort()
-          if (!entry.wantPrime) entry.fileAbort?.abort()
+          if (!entry.wantPrime && entry.galleryOrder === undefined) entry.fileAbort?.abort()
         }
         released.clear()
         trim()
@@ -134,9 +155,10 @@ export function createPhotoScheduler(
     const ready: Entry[] = [], waiting: Entry[] = [], running: Entry[] = []
     let preparing = 0
     for (const entry of entries.values()) {
-      if (entry.fileAbort) running.push(entry)
-      else if (entry.task) preparing++
-      else if (!entry.result && (entry.listeners.size || entry.wantPrime)) {
+      if (entry.fileAbort) {
+        if (!entry.fileAbort.signal.aborted) running.push(entry)
+      } else if (entry.task) preparing++
+      else if (!entry.result && (entry.listeners.size || entry.wantPrime || entry.galleryOrder !== undefined)) {
         if (entry.cached || entry.browserOnly || !/^https?:\/\//i.test(entry.url)) {
           if (entry.listeners.size) ready.push(entry)
         } else waiting.push(entry)
@@ -151,19 +173,40 @@ export function createPhotoScheduler(
 
     waiting.sort((a, b) => priority(b) - priority(a))
     running.sort((a, b) => priority(a) - priority(b))
-    let free = downloadLimit - running.length
+    const distant = (entry: Entry) => entry.galleryOrder !== undefined && !entry.listeners.size
+    let galleryBusy = running.filter(distant).length
+    let remaining = 3 * galleryFileLimit
+    for (const [entry, bytes] of reservations) if (distant(entry)) remaining -= bytes
+    // Extra slots are scoped to the active viewer. Grid-only demand
+    // continues to use its original concurrency limit.
+    let slots = downloadLimit
+    for (const item of waiting) if (distant(item)) slots = Math.max(slots, item.galleryLimit ?? 1)
+    let free = slots - running.length
     for (const entry of waiting) {
       // When decoders fall behind, stop pulling speculative files into
       // memory. Completion schedules another pass. Visible cards never wait
       // for an unrelated decode before claiming a network slot.
       if (priority(entry) < PHOTO_PRIORITY.visible && preparing >= free) break
       if (free > 0) {
-        download(entry)
+        if (distant(entry)) {
+          const capacity = (entry.galleryLimit ?? 1) - galleryBusy
+          if (capacity <= 0 || remaining <= 0) continue
+          const bytes = Math.min(galleryFileLimit, Math.floor(remaining / capacity))
+          reservations.set(entry, bytes)
+          remaining -= bytes
+          galleryBusy++
+        } else if (free <= slots - downloadLimit && priority(entry) < PHOTO_PRIORITY.visible) {
+          continue
+        }
+        download(entry, reservations.get(entry))
         free--
       } else if (priority(entry) >= PHOTO_PRIORITY.visible && running.length && priority(running[0]) < PHOTO_PRIORITY.predicted) {
         // Only interrupt speculative transfers for actual demand. A cached file
         // needs no network slot, and an in-progress decode never consumes one.
+        // Replace exactly one transfer. Waiting for a reduced concurrency
+        // limit to drain first would discard other useful downloads.
         running.shift()!.fileAbort?.abort()
+        download(entry)
       }
     }
   }

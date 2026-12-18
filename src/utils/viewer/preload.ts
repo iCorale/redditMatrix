@@ -1,31 +1,82 @@
+import type { PostIndex } from './posts'
 import type { Post } from '../feed/model'
 import { dropSource } from '../actions'
-import { warmPhoto } from '../photo/photos'
+import { createGalleryWindow, warmPhoto } from '../photo/photos'
+import { videoSource } from '../videoSource'
+import { overviewSize } from '../photo/grid'
 
-// Only look at media already in the listing. Never open a second player
-// or start pagination. A quick swipe cancels the delay before any transfer.
-export function prepareNeighbors(image?: Post, post?: Post) {
-  const connection = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection
-  if ((!image && !post) || connection?.saveData) return
-  const controller = new AbortController()
-  const { signal } = controller
-  let poster: HTMLImageElement | undefined
-  const timer = setTimeout(async () => {
-    if (image) await warmPhoto(image.fullUrl ?? image.url, signal)
-    if (!post || signal.aborted) return
-    if (!post.embedUrl) {
-      await warmPhoto(post.fullUrl ?? post.url, signal)
-    } else if (post.url) {
-      poster = new Image()
-      poster.referrerPolicy = 'no-referrer'
-      poster.decoding = 'async'
-      poster.fetchPriority = 'low'
-      poster.src = post.url
+export type ClipFrame = { id: string; canvas: HTMLCanvasElement }
+
+// Only copy a display-sized frame. Cross-origin frames can be drawn but
+// never read back. Leave the poster available if the surface is unavailable.
+export function clipFrame(id: string, video?: HTMLVideoElement): ClipFrame | undefined {
+  if (!video || video.readyState < 2 || !video.videoWidth || !video.videoHeight) return
+  const canvas = document.createElement('canvas')
+  const size = overviewSize(video.videoWidth, video.videoHeight, innerWidth * devicePixelRatio)
+  canvas.width = size.width
+  canvas.height = size.height
+  try {
+    const context = canvas.getContext('2d')
+    if (!context) return
+    context.drawImage(video, 0, 0, canvas.width, canvas.height)
+    return { id, canvas }
+  } catch {
+    canvas.width = canvas.height = 0
+  }
+}
+
+export function savingData() {
+  return (navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData
+}
+
+export function galleryPreloader() {
+  const { update, setIdle, measure } = createGalleryWindow()
+  function clear() { update([]) }
+  function sync(catalog: PostIndex, current: number, direction: 1 | -1, ready: boolean,
+    extra: Post | undefined, intent: 'posts' | 'images' | undefined) {
+    if (savingData()) return clear()
+    const urls: string[] = []
+    let index = current
+    for (let step = 0; step < 8; step++) {
+      const next = catalog.image(index, direction)
+      if (next === null) break
+      const item = catalog.media[next]
+      urls.push(item.fullUrl ?? item.url)
+      index = next
     }
-  }, 140)
+    const other = catalog.image(current, direction === 1 ? -1 : 1)
+    const behind = other === null ? undefined : catalog.media[other]
+    const second = intent !== 'images' && extra && !extra.embedUrl ? extra.fullUrl ?? extra.url : undefined
+    update(urls, behind?.fullUrl ?? behind?.url, { ready, extra: second, intent })
+  }
+  return { sync, clear, setIdle, measure }
+}
+
+// Only known neighbours, never pagination. Keep each axis independent so
+// a stalled gallery file cannot delay the next post.
+export function prepareNeighbor(item: Post | undefined, preview?: {
+  measure: (bytes: number, ms: number) => void
+  ready: (id?: string) => void
+}) {
+  if (!item || savingData()) return
+  const controller = new AbortController()
+  let poster: HTMLImageElement | undefined
+  const url = item.fullUrl ?? item.url
+  const ready = () => {
+    if (!controller.signal.aborted) preview?.ready(item.id)
+  }
+  if (!item.embedUrl) {
+    void warmPhoto(url, controller.signal, undefined, preview?.measure)?.then(success => { if (success) ready() })
+  } else if (url) {
+    poster = new Image()
+    poster.referrerPolicy = 'no-referrer'
+    poster.fetchPriority = 'low'
+    if (!videoSource(item.embedUrl)) poster.onload = ready
+    poster.src = url
+  }
   return () => {
-    clearTimeout(timer)
     controller.abort()
     if (poster) dropSource(poster)
+    preview?.ready()
   }
 }

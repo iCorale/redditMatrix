@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
+import { randomBytes } from 'node:crypto'
 import { test } from 'node:test'
+import { png } from '../support/png.mjs'
 import { afterPaint, fixture, homeInput, homeUrl, rows } from './fixture.mjs'
 
 test('failure and repeated pages wait for a gesture, only an empty page ends the feed', async t => {
@@ -127,8 +129,7 @@ async function checkPixels(page, samples) {
   }
 }
 
-function colorsAlbum() {
-  const ids = ['red', 'lime']
+function colorsAlbum(ids = ['red', 'lime']) {
   const album = { data: {
     name: 't3_colors', title: 'Colors', url: 'https://www.reddit.com/gallery/colors',
     is_gallery: true, gallery_data: { items: ids.map(media_id => ({ media_id })) },
@@ -907,6 +908,7 @@ test('small photos stay native until zoomed and a stalled swipe target has visib
   await page.emulateMedia({ reducedMotion: 'no-preference' })
   await dragViewer(page, [150, 550], [150, 150])
   await page.waitForFunction(() => !document.querySelector('.img-wrap').style.transform)
+  await page.waitForSelector('.overlay .spinner')
   await page.waitForFunction(() => getComputedStyle(document.querySelector('.overlay .spinner')).opacity === '1')
   await page.keyboard.press('ArrowUp')
   await image.waitFor()
@@ -1145,13 +1147,49 @@ test('Escape after mouse zoom leaves the fitted gallery image free of a keyboard
   await page.waitForSelector('#card-0[data-returned]')
 })
 
-test('the viewer warms only the next gallery original and hands off an in-flight request', async t => {
-  const album = colorsAlbum()
-  for (const media_id of ['blue', 'gold']) {
-    album.data.gallery_data.items.push({ media_id })
-    album.data.media_metadata[media_id] = { ...album.data.media_metadata.red,
-      s: { u: 'https://i.redd.it/' + media_id + '.png', x: 1200, y: 900 } }
-  }
+test('touch gallery downloads five ahead, decodes two and reverses without duplicate transfers', async t => {
+  const ids = ['red', 'lime', 'blue', 'gold', 'orange', 'purple', 'pink', 'cyan', 'navy']
+  const { page, open, calls } = await fixture(t, () => [colorsAlbum(ids), ...rows(50)], true)
+  await page.setViewportSize({ width: 390, height: 844 })
+  const requests = []
+  await page.addInitScript(() => {
+    window.decoded = []
+    const decode = HTMLImageElement.prototype.decode
+    HTMLImageElement.prototype.decode = async function () {
+      await decode.call(this)
+      if (this.naturalWidth >= 40 && this.naturalWidth < 49) window.decoded.push(this.naturalWidth - 40)
+    }
+  })
+  await page.route('https://i.redd.it/*.png', route => {
+    const index = ids.indexOf(new URL(route.request().url()).pathname.slice(1, -4))
+    requests.push(index)
+    const width = 40 + index
+    return route.fulfill({ contentType: 'image/png', headers: { 'Access-Control-Allow-Origin': '*' },
+      body: png(width, 1, 2, Buffer.alloc(1 + width * 3)) })
+  })
+  await open()
+  await page.waitForSelector('#card-0 .shown')
+  assert.deepEqual(requests, [0])
+  const fifth = page.waitForResponse('**/purple.png')
+  await page.locator('#card-0 .img').tap()
+  await fifth
+  await page.waitForFunction(() => window.decoded.includes(1) && window.decoded.includes(2))
+  assert.deepEqual(requests, [0, 1, 2, 3, 4, 5])
+  assert.deepEqual(await page.evaluate(() => [...window.decoded].sort()), [1, 2])
+  const sixth = page.waitForResponse('**/pink.png')
+  await dragViewer(page, [320, 400], [60, 400])
+  await sixth
+  await page.waitForFunction(() => window.decoded.includes(0) && window.decoded.includes(3))
+  await dragViewer(page, [320, 400], [60, 400])
+  await dragViewer(page, [60, 400], [320, 400])
+  await page.getByText('图集 2/9').waitFor()
+  await page.waitForTimeout(300)
+  assert.deepEqual(requests, [0, 1, 2, 3, 4, 5, 6])
+  assert.equal(calls.length, 1)
+})
+
+test('the gallery hands off a stalled original while the rest of the window advances', async t => {
+  const album = colorsAlbum(['red', 'lime', 'blue', 'gold'])
   const { page, open, calls } = await fixture(t, () => [album, ...rows(50)])
   const requests = []
   page.on('request', request => {
@@ -1170,16 +1208,17 @@ test('the viewer warms only the next gallery original and hands off an in-flight
   await page.waitForSelector('#card-0 .shown')
   assert.deepEqual(requests, ['red'])
   const warming = page.waitForRequest('**/lime.png')
-  await page.locator('#card-0 .img').click()
-  await warming
-  assert.deepEqual(requests, ['red', 'lime'])
   const next = page.waitForResponse('**/blue.png')
+  const far = page.waitForResponse('**/gold.png')
+  await page.locator('#card-0 .img').click()
+  await Promise.all([warming, next, far])
+  assert.deepEqual(requests, ['red', 'lime', 'blue', 'gold'])
   await page.keyboard.press('ArrowRight')
   await page.getByText('图集 2/4').waitFor()
   gate.resolve()
-  await next
-  await afterPaint(page)
-  assert.deepEqual(requests, ['red', 'lime', 'blue'])
+  await page.waitForSelector('[data-photo].visible')
+  await checkPixels(page, [{ x: 450, y: 325, rgb: [0, 255, 0] }])
+  assert.deepEqual(requests, ['red', 'lime', 'blue', 'gold'])
   await page.keyboard.press('ArrowRight')
   await page.waitForSelector('[data-photo].visible')
   await checkPixels(page, [{ x: 450, y: 325, rgb: [0, 0, 255] }])
@@ -1227,4 +1266,529 @@ test('a video keeps the same poster and single delayed spinner until the first f
   assert.equal(await page.locator('.overlay .rm-spinner').count(), 0)
   await page.locator('video').evaluate(el => el.dispatchEvent(new Event('loadeddata')))
   await page.waitForSelector('.overlay .spinner, .loading-poster', { state: 'detached' })
+})
+
+function phoneClip(id) {
+  return { data: { name: 't3_' + id, title: id, width: 160, height: 90,
+    url: 'https://images.example/' + id + '.mp4', thumbnail: 'https://images.example/still.svg' } }
+}
+
+test('touch viewer starts the next clip while a gallery original is stalled', async t => {
+  const { page, open } = await albumFixture(t, true, () => [colorsAlbum(), phoneClip('next'), ...rows(40)])
+  await page.route('**/lime.png', () => {})
+  await page.route('**/next.mp4', () => {})
+  await open()
+  const lime = page.waitForRequest('**/lime.png')
+  const next = page.waitForRequest('**/next.mp4')
+  await page.locator('#card-0 .img').tap()
+  await Promise.all([lime, next])
+  assert.equal(await page.locator('video').count(), 0)
+  await dragViewer(page, [180, 550], [180, 120])
+  await page.waitForSelector('video[src$="next.mp4"]')
+})
+
+test('touch video follows the finger, survives cancellation and leaves with its own frame', async t => {
+  const { page, open } = await fixture(t, () => [phoneClip('white'), ...rows(40)], true)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.route('**/white.mp4', route => route.fulfill({ path: 'tests/browser/white.mp4', contentType: 'video/mp4' }))
+  await open()
+  await page.locator('#card-0 .img').tap()
+  await page.waitForFunction(() => document.querySelector('video')?.readyState >= 2)
+  const layer = page.locator('.overlay')
+  const point = clientY => [{ clientX: 180, clientY, identifier: 0 }]
+  const video = page.locator('video')
+  const start = await video.boundingBox()
+  await video.evaluate(el => { window.leavingVideo = el })
+  await layer.dispatchEvent('touchstart', { touches: point(560) })
+  await layer.dispatchEvent('touchmove', { touches: point(380) })
+  assert.equal(await video.evaluate(el => getComputedStyle(el).visibility), 'visible')
+  assert.ok(Math.abs((await video.boundingBox()).y - start.y + 180) < 1)
+  await layer.dispatchEvent('touchcancel', {})
+  assert.deepEqual(await video.boundingBox(), start)
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await dragViewer(page, [180, 560], [180, 380])
+  assert.equal(await page.locator('.departing video').evaluate(el =>
+    el === window.leavingVideo && el.paused && el.readyState >= 2), true)
+  await page.waitForSelector('[data-photo][alt="sky0"].visible')
+  await page.waitForSelector('.departing', { state: 'detached' })
+  assert.equal(await page.evaluate(() => window.leavingVideo.hasAttribute('src')), false)
+})
+
+test('right drag returns directly from release without parking at the right edge', async t => {
+  const { page, open } = await fixture(t, undefined, true)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await open()
+  await page.locator('#card-0 .img').tap()
+  await page.waitForSelector('[data-photo].visible')
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await dragViewer(page, [80, 400], [220, 400])
+  await afterPaint(page)
+  assert.equal(await page.locator('.img-wrap.settling').count(), 0)
+  await page.waitForSelector('#card-0[data-returned] .img:focus')
+})
+
+test('a warmed video frame stays visible through handoff until the active player is ready', async t => {
+  const { page, open } = await fixture(t, () => [phoneClip('first'), phoneClip('white'), ...rows(40, 'lake')], true)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.route('**/first.mp4', route => route.fulfill({ path: 'tests/browser/green.mp4', contentType: 'video/mp4' }))
+  // Simulate sound permission bound to the original element.
+  await page.addInitScript(() => {
+    localStorage.setItem('redditMatrix:sound', '1')
+    const play = HTMLMediaElement.prototype.play
+    HTMLMediaElement.prototype.play = function () {
+      window.authorized ??= this
+      if (!this.muted && this !== window.authorized)
+        return Promise.reject(new DOMException('permission bound to element', 'NotAllowedError'))
+      return play.call(this)
+    }
+  })
+  let stall = false
+  await page.route('**/white.mp4', route => {
+    if (!stall) return route.fulfill({ path: 'tests/browser/white.mp4', contentType: 'video/mp4' })
+  })
+  await open()
+  await page.locator('#card-0 .img').tap()
+  const overlay = page.locator('.overlay')
+  const point = clientY => [{ clientX: 180, clientY, identifier: 0 }]
+  await page.waitForFunction(() => document.querySelector('video')?.readyState >= 2)
+  await overlay.dispatchEvent('touchstart', { touches: point(560) })
+  await overlay.dispatchEvent('touchmove', { touches: point(300) })
+  await page.waitForSelector('.page canvas.slide')
+  stall = true
+  await overlay.dispatchEvent('touchend', { changedTouches: point(300) })
+  await page.waitForSelector('.img-wrap > canvas.slide')
+  await checkPixels(page, [{ x: 80, y: 422, rgb: [255, 255, 255] }])
+  assert.equal(await page.locator('video[src$="white.mp4"]').evaluate(el => el === window.authorized && !el.muted), true)
+  await page.locator('video[src$="white.mp4"]').evaluate(el => el.dispatchEvent(new Event('loadeddata')))
+  await page.waitForSelector('canvas.slide', { state: 'detached' })
+  await page.waitForSelector('video')
+})
+
+test('a muted swipe promotes the preloaded clip without a second transfer', async t => {
+  const { page, open } = await fixture(t, () => [phoneClip('first'), phoneClip('white'), ...rows(40)], true)
+  await page.setViewportSize({ width: 390, height: 844 })
+  let requests = 0
+  await page.route('**/first.mp4', route => route.fulfill({ path: 'tests/browser/green.mp4', contentType: 'video/mp4' }))
+  await page.route('**/white.mp4', route => {
+    requests++
+    return route.fulfill({ path: 'tests/browser/white.mp4', contentType: 'video/mp4' })
+  })
+  await open()
+  await page.locator('#card-0 .img').tap()
+  await page.waitForFunction(() => document.querySelector('video')?.readyState >= 2)
+  const overlay = page.locator('.overlay')
+  const point = clientY => [{ clientX: 180, clientY, identifier: 0 }]
+  await overlay.dispatchEvent('touchstart', { touches: point(560) })
+  await overlay.dispatchEvent('touchmove', { touches: point(300) })
+  await page.waitForSelector('.page canvas.slide')
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  const before = requests
+  await overlay.dispatchEvent('touchend', { changedTouches: point(300) })
+  await page.waitForFunction(() => {
+    const el = document.querySelector('.player video')
+    return el?.src.endsWith('white.mp4') && el.readyState >= 2 && !el.paused
+  })
+  await page.waitForSelector('.departing video')
+  await page.waitForSelector('.departing', { state: 'detached' })
+  assert.equal(requests, before)
+  await checkPixels(page, [{ x: 80, y: 422, rgb: [255, 255, 255] }])
+})
+
+test('a released photo moves towards its card without browser view transitions', async t => {
+  const { page, open } = await fixture(t, undefined, true)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.addInitScript(() => Object.defineProperty(document, 'startViewTransition', { value: undefined }))
+  await open()
+  await page.locator('#card-0 .img').tap()
+  await page.waitForSelector('[data-photo].visible')
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await dragViewer(page, [40, 420], [200, 420])
+  await afterPaint(page)
+  const rect = await page.locator('[data-photo]').boundingBox()
+  assert.ok(rect.x + rect.width / 2 < 355 && rect.y + rect.height / 2 < 422)
+  await page.waitForSelector('#card-0[data-returned] .img:focus')
+})
+
+test('Forward during a right drag return cancels the old animation and keeps the new viewer', async t => {
+  const { page, open, calls } = await fixture(t, undefined, true)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.addInitScript(() => Object.defineProperty(document, 'startViewTransition', { value: undefined }))
+  await open()
+  await page.locator('#card-0 .img').tap()
+  await page.waitForSelector('[data-photo].visible')
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await dragViewer(page, [40, 420], [200, 420])
+  await page.waitForFunction(() => !history.state?.rmLightbox && document.querySelector('.img-wrap')?.getAnimations().length)
+  await page.goForward()
+  await page.waitForFunction(() => history.state?.rmLightbox === 't3_sky0' &&
+    document.querySelector('.img-wrap')?.style.transform === '')
+  await page.waitForSelector('[data-photo][alt="sky0"].visible')
+  await dragViewer(page, [160, 580], [160, 120])
+  await page.waitForSelector('[data-photo][alt="sky1"].visible')
+  await page.waitForSelector('.img-wrap.settling', { state: 'detached' })
+  assert.equal(await page.evaluate(() => history.state.rmLightbox), 't3_sky1')
+  assert.equal(calls.length, 1)
+})
+
+test('a touch album uses a second idle slot only after the next clip has a frame', async t => {
+  const album = colorsAlbum(['red', 'lime', 'blue', 'gold', 'orange', 'purple'])
+  const { page, open, calls } = await fixture(t, () => [album, phoneClip('white'), ...rows(40)], true)
+  await page.setViewportSize({ width: 390, height: 844 })
+  const clip = Promise.withResolvers()
+  const distant = Promise.withResolvers()
+  t.after(() => { clip.resolve(); distant.resolve() })
+  const started = []
+  await page.route('**/white.mp4', async route => {
+    await clip.promise
+    await route.fulfill({ path: 'tests/browser/white.mp4', contentType: 'video/mp4' })
+  })
+  await page.route('https://i.redd.it/*.png', async route => {
+    const color = new URL(route.request().url()).pathname.slice(1, -4)
+    if (['gold', 'orange', 'purple'].includes(color)) {
+      started.push(color)
+      await distant.promise
+    }
+    await route.fulfill({ contentType: 'image/png', headers: { 'Access-Control-Allow-Origin': '*' },
+      body: png(40, 30, 2, Buffer.alloc(121 * 30)) })
+  })
+  await open()
+  const first = page.waitForRequest('**/gold.png')
+  const video = page.waitForRequest('**/white.mp4')
+  await page.locator('#card-0 .img').tap()
+  await Promise.all([first, video])
+  await afterPaint(page)
+  assert.deepEqual(started, ['gold'])
+  const second = page.waitForRequest('**/orange.png')
+  clip.resolve()
+  await second
+  await afterPaint(page)
+  assert.deepEqual(started, ['gold', 'orange'])
+  const last = page.waitForResponse('**/purple.png')
+  distant.resolve()
+  await last
+  assert.deepEqual(started, ['gold', 'orange', 'purple'])
+  assert.equal(calls.length, 1)
+})
+
+test('fast album transfers expand to eight files with at most four concurrent requests', async t => {
+  const ids = Array.from({ length: 11 }, (_, i) => 'fast' + i)
+  const { page, open, calls } = await fixture(t, () => [colorsAlbum(ids), ...rows(50)], true)
+  await page.setViewportSize({ width: 390, height: 844 })
+  const pixels = randomBytes(1537 * 192)
+  for (let y = 0; y < 192; y++) pixels[y * 1537] = 0
+  const body = png(512, 192, 2, pixels)
+  const requests = []
+  let active = 0, peak = 0, start = 0
+  await page.route('https://i.redd.it/*.png', async route => {
+    const index = ids.indexOf(new URL(route.request().url()).pathname.slice(1, -4))
+    if (index) requests.push([index, Math.round(performance.now() - start)])
+    peak = Math.max(peak, ++active)
+    await new Promise(resolve => void setTimeout(resolve, index < 3 ? 50 : 220))
+    await route.fulfill({ contentType: 'image/png', headers: { 'Access-Control-Allow-Origin': '*' }, body })
+    active--
+  })
+  await open()
+  await page.waitForSelector('#card-0 .shown')
+  const firstFive = Promise.all(ids.slice(1, 6).map(id => page.waitForResponse('**/' + id + '.png')))
+  start = performance.now()
+  await page.locator('#card-0 .img').tap()
+  await firstFive
+  t.diagnostic(JSON.stringify({ firstFiveMs: Math.round(performance.now() - start), peak, requests }))
+  await page.waitForFunction(() => performance.getEntriesByType('resource').some(e => e.name.endsWith('/fast8.png')))
+  assert.deepEqual(requests.map(([index]) => index).sort(), [1, 2, 3, 4, 5, 6, 7, 8])
+  assert.equal(peak, 4)
+  assert.equal(calls.length, 1)
+})
+
+async function clipSequence(t, setup) {
+  const clips = ['one', 'two', 'three', 'four'].map(phoneClip)
+  const { page, open } = await fixture(t, () => [...clips, ...rows(40)], true)
+  await page.setViewportSize({ width: 390, height: 844 })
+  const requests = []
+  await page.route('**/*.mp4', async route => {
+    const name = route.request().url().split('/').pop()
+    requests.push(name)
+    await new Promise(resolve => { setTimeout(resolve, 160) })
+    await route.fulfill({ path: 'tests/browser/' + (name === 'two.mp4' ? 'white' : 'green') + '.mp4', contentType: 'video/mp4' })
+  })
+  const playing = name => page.waitForFunction(name => {
+    const node = document.querySelector('.player video')
+    return node?.src.endsWith(name + '.mp4') && !node.paused && node.readyState >= 2
+  }, name)
+  if (setup) await page.addInitScript(setup)
+  await open()
+  await page.locator('#card-0 .img').tap()
+  await playing('one')
+  return { page, requests, playing }
+}
+
+test('continuous video swipes reuse the second prediction and keep a reverse preview', async t => {
+  const { page, requests, playing } = await clipSequence(t)
+  await page.waitForTimeout(800)
+  const before = requests.slice()
+  await dragViewer(page, [180, 560], [180, 180])
+  await playing('two')
+  const start = performance.now()
+  await dragViewer(page, [180, 560], [180, 180])
+  await playing('three')
+  t.diagnostic(JSON.stringify({ before, requests, thirdSwipeMs: Math.round(performance.now() - start) }))
+  assert.ok(before.includes('three.mp4'))
+  assert.ok(!before.includes('four.mp4'))
+  assert.equal(requests.filter(name => name === 'three.mp4').length, before.filter(name => name === 'three.mp4').length)
+  const layer = page.locator('.overlay')
+  const point = clientY => [{ clientX: 180, clientY, identifier: 0 }]
+  await layer.dispatchEvent('touchstart', { touches: point(200) })
+  await layer.dispatchEvent('touchmove', { touches: point(520) })
+  await page.waitForSelector('.page canvas.slide')
+  await layer.dispatchEvent('touchend', { changedTouches: point(520) })
+  await playing('two')
+  await page.keyboard.press('Escape')
+  await page.waitForSelector('.overlay', { state: 'detached' })
+})
+
+test('a starved current video defers predictions until playback recovers', async t => {
+  const { page, requests } = await clipSequence(t, () => {
+    const original = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'buffered')
+    Object.defineProperty(HTMLMediaElement.prototype, 'buffered', {
+      configurable: true,
+      get() { return this.src.endsWith('one.mp4') ? { length: 0 } : original.get.call(this) }
+    })
+    window.recover = () => Object.defineProperty(HTMLMediaElement.prototype, 'buffered', original)
+  })
+  await page.locator('.player video').evaluate(node => node.dispatchEvent(new Event('waiting')))
+  await page.waitForTimeout(500)
+  assert.deepEqual(requests, ['one.mp4'])
+  const next = page.waitForRequest('**/two.mp4')
+  await page.locator('.player video').evaluate(node => {
+    window.recover()
+    node.dispatchEvent(new Event('playing'))
+  })
+  await next
+})
+
+test('a waiting event releases an unfinished prediction and a late response cannot reopen the viewer', async t => {
+  const { page, requests } = await clipSequence(t, () => {
+    const load = HTMLMediaElement.prototype.load
+    HTMLMediaElement.prototype.load = function () {
+      if (this.src.endsWith('two.mp4')) window.predicted = this
+      return load.call(this)
+    }
+  })
+  await page.waitForFunction(() => window.predicted?.hasAttribute('src'))
+  await page.locator('.player video').evaluate(node => node.dispatchEvent(new Event('waiting')))
+  await page.waitForFunction(() => !window.predicted.hasAttribute('src'))
+  await page.keyboard.press('Escape')
+  await page.waitForSelector('.overlay', { state: 'detached' })
+  await page.waitForTimeout(350)
+  assert.equal(await page.locator('.player, .overlay').count(), 0)
+  assert.ok(!requests.includes('three.mp4'))
+})
+
+test('a mixed album and video round trip preserves the selected image and the returning clip frame', async t => {
+  const { page, open, calls } = await albumFixture(t, true, () => [colorsAlbum(), phoneClip('white'), ...rows(40)])
+  await page.setViewportSize({ width: 390, height: 844 })
+  let loads = 0
+  await page.route('**/white.mp4', route => {
+    loads++
+    return route.fulfill({ path: 'tests/browser/white.mp4', contentType: 'video/mp4' })
+  })
+  await open()
+  await page.locator('#card-0 .img').tap()
+  await page.getByText('图集 1/2').waitFor()
+  await dragViewer(page, [320, 410], [70, 410])
+  await page.getByText('图集 2/2').waitFor()
+  const layer = page.locator('.overlay')
+  const point = clientY => [{ clientX: 180, clientY, identifier: 0 }]
+  await layer.dispatchEvent('touchstart', { touches: point(550) })
+  await layer.dispatchEvent('touchmove', { touches: point(150) })
+  await page.waitForSelector('.page canvas.slide')
+  const before = loads
+  await layer.dispatchEvent('touchend', { changedTouches: point(150) })
+  const playing = () => page.waitForFunction(() => document.querySelector('.player video')?.readyState >= 2)
+  await playing()
+  assert.equal(loads, before)
+  await dragViewer(page, [180, 550], [180, 150])
+  await page.waitForSelector('[data-photo].visible')
+  await layer.dispatchEvent('touchstart', { touches: point(150) })
+  await layer.dispatchEvent('touchmove', { touches: point(550) })
+  await page.waitForSelector('.page canvas.slide')
+  await layer.dispatchEvent('touchend', { changedTouches: point(550) })
+  await playing()
+  await dragViewer(page, [180, 150], [180, 550])
+  await page.getByText('图集 2/2').waitFor()
+  await page.waitForSelector('[data-photo].visible')
+  await checkPixels(page, [{ x: 80, y: 422, rgb: [0, 255, 0] }])
+  assert.equal(calls.length, 1)
+})
+
+for (const sound of [false, true]) {
+  test('rapid swipe starts the next clip before the current response and reuses it, sound=' + sound, async t => {
+    const { page, open } = await fixture(t, () => [phoneClip('one'), phoneClip('two'), phoneClip('three'), ...rows(40)], true)
+    await page.setViewportSize({ width: 390, height: 844 })
+    if (sound) await page.addInitScript(() => localStorage.setItem('redditMatrix:sound', '1'))
+    const gate = Promise.withResolvers()
+    t.after(() => gate.resolve())
+    const requests = []
+    await page.route('**/*.mp4', async route => {
+      const file = route.request().url().split('/').pop()
+      requests.push(file)
+      if (file === 'one.mp4') await gate.promise
+      await route.fulfill({ path: 'tests/browser/green.mp4', contentType: 'video/mp4' })
+    })
+    await open()
+    await page.locator('#card-0 .img').tap()
+    await page.waitForSelector('video[src$="one.mp4"]', { state: 'attached' })
+    const layer = page.locator('.overlay')
+    const point = clientY => [{ clientX: 180, clientY, identifier: 0 }]
+    for (const name of ['two.mp4', 'three.mp4']) {
+      await layer.dispatchEvent('touchstart', { touches: point(550) })
+      await layer.dispatchEvent('touchmove', { touches: point(240) })
+      await page.waitForSelector('.page canvas.slide')
+      const before = requests.filter(file => file === name).length
+      assert.ok(before > 0)
+      await layer.dispatchEvent('touchend', { changedTouches: point(240) })
+      await page.waitForFunction(name => {
+        const node = document.querySelector('.player video')
+        return node?.src.endsWith(name) && !node.paused && node.readyState >= 2
+      }, name)
+      assert.equal(requests.filter(file => file === name).length, before)
+      assert.equal(await page.locator('.player video').evaluate(node => node.muted), !sound)
+    }
+    gate.resolve()
+    await afterPaint(page)
+    assert.equal(await page.locator('.player video[src$="three.mp4"]').count(), 1)
+  })
+}
+
+test('a failed neighbour retries while viewing and is ready before release', async t => {
+  const { page, open } = await fixture(t, () => [phoneClip('one'), phoneClip('two'), ...rows(40)], true)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.route('**/one.mp4', route => route.fulfill({ path: 'tests/browser/green.mp4', contentType: 'video/mp4' }))
+  let failed = true
+  let successfulRequests = 0
+  await page.route('**/two.mp4', route => {
+    if (failed) return route.abort()
+    successfulRequests++
+    return route.fulfill({ path: 'tests/browser/white.mp4', contentType: 'video/mp4' })
+  })
+  await open()
+  const first = page.waitForRequest('**/two.mp4')
+  await page.locator('#card-0 .img').tap()
+  await first
+  await page.waitForTimeout(150)
+  failed = false
+  await page.waitForResponse('**/two.mp4')
+  // Response headers do not mean the neighbour has a decoded frame.
+  const layer = page.locator('.overlay')
+  const point = clientY => [{ clientX: 180, clientY, identifier: 0 }]
+  await layer.dispatchEvent('touchstart', { touches: point(550) })
+  await layer.dispatchEvent('touchmove', { touches: point(150) })
+  await page.waitForSelector('.page canvas.slide')
+  const before = successfulRequests
+  await layer.dispatchEvent('touchend', { changedTouches: point(150) })
+  await page.waitForFunction(() => document.querySelector('.player video')?.src.endsWith('two.mp4'))
+  await checkPixels(page, [{ x: 80, y: 422, rgb: [255, 255, 255] }])
+  assert.equal(successfulRequests, before)
+})
+
+test('a second swipe takes over a pending prediction even when the middle clip hangs', async t => {
+  const clips = ['one', 'two', 'three'].map(phoneClip)
+  const { page, open } = await fixture(t, () => [...clips, ...rows(40)], true)
+  await page.setViewportSize({ width: 390, height: 844 })
+  const gate = Promise.withResolvers()
+  t.after(() => gate.resolve())
+  let third = 0
+  await page.route('**/*.mp4', async route => {
+    const url = route.request().url()
+    if (url.endsWith('two.mp4')) return
+    if (url.endsWith('three.mp4')) {
+      third++
+      await gate.promise
+    }
+    await route.fulfill({ path: 'tests/browser/green.mp4', contentType: 'video/mp4' })
+  })
+  await open()
+  const predicted = page.waitForRequest('**/three.mp4')
+  const second = page.waitForRequest('**/two.mp4')
+  await page.locator('#card-0 .img').tap()
+  await second
+  await dragViewer(page, [180, 550], [180, 150])
+  await predicted
+  await page.waitForSelector('.player video[src$="two.mp4"]', { state: 'attached' })
+  await dragViewer(page, [180, 550], [180, 150])
+  gate.resolve()
+  await page.waitForFunction(() => {
+    const video = document.querySelector('.player video')
+    return video?.src.endsWith('three.mp4') && video.readyState >= 2 && !video.paused
+  })
+  assert.equal(third, 1)
+})
+
+test('an animated video swipe counts visible waiting only after settling and drops stale feedback', async t => {
+  const { page, open } = await fixture(t, () => [phoneClip('one'), phoneClip('two'), phoneClip('three'), ...rows(40)], true)
+  await page.setViewportSize({ width: 390, height: 844 })
+  const gate = Promise.withResolvers()
+  t.after(() => gate.resolve())
+  await page.route('**/*.mp4', async route => {
+    const path = route.request().url()
+    if (path.endsWith('two.mp4')) await gate.promise
+    if (path.endsWith('three.mp4')) return
+    await route.fulfill({ path: 'tests/browser/white.mp4', contentType: 'video/mp4' })
+  })
+  await open()
+  await page.locator('#card-0 .img').tap()
+  await page.waitForFunction(() => document.querySelector('.player video')?.readyState >= 2)
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await page.evaluate(() => {
+    window.rings = []
+    new MutationObserver(changes => {
+      for (const change of changes) for (const node of change.addedNodes)
+        if (node.classList?.contains('clip-spinner')) window.rings.push(performance.now())
+    }).observe(document.querySelector('.overlay'), { childList: true, subtree: true })
+  })
+  const swipe = async name => {
+    await dragViewer(page, [180, 560], [180, 160])
+    await page.waitForFunction(name => document.querySelector('.player video')?.src.endsWith(name) &&
+      !document.querySelector('.img-wrap').style.transform, name)
+  }
+  await swipe('two.mp4')
+  await afterPaint(page)
+  gate.resolve()
+  await page.waitForFunction(() => document.querySelector('.player video')?.readyState >= 2)
+  assert.deepEqual(await page.evaluate(() => window.rings), [])
+  await swipe('three.mp4')
+  await page.waitForSelector('.clip-spinner')
+  assert.equal(await page.evaluate(() => window.rings.length), 1)
+  await dragViewer(page, [180, 160], [180, 560])
+  await page.waitForFunction(() => document.querySelector('.player video')?.src.endsWith('two.mp4') &&
+    document.querySelector('.player video').readyState >= 2 && !document.querySelector('.img-wrap').style.transform)
+  assert.equal(await page.locator('.clip-spinner').count(), 0)
+})
+
+test('cancelling a reverse drag preserves the prepared forward player and its request', async t => {
+  const { page, requests, playing } = await clipSequence(t, () => {
+    const load = HTMLMediaElement.prototype.load
+    HTMLMediaElement.prototype.load = function () {
+      if (this.src.endsWith('three.mp4')) window.third = this
+      return load.call(this)
+    }
+  })
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await dragViewer(page, [180, 560], [180, 170])
+  await playing('two')
+  await page.waitForFunction(() => window.third?.readyState >= 2 && !document.querySelector('.img-wrap').style.transform)
+  await page.evaluate(() => { window.saved = window.third })
+  const count = () => requests.filter(file => file === 'three.mp4').length
+  const before = count()
+  assert.ok(before > 0)
+  const layer = page.locator('.overlay')
+  const point = clientY => [{ clientX: 180, clientY, identifier: 0 }]
+  await layer.dispatchEvent('touchstart', { touches: point(350) })
+  await layer.dispatchEvent('touchmove', { touches: point(435) })
+  await afterPaint(page)
+  await layer.dispatchEvent('touchcancel', {})
+  await dragViewer(page, [180, 560], [180, 170])
+  await playing('three')
+  assert.equal(count(), before)
+  assert.ok(await page.evaluate(() => document.querySelector('.player video') === window.saved))
 })

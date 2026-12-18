@@ -713,6 +713,26 @@ test('two baseline decodes can overlap while a heavy overview runs alone and an 
   assert.deepEqual(order, ['first', 'second', 'heavy', 'last'])
 })
 
+test('a neighbour decodes a cached Blob before navigation and releases the extra image on abort', async t => {
+  const host = imageHost(t)
+  globalThis.fetch.mock.mockImplementation(async () => new Response(TINY_JPEG))
+  const url = 'https://images.example/warm-native.jpg'
+  const photo = await nextPhoto(url)
+  assert.equal(photo.kind, 'native')
+  const released = []
+  globalThis.Image.prototype.decode = t.mock.fn(async () => {})
+  globalThis.Image.prototype.removeAttribute = key => released.push(key)
+  const controller = new AbortController()
+  await photos.warmPhoto(url, controller.signal)
+  assert.deepEqual(host.decoded, [photo.src])
+  assert.equal(globalThis.Image.prototype.decode.mock.callCount(), 1)
+  assert.deepEqual(released, [])
+  controller.abort()
+  assert.deepEqual(released, ['srcset'])
+  assert.equal(await nextPhoto(url), photo)
+  assert.equal(globalThis.fetch.mock.callCount(), 1)
+})
+
 test('cancelled and failed neighbour preloads do not pin work or poison the next viewer request', async t => {
   const host = imageHost(t)
   const url = 'https://images.example/warm-failure.jpg'
@@ -755,4 +775,236 @@ test('huge native canvas draws wait for scroll to settle but a viewer gets immed
   await flush()
   assert.equal(draws, 2)
   await viewer
+})
+
+test('busy album downloads run one at a time, enforce the file cap and promote a live transfer', async t => {
+  const { createPhotoCache } = await server.ssrLoadModule('/src/utils/photo/cache.ts')
+  const { createPhotoScheduler } = await server.ssrLoadModule('/src/utils/photo/scheduler.ts')
+  const cache = createPhotoCache(1024)
+  const pump = createPhotoScheduler(cache, async entry => ({ kind: 'native', src: entry.url }), 2, TINY_JPEG.length - 1)
+  const requests = []
+  const gate = Promise.withResolvers()
+  t.after(() => gate.resolve())
+  t.mock.method(globalThis, 'fetch', async url => {
+    requests.push(url)
+    if (requests.length === 1) await gate.promise
+    return new Response(TINY_JPEG)
+  })
+  const a = cache.recentEntry('https://images.example/near.jpg')
+  const b = cache.recentEntry('https://images.example/far.jpg')
+  a.galleryOrder = 0
+  b.galleryOrder = 1
+  pump()
+  await flush()
+  assert.deepEqual(requests, [a.url])
+  a.listeners.set(() => {}, grid.PHOTO_PRIORITY.lightbox)
+  gate.resolve()
+  await flush()
+  assert.equal(a.result.kind, 'native')
+  assert.deepEqual(requests, [a.url, b.url])
+  assert.equal(b.cached, undefined)
+  assert.equal(b.browserOnly, undefined)
+  const active = cache.recentEntry(b.url)
+  active.listeners.set(() => {}, grid.PHOTO_PRIORITY.lightbox)
+  pump()
+  await flush()
+  assert.equal(active.result.kind, 'native')
+  assert.deepEqual(requests, [a.url, b.url, b.url])
+})
+
+test('warmed overviews share the idle file budget without dropping active detail or display surfaces', async () => {
+  const { createPhotoCache } = await server.ssrLoadModule('/src/utils/photo/cache.ts')
+  const cache = createPhotoCache(20)
+  for (const url of ['active', 'old', 'near']) {
+    const entry = cache.recentEntry(url)
+    entry.original = new Blob([new Uint8Array(15)])
+    entry.result = { kind: 'large', src: url }
+    entry.warmers = 1
+    entry.listeners.set(() => {}, 1.9)
+    if (url === 'active') entry.listeners.set(() => {}, 4)
+  }
+  cache.trim()
+  assert.equal(cache.entries.get('active').original.size, 15)
+  assert.equal(cache.entries.get('near').original.size, 15)
+  assert.equal(cache.entries.get('old').original, undefined)
+  assert.equal(cache.entries.get('old').result.src, 'old')
+})
+
+test('a gallery reversal keeps overlapping transfers and cancels the old direction before another file starts', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const live = new Set(), requests = []
+  t.mock.method(globalThis, 'fetch', (url, options) => new Promise((_, reject) => {
+    requests.push(url)
+    live.add(url)
+    options.signal.addEventListener('abort', () => {
+      live.delete(url)
+      reject(options.signal.reason)
+    })
+  }))
+  const [a, b, c, d, e, f] = [...'abcdef'].map(id => 'https://images.example/gallery-' + id + '.jpg')
+  const { update } = photos.createGalleryWindow()
+  t.after(() => update([]))
+  update([a, b, c, d, e])
+  t.mock.timers.tick(140)
+  await flush()
+  assert.deepEqual(requests, [a, b, c])
+  update([b, c, d, e, f], a)
+  await flush()
+  assert.deepEqual([...live], [a, b, c])
+  update([a], c)
+  t.mock.timers.tick(140)
+  await flush()
+  assert.deepEqual([...live], [a, c])
+  assert.deepEqual(requests, [a, b, c])
+  update([])
+  await flush()
+  assert.equal(live.size, 0)
+})
+
+test('visible demand interrupts only the farther of two gallery files and a busy viewer defers its retry', async t => {
+  const { createPhotoCache } = await server.ssrLoadModule('/src/utils/photo/cache.ts')
+  const { createPhotoScheduler } = await server.ssrLoadModule('/src/utils/photo/scheduler.ts')
+  const cache = createPhotoCache(1024)
+  const pump = createPhotoScheduler(cache, async entry => ({ kind: 'native', src: entry.url }), 2)
+  const requests = [], aborted = []
+  const gate = Promise.withResolvers()
+  t.after(() => gate.resolve())
+  const [near, far, urgent] = ['near', 'far', 'urgent'].map(name => cache.recentEntry('https://images.example/' + name + '.jpg'))
+  t.mock.method(globalThis, 'fetch', async (url, { signal }) => {
+    requests.push(url)
+    if (url === near.url) await gate.promise
+    if (url === far.url && !aborted.length) await new Promise((_, reject) => {
+      signal.addEventListener('abort', () => { aborted.push(url); reject(signal.reason) })
+    })
+    return new Response(TINY_JPEG)
+  })
+  near.galleryOrder = 0
+  far.galleryOrder = 1
+  near.galleryLimit = far.galleryLimit = 2
+  pump()
+  await flush()
+  assert.deepEqual(requests, [near.url, far.url])
+  near.galleryLimit = far.galleryLimit = 1
+  urgent.listeners.set(() => {}, grid.PHOTO_PRIORITY.lightbox)
+  pump()
+  await flush()
+  assert.deepEqual(aborted, [far.url])
+  assert.deepEqual(requests, [near.url, far.url, urgent.url])
+  assert.equal(urgent.result.kind, 'native')
+  gate.resolve()
+  await flush()
+  assert.deepEqual(requests, [near.url, far.url, urgent.url, far.url])
+  assert.ok(near.cached && far.cached)
+})
+
+test('viewer transfer estimates ignore tiny hits, back off on stalls and recover gradually', async () => {
+  const { createTransferPace } = await server.ssrLoadModule('/src/utils/photo/pace.ts')
+  const pace = createTransferPace()
+  const size = 256 * 1024
+  pace.record(1200, 10, 10)
+  pace.record(size, 1, 11)
+  assert.equal(pace.limit(11), 2)
+  pace.record(size, 80, 100)
+  assert.equal(pace.limit(100), 3)
+  pace.record(size, 100, 200)
+  assert.equal(pace.limit(200), 4)
+  pace.record(size, 1500, 1700)
+  assert.equal(pace.limit(1700), 1)
+  pace.record(size, 100, 1800)
+  assert.equal(pace.limit(1800), 2)
+  pace.record(0, 50, 1850)
+  assert.equal(pace.limit(1850), 1)
+  assert.equal(pace.limit(18000), 2)
+})
+
+test('two vertical moves prepare the second known photo without decoding it, then reverse immediately', async t => {
+  const { galleryPreloader } = await server.ssrLoadModule('/src/utils/viewer/preload.ts')
+  const { indexPosts } = await server.ssrLoadModule('/src/utils/viewer/posts.ts')
+  const posts = ['a', 'b', 'c', 'd', 'e'].map(id => ({ id, postName: id, url: 'https://images.example/follow-' + id + '.jpg' }))
+  const catalog = indexPosts(posts)
+  const window = galleryPreloader()
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const requests = []
+  t.mock.method(globalThis, 'fetch', async url => {
+    requests.push(url)
+    return new Response(TINY_JPEG)
+  })
+  t.after(() => { window.clear(); photos.clearIdlePhotos() })
+  window.sync(catalog, 2, 1, true, posts[4], 'posts')
+  t.mock.timers.tick(100)
+  await flush()
+  assert.deepEqual(requests, [])
+  window.setIdle(true)
+  await flush()
+  assert.deepEqual(requests, [posts[4].url])
+  assert.equal(photos.photoPixels(posts[4].url), undefined)
+  window.sync(catalog, 2, 1, true, posts[0], 'posts')
+  t.mock.timers.tick(100)
+  await flush()
+  assert.deepEqual(requests, [posts[4].url, posts[0].url])
+  assert.equal((await nextPhoto(posts[4].url)).kind, 'native')
+  assert.equal(requests.length, 2)
+})
+
+test('a new foreground image takes just one of four active slots when the window slows', async t => {
+  const { createPhotoCache } = await server.ssrLoadModule('/src/utils/photo/cache.ts')
+  const { createPhotoScheduler } = await server.ssrLoadModule('/src/utils/photo/scheduler.ts')
+  const cache = createPhotoCache(1024)
+  const pump = createPhotoScheduler(cache, async entry => ({ kind: 'native', src: entry.url }), 2)
+  const files = Array.from({ length: 4 }, (_, i) => cache.recentEntry('https://images.example/four-' + i + '.jpg'))
+  const aborted = []
+  const gate = Promise.withResolvers()
+  t.after(() => gate.resolve())
+  t.mock.method(globalThis, 'fetch', async (url, { signal }) => {
+    if (url.includes('four-')) await Promise.race([gate.promise, new Promise((_, reject) => {
+      signal.addEventListener('abort', () => { aborted.push(url); reject(signal.reason) })
+    })])
+    return new Response(TINY_JPEG)
+  })
+  files.forEach((file, index) => { file.galleryOrder = index; file.galleryLimit = 4 })
+  pump()
+  await flush()
+  assert.ok(files.every(file => file.fileAbort))
+  for (const file of files) file.galleryLimit = 1
+  const current = cache.recentEntry('https://images.example/new-choice.jpg')
+  current.listeners.set(() => {}, grid.PHOTO_PRIORITY.lightbox)
+  pump()
+  await flush()
+  assert.equal(current.result.kind, 'native')
+  assert.deepEqual(aborted, [files[3].url])
+})
+
+test('expanding from one to four transfers accounts for the first file’s existing reservation', async t => {
+  const { createPhotoCache } = await server.ssrLoadModule('/src/utils/photo/cache.ts')
+  const { createPhotoScheduler } = await server.ssrLoadModule('/src/utils/photo/scheduler.ts')
+  const cache = createPhotoCache(1024)
+  // The first transfer keeps 24 bytes. The other three share 48 bytes,
+  // so each 17-byte JPEG exceeds its speculative allowance by one byte.
+  const pump = createPhotoScheduler(cache, async entry => ({ kind: 'native', src: entry.url }), 2, 24)
+  const gate = Promise.withResolvers()
+  t.after(() => gate.resolve())
+  const files = Array.from({ length: 4 }, (_, i) => cache.recentEntry('https://images.example/budget-' + i + '.jpg'))
+  const fetch = t.mock.method(globalThis, 'fetch', async () => {
+    await gate.promise
+    return new Response(TINY_JPEG)
+  })
+  files[0].galleryOrder = 0
+  files[0].galleryLimit = 1
+  pump()
+  await flush()
+  assert.equal(fetch.mock.callCount(), 1)
+  files.forEach((file, index) => { file.galleryOrder = index; file.galleryLimit = 4 })
+  pump()
+  await flush()
+  assert.equal(fetch.mock.callCount(), 4)
+  gate.resolve()
+  await flush()
+  assert.equal(files[0].cached.file.size, TINY_JPEG.length)
+  assert.ok(files.slice(1).every(file => !file.cached && !file.browserOnly))
+  const active = cache.recentEntry(files[1].url)
+  active.listeners.set(() => {}, grid.PHOTO_PRIORITY.lightbox)
+  pump()
+  await flush()
+  assert.equal(active.result.kind, 'native')
+  assert.equal(fetch.mock.callCount(), 5)
 })

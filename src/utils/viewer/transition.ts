@@ -64,3 +64,42 @@ export async function morphPhoto(
     release()
   }
 }
+
+export const swipeTiming = { duration: 240, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' }
+
+// A paused document timeline must not retain the outgoing media. Normal
+// completion or cancellation releases it immediately.
+export async function finishSwipe(animations: Animation[]) {
+  let deadline: ReturnType<typeof setTimeout> | undefined
+  try {
+    await Promise.race([
+      Promise.allSettled(animations.map(animation => animation.finished)),
+      new Promise<void>(resolve => { deadline = setTimeout(resolve, swipeTiming.duration + 80) })
+    ])
+  } finally {
+    clearTimeout(deadline)
+  }
+}
+
+// During a drag the grid is already visible. Animate the actual fitted
+// surface, including tiled overviews, without a document snapshot or decode.
+export function returnDraggedPhoto(card: HTMLElement, center: boolean) {
+  if (reducedMotion()) return []
+  const photo = document.querySelector<HTMLElement>('[data-photo].visible.fit')
+  const track = photo?.closest<HTMLElement>('.img-wrap')
+  const overlay = track?.closest<HTMLElement>('.overlay')
+  if (!photo || !track || !overlay || !photo.offsetWidth || !photo.offsetHeight) return []
+  const rect = card.getBoundingClientRect()
+  if (!rect.width || !rect.height) return []
+  const dx = rect.left + rect.width / 2 - track.clientWidth / 2
+  const dy = (center ? innerHeight / 2 : rect.top + rect.height / 2) - track.clientHeight / 2
+  const scale = Math.min(rect.width / photo.offsetWidth, rect.height / photo.offsetHeight)
+  const timing: KeyframeAnimationOptions = { ...swipeTiming, fill: 'forwards' }
+  return [
+    track.animate([
+      { transform: track.style.transform },
+      { transform: `translate3d(${dx}px,${dy}px,0) scale(${scale})` }
+    ], timing),
+    overlay.animate([{ backgroundColor: getComputedStyle(overlay).backgroundColor }, { backgroundColor: 'transparent' }], timing)
+  ]
+}

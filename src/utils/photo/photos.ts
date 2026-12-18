@@ -1,6 +1,7 @@
 import { createPhotoCache, releaseResult, type Entry, type Photo, type LargePhoto } from './cache'
 import { createPhotoScheduler, decodeQueue, priority } from './scheduler'
 import { readFile } from './file'
+import { createTransferPace } from './pace'
 import { readable } from 'svelte/store'
 import { dropSource } from '../actions'
 import { checkAbort, loadBrowserImage, makeOverview, resizedJpeg, type BrowserPhoto } from './browser'
@@ -23,7 +24,7 @@ const CACHE_BYTES = (touchDevice ? 24 : 64) * 1024 * 1024
 const cache = createPhotoCache(CACHE_BYTES)
 const { entries, recentEntry } = cache
 export const clearIdlePhotos = cache.clearIdlePhotos
-const schedulePump = createPhotoScheduler(cache, prepare, touchDevice ? 2 : 3)
+const schedulePump = createPhotoScheduler(cache, prepare, touchDevice ? 2 : 3, Math.floor(CACHE_BYTES / 3))
 
 // A soft budget for live grid surfaces. Visible cards always take precedence.
 export const ACTIVE_PIXELS = (touchDevice ? 24 : 48) * 1024 * 1024
@@ -293,25 +294,173 @@ export function photoDisplayError(url: string, src: string) {
   schedulePump()
 }
 
-// Prepare one neighbour at a time through the normal queues. A real card
-// or viewer can take over the job. Once ready it shares the idle cache
-// budget instead of pinning another original for the entire visit.
-export function warmPhoto(url: string, signal: AbortSignal) {
-  if (signal.aborted || !/^https?:\/\//i.test(url) || entries.get(url)?.result) return
+// A native or worker result may only be a Blob URL. Decode the display
+// surface too and retain it until the neighbour changes or takes over.
+export function warmPhoto(url: string, signal: AbortSignal, level = PHOTO_PRIORITY.landing - 0.1,
+  measure?: Entry['measure']) {
+  if (signal.aborted || !/^https?:\/\//i.test(url)) return
   const entry = recentEntry(url)
-  return new Promise<void>(resolve => {
+  if (measure) entry.measure = measure
+  return new Promise<boolean>(resolve => {
+    let image: HTMLImageElement | undefined
     const finish = () => {
       signal.removeEventListener('abort', finish)
-      entry.listeners.delete(ready)
+      if (image) dropSource(image)
+      if (entry.measure === measure) entry.measure = undefined
+      if (entry.listeners.delete(ready)) entry.warmers = (entry.warmers ?? 1) - 1
       if (!entry.listeners.size && entry.result?.kind === 'error') releaseResult(entry)
       schedulePump(entry)
-      resolve()
+      resolve(false)
     }
-    const ready = (photo: Photo | null) => { if (photo) finish() }
+    const ready = (photo: Photo | null) => {
+      if (image) dropSource(image)
+      image = undefined
+      if (!photo) return
+      if (photo.kind === 'error') return finish()
+      if (photo.kind === 'browser') return resolve(true)
+      image = new Image()
+      image.referrerPolicy = 'no-referrer'
+      image.decoding = 'async'
+      image.src = photo.src
+      const surface = image
+      void surface.decode().then(() => {
+        if (image === surface) resolve(true)
+      }, () => {
+        if (image === surface) resolve(false)
+      })
+    }
     signal.addEventListener('abort', finish, { once: true })
-    entry.listeners.set(ready, 0.95)
-    schedulePump()
+    entry.warmers = (entry.warmers ?? 0) + 1
+    entry.listeners.set(ready, level)
+    if (entry.result) ready(entry.result)
+    else schedulePump()
   })
+}
+
+// Keep overlap across swipes. Only the nearest two and one behind own
+// display surfaces. More distant files compete for the normal idle cache.
+export function createGalleryWindow() {
+  const warm = new Map<string, AbortController>()
+  const files = new Set<string>()
+  let timer: ReturnType<typeof setTimeout> | undefined
+
+  const pace = createTransferPace()
+  const decoded = new Set<string>()
+  let forward: string[] = []
+  let far: string[] = []
+  let idle = false
+  let armed = false
+  let secondPost: string | undefined
+  let followingPosts = false
+
+  function measure(bytes: number, ms: number) {
+    pace.record(bytes, ms)
+    capacity()
+  }
+
+  function release(url: string) {
+    const entry = entries.get(url)
+    if (entry) {
+      entry.galleryOrder = undefined
+      entry.galleryLimit = undefined
+      if (entry.measure === measure) entry.measure = undefined
+      schedulePump(entry)
+    }
+    files.delete(url)
+  }
+
+  function capacity() {
+    const available = idle && forward.every(url => decoded.has(url))
+    const limit = available ? pace.limit() : 1
+    // Do not discard overlapping transfers just because a finger touched
+    // the screen. New work outside the basic window needs fresh evidence.
+    const targets = far.slice(0, limit === 4 ? 6 : 3)
+    if (secondPost && (followingPosts ? limit >= 2 : limit >= 3) && !targets.includes(secondPost))
+      targets.splice(followingPosts ? 0 : targets.length, 0, secondPost)
+    if (armed) {
+      for (let order = targets.length - 1; order >= 0; order--) {
+        const url = targets[order]
+        if (files.has(url) || !/^https?:\/\//i.test(url)) continue
+        files.add(url)
+        const entry = recentEntry(url)
+        if (!entry.cached && !entry.result && !entry.browserOnly) {
+          entry.galleryOrder = order
+          entry.measure = measure
+        }
+      }
+    }
+    for (const url of files) {
+      const entry = entries.get(url)
+      if (entry?.galleryOrder === undefined) continue
+      const order = targets.indexOf(url)
+      if (order < 0 && !entry.fileAbort) {
+        release(url)
+        continue
+      }
+      if (order >= 0) entry.galleryOrder = order
+      entry.galleryLimit = limit
+    }
+    if (files.size) schedulePump()
+  }
+
+  function setIdle(value: boolean) {
+    idle = value
+    capacity()
+  }
+
+  function update(ahead: string[], behind?: string, options: {
+    ready?: boolean; extra?: string; intent?: 'posts' | 'images'
+  } = {}) {
+    const { ready = true, extra, intent } = options
+    clearTimeout(timer)
+    armed = false
+    forward = ahead.slice(0, 2)
+    const near = behind ? [...forward, behind] : forward
+    far = ahead.slice(2, 8).filter(url => !near.includes(url))
+    secondPost = extra && !near.includes(extra) ? extra : undefined
+    followingPosts = intent === 'posts'
+    for (const [url, controller] of warm) {
+      if (near.includes(url)) continue
+      const entry = entries.get(url)
+      if (entry?.fileAbort && far.includes(url)) {
+        entry.galleryOrder = far.indexOf(url)
+        files.add(url)
+      }
+      controller.abort()
+      warm.delete(url)
+      decoded.delete(url)
+    }
+    for (const url of files) {
+      if (!far.includes(url) && url !== secondPost) release(url)
+    }
+
+    function decode(url: string, index: number) {
+      if (warm.has(url)) return
+      const controller = new AbortController()
+      warm.set(url, controller)
+      const level = index === 0 ? PHOTO_PRIORITY.landing - 0.1 : PHOTO_PRIORITY.visible - 0.1
+      void warmPhoto(url, controller.signal, level, measure)?.then(success => {
+        if (!success || controller.signal.aborted) return
+        decoded.add(url)
+        capacity()
+      })
+    }
+    // The previous image and a file entering the decode window may
+    // already be live. Claim them before the scheduler releases them.
+    near.forEach((url, index) => {
+      const entry = entries.get(url)
+      if (entry?.result || entry?.fileAbort || entry?.task) decode(url, index)
+    })
+    capacity()
+    if (!ready || (!near.length && !secondPost)) return
+    if (forward.length) decode(forward[0], 0)
+    timer = setTimeout(() => {
+      near.forEach(decode)
+      armed = true
+      capacity()
+    }, intent ? 40 : 100)
+  }
+  return { update, setIdle, measure }
 }
 
 export function watchPhoto(url: string, priority = 0, targetWidth?: number) {

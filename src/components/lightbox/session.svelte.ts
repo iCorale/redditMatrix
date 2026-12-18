@@ -8,7 +8,7 @@ import type { Layout } from '@utils/photo/window'
 import { createReturnAnchor, focusCard, scrollToCard } from '@utils/feed/return'
 import { waitForScreen } from '@utils/feed/landing'
 import { holdWheelUntilQuiet } from '@utils/feed/scroll'
-import { canMorph, morphPhoto } from '@utils/viewer/transition'
+import { canMorph, finishSwipe, morphPhoto, returnDraggedPhoto } from '@utils/viewer/transition'
 
 export type Viewer = typeof import('@components/Lightbox.svelte').default
 
@@ -48,6 +48,11 @@ export function createViewerSession(grid: ViewerGrid) {
   let openedIndex = $state(-1)
   let openedInView = false
   let viewVersion = 0
+  let returning: Animation[] = []
+  function cancelReturn() {
+    for (const animation of returning) animation.cancel()
+    returning = []
+  }
   const viewer = useNavigation().viewerHistory(onHistoryChange)
   let restoreId = $state(viewer.current())
 
@@ -132,10 +137,16 @@ export function createViewerSession(grid: ViewerGrid) {
 
   async function openLightbox(index: number) {
     if (!viewer.sameFeed() || feed.mode !== 'idle') return
+    const version = ++viewVersion
+    if (returning.length) {
+      cancelReturn()
+      hideViewer()
+      await tick()
+      if (version !== viewVersion) return
+    }
     highlight()
     returnAnchor.release()
     grid.cancelJump()
-    const version = ++viewVersion
     // Do not create a history entry until the viewer is ready. A second click,
     // Back, Escape or a different grid takes precedence over an in-flight import.
     if (!Lightbox) {
@@ -189,12 +200,12 @@ export function createViewerSession(grid: ViewerGrid) {
     })
   }
 
-  async function morphBack(idx: number, initial: number, version: number) {
+  async function morphBack(idx: number, initial: number, version: number, dragged: boolean) {
     const card = document.getElementById(`card-${idx}`)
     if (!card) return false
     const from = document.querySelector<HTMLImageElement>('img[data-photo].fit')
-    if (grid.catalog.first(idx) !== lightboxIndex || !canMorph(from, !!grid.catalog.media[lightboxIndex].embedUrl)) return false
-    await morphPhoto(from, async () => {
+    if (grid.catalog.first(idx) !== lightboxIndex) return false
+    const swap = async () => {
       if (version !== viewVersion) return
       hideViewer()
       await tick()
@@ -210,7 +221,19 @@ export function createViewerSession(grid: ViewerGrid) {
       grid.refresh()
       await tick()
       return document.querySelector<HTMLImageElement>(`#card-${idx} img`)
-    })
+    }
+    if (dragged) {
+      const rect = card.getBoundingClientRect()
+      returning = returnDraggedPhoto(card, idx !== initial && (rect.top < 0 || rect.bottom > innerHeight))
+      if (!returning.length) return false
+      await finishSwipe(returning)
+      if (version !== viewVersion) return true
+      await swap()
+      if (version === viewVersion) cancelReturn()
+    } else {
+      if (!canMorph(from, !!grid.catalog.media[lightboxIndex].embedUrl)) return false
+      await morphPhoto(from, swap)
+    }
     return true
   }
 
@@ -240,9 +263,11 @@ export function createViewerSession(grid: ViewerGrid) {
     await tick()
     const offset = moved ? destination.top + (destination.height - innerHeight) / 2 : 0
     if (version !== viewVersion) return
-    await waitForScreen(grid.layout(), offset + grid.top, 120, () => version === viewVersion)
+    // A right drag already reveals the grid. Don't freeze the released
+    // photo while unrelated cards finish loading.
+    if (request?.gesture !== 'drag') await waitForScreen(grid.layout(), offset + grid.top, 120, () => version === viewVersion)
     if (version !== viewVersion) return
-    if (await morphBack(idx, initial, version)) {
+    if (await morphBack(idx, initial, version, request?.gesture === 'drag')) {
       if (version === viewVersion) {
         highlight(idx)
         grid.schedule()
@@ -276,6 +301,7 @@ export function createViewerSession(grid: ViewerGrid) {
   }
 
   onDestroy(() => {
+    cancelReturn()
     viewVersion++
     clearTimeout(flashTimer)
     returnAnchor.release()

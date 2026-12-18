@@ -14,7 +14,8 @@
   import Caption from './lightbox/Caption.svelte'
   import Navigation from './lightbox/Navigation.svelte'
   import { createViewerHints } from './lightbox/hints.svelte'
-  import { prepareNeighbors } from '@utils/viewer/preload'
+  import { createClipQueue, watchPlayback, type PlaybackBudget } from '@utils/viewer/clipQueue'
+  import { savingData, clipFrame, galleryPreloader, prepareNeighbor, type ClipFrame } from '@utils/viewer/preload'
 
   import { getRedgifsMedia, peekRedgifsMedia, redgifsSlug, sharpCover } from '@utils/api'
   import Slide from './lightbox/Slide.svelte'
@@ -26,6 +27,7 @@
   import { createWheel } from '@utils/viewer/wheel'
   import { viewerShortcut } from '@utils/viewer/keyboard'
   import { createViewerTouch } from '@utils/viewer/touch.svelte'
+  import { swipeTiming } from '@utils/viewer/transition'
   import { lockViewer } from '@utils/viewer/modal'
   import { createPhotoZoom } from '@utils/viewer/photoZoom.svelte'
   import { fittedPhoto } from '@utils/viewer/zoom'
@@ -212,20 +214,43 @@
     }
   })
 
+  let lastMove = ''
+  let intent = $state<'posts' | 'images'>()
   let imageDirection = $state<1 | -1>(1)
   let postDirection = $state<1 | -1>(1)
 
-  function go(index: number) {
+  function go(index: number, animateVideo: boolean) {
     touch.resetTap()
     const previous = currentIndex
     const previousPost = postIndex
+    const wasReady = player?.status.ready
     // A closing session can reject a move. Its keyed image then stays
     // mounted and will never fire another load event.
     if (!onindexchange(index)) return false
+    const leaving = posts[previous]
+    const target = posts[index]
+    const transfer = clips.take(target.id, !!player && soundOn && !wasReady && !promoted)
+    // Keep the previously authorized element available for Safari. Its
+    // source is released by VideoPlayer as soon as we promote the new one.
+    if (!transfer || !soundOn) soundFallback = undefined
+    else if (!soundFallback || wasReady) soundFallback = player?.surface()
+    const animate = leaving.embedUrl && animateVideo
+    const keepSurface = animate && !soundFallback && player && player.surface().readyState >= 2 && (!target.embedUrl || transfer)
+    departing = keepSurface ? player?.releaseSurface() : undefined
+    outgoing = animate && !departing ? clipFrame(leaving.id, player?.surface()) ?? incoming : undefined
+    // Capture before changing promoted, which also changes player.surface().
+    const previousFrame = returning
+    returning = leaving.embedUrl ? outgoing ?? clipFrame(leaving.id, player?.surface()) : undefined
+    if (transfer || !player || !soundOn || !target.embedUrl) promoted = transfer
+    incoming = warmed?.id === target.id ? warmed : previousFrame?.id === target.id ? previousFrame : undefined
     if (catalog.postOf[index] !== previousPost) {
       postDirection = catalog.postOf[index] > previousPost ? 1 : -1
       imageDirection = 1
     } else imageDirection = index > previous ? 1 : -1
+    const axis = catalog.postOf[index] === previousPost ? 'images' : 'posts'
+    const move = axis + (axis === 'images' ? imageDirection : postDirection)
+    intent = lastMove === move ? axis : undefined
+    lastMove = move
     if (clean || (!finePointer && posts[index]?.embedUrl)) reveal()
     imgLoaded = false
     zoomOut()
@@ -263,6 +288,30 @@
     },
     idAt(index: number) { return posts[index]?.id ?? null },
     go, close, hitEdge,
+    settle(axis: 'x' | 'y', from: number, to: number) {
+      if (!scrollContainer) return []
+      const target = to ? `translate3d(${to}px,0,0) scale(0.72)` : 'none'
+      const animations = [scrollContainer.animate([
+        { transform: scrollContainer.style.transform }, { transform: target }
+      ], swipeTiming)]
+      if (axis === 'y') {
+        // WebKit can black out transformed videos. Move the separate
+        // native surfaces on the same document timeline as the track.
+        for (const layer of overlayEl.querySelectorAll<HTMLElement>('.media-layer')) {
+          const end = Number(layer.dataset.exit ?? 0)
+          animations.push(layer.animate([
+            { top: (from + end) + 'px', bottom: -(from + end) + 'px' },
+            { top: end + 'px', bottom: -end + 'px' }
+          ], swipeTiming))
+        }
+      } else if (pager.revealing || to) {
+        animations.push(overlayEl.animate([
+          { backgroundColor: `rgb(0 0 0 / ${pager.fade})` },
+          { backgroundColor: to ? 'transparent' : 'black' }
+        ], swipeTiming))
+      }
+      return animations
+    },
     toggleChrome() { chromeHidden = !chromeHidden }
   }
   const zoom = createPhotoZoom(view)
@@ -278,21 +327,99 @@
   const { pager, swipeStart, swipeMove, swipeEnd, cancelTouch } = touch
 
   // Derive the actual neighbours so unrelated appends leave work in flight.
-  const nextImage = $derived.by(() => {
-    const index = view.neighbor('x', imageDirection)
-    return index === null ? undefined : posts[index]
-  })
+  const galleryWindow = galleryPreloader()
+  onDestroy(galleryWindow.clear)
   const nextPost = $derived.by(() => {
     const index = view.neighbor('y', postDirection)
     return index === null ? undefined : posts[index]
   })
-  $effect(() => {
-    if (!pageVisible || isZoomed || pager.moving || (embedUrl ? !player?.status.ready : !imgLoaded)) return
-    return prepareNeighbors(nextImage, nextPost)
+  const secondPost = $derived.by(() => {
+    const index = catalog.resume(postIndex + 2 * postDirection, opened)
+    return index === null ? undefined : posts[index]
   })
+  let departing = $state.raw<HTMLVideoElement>()
+  const exitOffset = $derived(-postDirection * viewH)
+  function mountDeparture(host: HTMLDivElement, node: HTMLVideoElement) {
+    host.append(node)
+    return { destroy() {
+      node.remove()
+      node.removeAttribute('src')
+      node.load()
+    } }
+  }
+  let preparedPost = $state<string>()
+  let returning = $state.raw<ClipFrame>()
+  let preparedClip = $state<string>()
+  const clips = createClipQueue(frame => { warmed = frame }, id => { preparedClip = id })
+  onDestroy(clips.clear)
+  let promoted = $state.raw<HTMLVideoElement>()
+  let soundFallback: HTMLVideoElement | undefined
+  function restoreSoundPlayer(node: HTMLVideoElement) {
+    if (!soundFallback || promoted !== node || !soundOn) return false
+    incoming = clipFrame(current.id, node) ?? incoming
+    promoted = soundFallback
+    soundFallback = undefined
+    return true
+  }
+  let warmed = $state.raw<ClipFrame>()
+  let outgoing = $state.raw<ClipFrame>()
+  let incoming = $state.raw<ClipFrame>()
+  const canWarm = $derived(pageVisible && !isZoomed && !pager.dismissing &&
+    (embedUrl ? playback === 'iframe' || player?.status.metadata || player?.status.ready : !!photo && photo.kind !== 'error'))
+  let buffer = $state<PlaybackBudget>('blocked')
+  let spareBuffer = $state(false)
+  const budget = $derived(embedUrl && playback !== 'iframe' ? buffer : undefined)
+  $effect(() => {
+    if (canWarm && player && embedUrl && player.status.ready)
+      return watchPlayback(player.surface(), (value, spare) => {
+        buffer = value
+        spareBuffer = spare
+      })
+    buffer = 'blocked'
+    spareBuffer = false
+  })
+  const canPreparePhoto = $derived(canWarm && budget !== 'blocked')
+  $effect(() => {
+    if (canPreparePhoto) return prepareNeighbor(nextPost, {
+      measure: galleryWindow.measure,
+      ready: id => { preparedPost = id }
+    })
+  })
+  const swipeTarget = $derived(pager.verticalTarget == null ? undefined : posts[pager.verticalTarget])
+  $effect(() => {
+    if (!pageVisible || isZoomed || pager.dismissing || savingData()) clips.clear()
+    else if (swipeTarget?.embedUrl) {
+      const extra = swipeTarget === nextPost && budget === 'healthy' ? secondPost : undefined
+      clips.sync(swipeTarget, extra, 'swipe')
+    } else if (embedUrl && playback !== 'iframe' && !player?.status.ready && !videoError) {
+      clips.sync(nextPost, undefined, 'pending')
+    } else if (!canWarm || videoError) clips.clear()
+    else clips.sync(nextPost, !soundOn || spareBuffer ? secondPost : undefined, budget, spareBuffer)
+  })
+  $effect(() => {
+    if (!pageVisible || isZoomed || pager.dismissing || budget === 'blocked') galleryWindow.clear()
+    else galleryWindow.sync(catalog, currentIndex, imageDirection, !!canPreparePhoto, budget === 'limited' ? undefined : secondPost, intent)
+  })
+  $effect(() => {
+    const currentReady = embedUrl ? player?.status.ready : imgLoaded
+    const settled = !pager.moving || (pager.entering && !!intent)
+    const nearReady = !nextPost || preparedPost === nextPost.id || preparedClip === nextPost.id
+    galleryWindow.setIdle(!!canPreparePhoto && budget !== 'limited' && !!currentReady && settled && nearReady)
+  })
+  $effect(() => {
+    if (!pager.entering) {
+      departing = undefined
+      outgoing = undefined
+    }
+    if (player?.status.ready || videoError) incoming = undefined
+  })
+  const sideId = $derived(pager.side == null ? undefined : posts[pager.side]?.id)
+  const sideFrame = $derived(sideId && (outgoing?.id === sideId ? outgoing : warmed?.id === sideId ? warmed : returning?.id === sideId ? returning : undefined))
+  const showFrame = $derived(incoming && incoming.id === current?.id && !player?.status.ready && !videoError)
+  const movingVideo = $derived(pager.verticalOffset !== null && player?.status.ready)
 
-  // One indicator spans URL resolution and first-frame decoding. A cached
-  // slide or a fast flick never paints a spinner over the transition.
+  // The slide lasts longer than the feedback delay. Count only time spent
+  // waiting on a stationary slide, including resolution and first-frame decode.
   const pendingMedia = $derived(embedUrl
     ? playback !== 'iframe' && !videoError && !player?.status.ready
     : !imgLoaded && photo?.kind !== 'error')
@@ -300,7 +427,7 @@
   $effect(() => {
     const id = current?.id
     spinnerFor = undefined
-    if (!id || !pendingMedia || !pageVisible) return
+    if (!id || !pendingMedia || !pageVisible || pager.moving) return
     const timer = setTimeout(() => { spinnerFor = id }, 220)
     return () => clearTimeout(timer)
   })
@@ -458,7 +585,6 @@
   class:has-timeline={playback === 'video' && !videoError}
   class:chrome-off={chromeOff || draggingTimeline}
   class:idle={chromeHidden && finePointer}
-  class:settling={pager.settling}
   role="dialog"
   aria-modal="true"
   aria-label={title || '查看图片'}
@@ -544,7 +670,7 @@
     role="presentation"
     class:zoomed={isZoomed}
     class:panning={zoom.panning}
-    class:settling={pager.settling}
+    class:settling={pager.entering || pager.springing}
     style={pager.stageStyle}
     bind:this={scrollContainer}
     onscroll={onPanScroll}
@@ -558,14 +684,20 @@
     onpointerup={panEnd}
     onpointercancel={panEnd}
   >
-    {#if pager.side != null && posts[pager.side]}
+    {#if !departing && pager.side != null && posts[pager.side]}
       <div class="page" aria-hidden="true" style:transform={pager.sideShift}>
         {#key posts[pager.side].id}
-          <Slide item={posts[pager.side]} width={viewW} height={viewH} />
+          {#if sideFrame}
+            <canvas class="slide" use:drawOverview={sideFrame.canvas}></canvas>
+          {:else}
+            <Slide item={posts[pager.side]} width={viewW} height={viewH} />
+          {/if}
         {/key}
       </div>
     {/if}
-    {#if embedUrl && (pager.moving || playback === 'iframe')}
+    {#if showFrame && incoming}
+      <canvas class="slide" use:drawOverview={incoming.canvas}></canvas>
+    {:else if embedUrl && ((pager.moving && !movingVideo) || playback === 'iframe')}
       {#if posterUrl}
         <img class="slide" use:releaseImage src={posterUrl} alt="" referrerpolicy="no-referrer" />
       {/if}
@@ -624,9 +756,17 @@
       {/if}
     {/if}
   </div>
+  {#if departing}
+    {#key departing}
+      <div class="media-layer departing" aria-hidden="true" data-exit={exitOffset}
+        style:top={exitOffset + 'px'} style:bottom={-exitOffset + 'px'} use:mountDeparture={departing}></div>
+    {/key}
+  {/if}
   {#if embedUrl && playback !== 'iframe'}
-    <div class="media-layer" class:concealed={pager.moving}>
-      <VideoPlayer bind:this={player} {soundOn} {rateLocked} rate={rateLocked ? 2 : rate}
+    <div class="media-layer" class:concealed={showFrame || (pager.moving && !movingVideo)}
+      style:top={(pager.verticalOffset ?? 0) + 'px'}
+      style:bottom={-(pager.verticalOffset ?? 0) + 'px'}>
+      <VideoPlayer bind:this={player} ondenied={restoreSoundPlayer} {promoted} {soundOn} {rateLocked} rate={rateLocked ? 2 : rate}
         {videoUrl} {posterUrl} {current} currentIndex={offset + postIndex} count={offset + catalog.count} {done}
         aspectWidth={current?.width ?? 0}
         aspectHeight={current?.height ?? 0}
@@ -678,7 +818,6 @@
     justify-content: center;
     cursor: default;
     touch-action: none;
-    &.settling { transition: background-color 0.24s var(--ease-out); }
     overscroll-behavior: none;
     outline: none;
     /* 视频在这一层里面。给它做淡入或位移，iPhone 上画面会黑。 */
@@ -735,6 +874,10 @@
     align-items: center;
     justify-content: center;
 
+    &.departing {
+      pointer-events: none;
+      :global(video) { display: block; object-fit: contain; max-width: 100%; max-height: 100%; }
+    }
     &.concealed {
       visibility: hidden;
       pointer-events: none;
@@ -751,10 +894,6 @@
     overflow: visible;
     cursor: default;
     overscroll-behavior: none;
-
-    &.settling {
-      transition: transform 0.24s var(--ease-out);
-    }
 
     // Zoomed: allow native scroll. Use flex-start so scroll coords begin at 0
     // (justify-content:center with overflow clips the start of the scroll range).
@@ -803,7 +942,7 @@
       cursor: grabbing;
     }
 
-    img.slide:not(.fit) {
+    img.slide:not(.fit), canvas.slide {
       opacity: 1;
       width: 100%;
       height: 100%;

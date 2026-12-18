@@ -1,5 +1,6 @@
 import { tick } from 'svelte'
 import { reducedMotion } from '../motion'
+import { finishSwipe } from './transition'
 import { swipe, swipeAxis } from './gestures'
 
 type Axis = 'x' | 'y'
@@ -20,29 +21,27 @@ export interface PagerView {
   readonly height: number
   neighbor(axis: Axis, dir: Direction): number | null
   idAt(index: number): string | null
-  go(index: number): boolean
+  go(index: number, animateVideo: boolean): boolean
   close(gesture: 'drag' | 'wheel'): void
   hitEdge(direction: Direction): void
   markGesture(): void
+  settle(axis: Axis, from: number, to: number): Animation[]
 }
 
 // One animation owns the track. A successful gesture commits navigation
 // before the animation starts, so interruption only cancels visual work.
 export function createPager(view: PagerView) {
   let motion = $state.raw<Motion | null>(null)
-  let settling = $state(false)
-  let frame = 0
-  let timer: ReturnType<typeof setTimeout> | undefined
+  let animations: Animation[] = []
   let version = 0
   let neighbors: { prev: Target | null; next: Target | null } | null = null
 
   function reset() {
     version++
-    cancelAnimationFrame(frame)
-    clearTimeout(timer)
+    for (const animation of animations) animation.cancel()
+    animations = []
     motion = null
     neighbors = null
-    settling = false
   }
 
   // A prefix may be evicted during a gesture. Relative distances remain
@@ -71,17 +70,13 @@ export function createPager(view: PagerView) {
     motion = next
     await tick()
     if (owner !== version) return
-    // Paint the new current page at the finger's release position first.
-    frame = requestAnimationFrame(() => {
-      if (owner !== version) return
-      frame = requestAnimationFrame(() => {
-        if (owner !== version) return
-        settling = true
-        const distance = gesture ? Math.max(next.distance, view.width * 0.65) : 0
-        motion = { ...next, distance }
-        timer = setTimeout(finish, 240)
-      })
-    })
+    // Explicit keyframes start from the release coordinates without
+    // waiting for two paints to establish a CSS transition.
+    const distance = gesture ? Math.max(next.distance, view.width * 0.65) : 0
+    animations = view.settle(next.axis, next.distance, distance)
+    motion = { ...next, distance }
+    await finishSwipe(animations)
+    finish()
   }
 
   function dismiss(distance: number, gesture: 'drag' | 'wheel') {
@@ -91,10 +86,11 @@ export function createPager(view: PagerView) {
   function move(index: number, axis: Axis, dir: Direction, distance = 0) {
     const from = view.index
     const id = view.idAt(from)
-    if (!id || !view.go(index)) return reset()
     const size = axis === 'x' ? view.width : view.height
+    const remaining = distance + dir * size
+    if (!id || !view.go(index, axis === 'y' && Math.abs(remaining) >= 1 && !reducedMotion())) return reset()
     void animate({
-      phase: 'enter', axis, distance: distance + dir * size,
+      phase: 'enter', axis, distance: remaining,
       side: { id, delta: from - index }, sideSign: dir === 1 ? -1 : 1, revealing: false
     })
   }
@@ -136,7 +132,9 @@ export function createPager(view: PagerView) {
       if (swipeAxis(dx, dy) !== 'x') return cancel()
       if (dx < Math.max(64, view.width * 0.25) && !(dx >= 48 && dx / Math.max(16, elapsed) >= 0.85)) return cancel()
       view.markGesture()
-      return dismiss(distance, 'drag')
+      // Hand the release geometry directly to the card transition.
+      motion = { ...motion, phase: 'dismiss' }
+      return view.close('drag')
     }
     const index = resolve(motion.side)
     if (index != null) {
@@ -154,11 +152,17 @@ export function createPager(view: PagerView) {
 
   return {
     reset, cancel, drag, release, step,
+    get verticalTarget() {
+      return motion?.phase === 'drag' && motion.axis === 'y' && Math.abs(motion.distance) >= 32
+        ? resolve(motion.side) : null
+    },
+    get verticalOffset() { return motion?.axis === 'y' ? motion.distance : null },
     get moving() { return !!motion },
     get dismissing() { return motion?.phase === 'dismiss' },
     get revealing() { return reveal > 0 },
     get fade() { return Math.max(0, 1 - reveal / 0.55) },
-    get settling() { return settling },
+    get springing() { return motion?.phase === 'spring' },
+    get entering() { return motion?.phase === 'enter' },
     get side() { return motion && resolve(motion.side) },
     get sideShift() { return motion ? transform(motion.axis, motion.sideSign * 100 + '%') : '' },
     get stageStyle() {

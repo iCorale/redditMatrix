@@ -22,6 +22,10 @@ export type Entry = {
   fileAbort?: AbortController
   wantPrime?: boolean
   primeOrder?: number
+  galleryOrder?: number
+  galleryLimit?: number
+  measure?: (bytes: number, ms: number) => void
+  warmers?: number
   // Cost after the card unmounts and the decoded pixels are released.
   idleBytes?: number
 }
@@ -53,11 +57,19 @@ export function createPhotoCache(byteBudget: number) {
     return entry
   }
 
-  // Active views own their resources. Only idle entries share this budget.
+  // Keep warmed overviews drawable, but count their optional compressed
+  // originals against the idle budget. A real viewer always retains its file.
   function trim() {
     let bytes = 0, count = 0
     for (const [key, entry] of [...entries].reverse()) {
-      if (entry.listeners.size || entry.task || entry.fileAbort || entry.wantPrime) continue
+      if (entry.task || entry.fileAbort || entry.wantPrime || entry.galleryOrder !== undefined) continue
+      if (entry.listeners.size) {
+        if (entry.warmers === entry.listeners.size && entry.original) {
+          if (bytes + entry.original.size > byteBudget) entry.original = undefined
+          else bytes += entry.original.size
+        }
+        continue
+      }
       if (bytes + storedBytes(entry) > byteBudget) {
         entry.original = undefined
         entry.cached = undefined

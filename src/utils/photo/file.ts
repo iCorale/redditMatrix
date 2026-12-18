@@ -1,7 +1,7 @@
 import { imageSize } from 'image-size'
 import { checkAbort } from './browser'
 
-const MAX_FILE = 48 * 1024 * 1024
+export const MAX_FILE = 48 * 1024 * 1024
 const HEADER_LIMIT = 512 * 1024
 
 // imageSize has already found the JPEG dimensions in this prefix. Walk the
@@ -21,7 +21,8 @@ function isProgressiveJpeg(header: Uint8Array) {
 }
 
 // The byte and header budgets apply only to the optional region decoder.
-export async function readFile(url: string, signal: AbortSignal, cache: RequestCache = 'default') {
+export async function readFile(url: string, signal: AbortSignal, cache: RequestCache = 'default',
+  limit: () => number = () => MAX_FILE) {
   checkAbort(signal)
   const request = new AbortController()
   const abort = () => request.abort()
@@ -29,15 +30,15 @@ export async function readFile(url: string, signal: AbortSignal, cache: RequestC
   const timeout = setTimeout(abort, 45_000)
   try {
     const response = await fetch(url, { signal: request.signal, cache, referrerPolicy: 'no-referrer' })
-    return await readImageBody(response)
+    return await readImageBody(response, limit)
   } finally {
     clearTimeout(timeout)
     signal.removeEventListener('abort', abort)
   }
 }
 
-async function readImageBody(response: Response) {
-  if (!response.ok || !response.body || Number(response.headers.get('content-length')) > MAX_FILE) {
+async function readImageBody(response: Response, limit: () => number) {
+  if (!response.ok || !response.body || Number(response.headers.get('content-length')) > limit()) {
     void response.body?.cancel().catch(() => {})
     throw Error('无法读取分块解码所需的原文件')
   }
@@ -52,7 +53,7 @@ async function readImageBody(response: Response) {
       const { value, done } = await reader.read()
       if (done) break
       length += value.byteLength
-      if (length > MAX_FILE) throw Error('原文件超过分块解码的读取上限')
+      if (length > limit()) throw Error('原文件超过分块解码的读取上限')
       parts.push(value as Uint8Array<ArrayBuffer>)
       if (info) continue
       const amount = Math.min(value.length, HEADER_LIMIT - used)
