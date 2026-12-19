@@ -70,11 +70,40 @@ function release(slot?: Slot) {
 export function createClipQueue(show: (frame?: ClipFrame) => void, ready: (id?: string) => void) {
   let near: Slot | undefined
   let far: Slot | undefined
+  // Only the two closest predictions capture frames or upgrade to auto.
+  // A farther metadata request can move up without a second load().
+  const reserve = new Map<string, Slot>()
+  let tail: Post[] = []
+  function fill() {
+    if (!near || !far || borrowed || near.node.error || far.node.error) return
+    for (const item of tail) {
+      if (reserve.has(item.id) || near.id === item.id || far.id === item.id) continue
+      const src = item.embedUrl && videoSource(item.embedUrl)
+      if (src) reserve.set(item.id, createSlot(item.id, src, 'metadata'))
+    }
+  }
+  function plan(videos: Post[], expand: boolean) {
+    tail = expand ? videos.slice(2, 4) : []
+    for (const [id, slot] of reserve) {
+      if (videos.some(item => item.id === id && item.embedUrl && videoSource(item.embedUrl) === slot.src)) continue
+      release(slot)
+      reserve.delete(id)
+    }
+    fill()
+  }
+  function claim(id: string, src: string) {
+    const slot = reserve.get(id)
+    if (!slot) return
+    reserve.delete(id)
+    if (slot.src === src && !slot.node.error) return slot
+    release(slot)
+  }
   let borrowed = false
   let stop: (() => void) | undefined
   function clear() {
     stop?.()
     stop = undefined
+    plan([], false)
     release(near)
     release(far)
     near = far = undefined
@@ -92,13 +121,14 @@ export function createClipQueue(show: (frame?: ClipFrame) => void, ready: (id?: 
     }
     stop?.()
     stop = undefined
+    tail = []
     const id = next.id
     // The two slots exchange roles without changing their sources. While
     // the finger is down, the borrowed slot wins over a distant prediction.
     if (near?.id !== id || near.src !== src) {
       const previous = near
       const swap = far?.id === id && far.src === src && !far.node.error
-      near = swap ? far : undefined
+      near = swap ? far : claim(id, src)
       if (!swap) release(far)
       borrowed = budget === 'swipe' && !!previous && previous.id !== id && !previous.node.error
       far = borrowed ? previous : undefined
@@ -110,12 +140,13 @@ export function createClipQueue(show: (frame?: ClipFrame) => void, ready: (id?: 
     // A fast second swipe may arrive before the promoted player has a
     // first frame. Keep its existing neighbour without starting new work.
     if (budget === 'pending' && !near) return clear()
-    const healthy = budget === 'healthy' || budget === 'swipe'
+    const healthy = budget === 'healthy' || budget === 'swipe' || budget === 'pending'
     const second = healthy && extra?.embedUrl && videoSource(extra.embedUrl)
     if (far && !borrowed && (far.id !== extra?.id || far.src !== second || !second)) {
       release(far)
       far = undefined
     }
+    if (extra && second && !far) far = claim(extra.id, second)
     if (budget === 'blocked') {
       if (near && near.node.readyState < 2) {
         release(near)
@@ -133,7 +164,7 @@ export function createClipQueue(show: (frame?: ClipFrame) => void, ready: (id?: 
     if (node.preload !== preload) node.preload = preload
     let active = true
     let distant: HTMLVideoElement | undefined
-    // The distant slot can borrow bandwidth, never a third player. Lower
+    // Only the second prediction can borrow extra bandwidth. Lower
     // the hint again after its opening segment. The browser controls bytes.
     const adjustDistant = () => {
       if (!active || !distant) return
@@ -144,7 +175,9 @@ export function createClipQueue(show: (frame?: ClipFrame) => void, ready: (id?: 
     }
     const predict = () => {
       if (!active || !extra || !second || borrowed || node.error) return
+      if (budget === 'pending') return
       far ??= createSlot(extra.id, second, 'metadata')
+      fill()
       if (!distant) {
         distant = far.node
         distant.addEventListener('loadeddata', adjustDistant)
@@ -224,5 +257,8 @@ export function createClipQueue(show: (frame?: ClipFrame) => void, ready: (id?: 
     borrowed = false
     return slot.node
   }
-  return { sync, take, clear }
+  function prepared(item: Post) {
+    return near?.id === item.id && !near.node.error && !!item.embedUrl && near.src === videoSource(item.embedUrl)
+  }
+  return { sync, plan, prepared, take, clear }
 }

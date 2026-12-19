@@ -27,13 +27,13 @@ export function clipFrame(id: string, video?: HTMLVideoElement): ClipFrame | und
 
 export function galleryPreloader() {
   const { update, setIdle, measure } = createGalleryWindow()
-  let previous: { urls: string[]; back?: string; ready: boolean; rapid: boolean; second?: string; intent?: string } | undefined
+  let previous: { urls: string[]; back?: string; ready: boolean; rapid: boolean; posts: string[]; intent?: string } | undefined
   function clear() {
     if (previous) update([])
     previous = undefined
   }
   function sync(catalog: PostIndex, current: number, direction: 1 | -1, ready: boolean,
-    extra: Post | undefined, intent: 'posts' | 'images' | undefined, rapid = false) {
+    extra: Post[], intent: 'posts' | 'images' | undefined, rapid = false) {
     const urls: string[] = []
     let index = current
     for (let step = 0; step < 8; step++) {
@@ -45,14 +45,15 @@ export function galleryPreloader() {
     }
     const other = catalog.image(current, direction === 1 ? -1 : 1)
     const behind = other === null ? undefined : catalog.media[other]
-    const second = intent !== 'images' && extra && !extra.embedUrl ? extra.fullUrl ?? extra.url : undefined
+    const posts = intent === 'images' ? [] : extra.map(item => item.fullUrl ?? item.url)
     const back = behind?.fullUrl ?? behind?.url
     // Appends and unrelated player updates must not restart the lead timer.
-    if (previous && previous.back === back && previous.ready === ready && previous.second === second &&
+    if (previous && previous.back === back && previous.ready === ready && previous.posts.length === posts.length &&
+      posts.every((url, i) => previous?.posts[i] === url) &&
       previous.intent === intent && previous.rapid === rapid && previous.urls.length === urls.length &&
       urls.every((url, i) => previous?.urls[i] === url)) return
-    previous = { urls, back, ready, second, intent, rapid }
-    update(urls, back, { ready, extra: second, intent, rapid })
+    previous = { urls, back, ready, posts, intent, rapid }
+    update(urls, back, { ready, posts, intent, rapid })
   }
   return { sync, clear, setIdle, measure }
 }

@@ -1505,8 +1505,8 @@ test('fast album transfers expand to eight files with at most four concurrent re
   assert.equal(calls.length, 1)
 })
 
-async function clipSequence(t, setup) {
-  const clips = ['one', 'two', 'three', 'four'].map(phoneClip)
+async function clipSequence(t, setup, names = ['one', 'two', 'three', 'four']) {
+  const clips = names.map(phoneClip)
   const { page, open } = await fixture(t, () => [...clips, ...rows(40)], true)
   await page.setViewportSize({ width: 390, height: 844 })
   const requests = []
@@ -1544,7 +1544,7 @@ test('video predictions ignore browser connection preferences and transfer on sw
 })
 
 test('continuous video swipes reuse the second prediction and keep a reverse preview', async t => {
-  const { page, requests, playing } = await clipSequence(t)
+  const { page, requests, playing } = await clipSequence(t, undefined, ['one', 'two', 'three', 'four', 'five'])
   await page.waitForTimeout(800)
   const before = requests.slice()
   await dragViewer(page, [180, 560], [180, 180])
@@ -1554,7 +1554,8 @@ test('continuous video swipes reuse the second prediction and keep a reverse pre
   await playing('three')
   t.diagnostic(JSON.stringify({ before, requests, thirdSwipeMs: Math.round(performance.now() - start) }))
   assert.ok(before.includes('three.mp4'))
-  assert.ok(!before.includes('four.mp4'))
+  assert.ok(before.includes('four.mp4'))
+  assert.ok(!before.includes('five.mp4'))
   assert.equal(requests.filter(name => name === 'three.mp4').length, before.filter(name => name === 'three.mp4').length)
   const layer = page.locator('.overlay')
   const point = clientY => [{ clientX: 180, clientY, identifier: 0 }]
@@ -1858,4 +1859,32 @@ test('photo surfaces survive preview, promotion and a cancelled return', async t
   await overlay.dispatchEvent('touchcancel', { changedTouches: finger(140) })
   await page.waitForSelector('.page', { state: 'detached' })
   assert.ok(await preview.evaluate(node => node === document.querySelector('[data-photo]')))
+})
+
+test('mixed feed prepares a video across two photos and promotes it without a second request', async t => {
+  const { page, open, calls } = await fixture(t, () => [phoneClip('start'), ...rows(2), phoneClip('target'), ...rows(40, 'end')], true)
+  const requests = []
+  await page.addInitScript(() => {
+    const load = HTMLMediaElement.prototype.load
+    HTMLMediaElement.prototype.load = function () {
+      if (this.src.endsWith('target.mp4')) window.mixedTarget ??= this
+      return load.call(this)
+    }
+  })
+  await page.route('**/*.mp4', route => {
+    requests.push(route.request().url().split('/').pop())
+    return route.fulfill({ path: 'tests/browser/green.mp4', contentType: 'video/mp4' })
+  })
+  await open()
+  await page.locator('#card-0 .img').tap()
+  await page.waitForFunction(() => window.mixedTarget?.readyState >= 2)
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  for (const title of ['sky0', 'sky1']) {
+    await dragViewer(page, [180, 560], [180, 170])
+    await page.waitForSelector('[data-photo].visible[alt="' + title + '"]')
+  }
+  await dragViewer(page, [180, 560], [180, 170])
+  await page.waitForFunction(() => document.querySelector('.player video') === window.mixedTarget && !window.mixedTarget.paused)
+  assert.deepEqual(requests, ['start.mp4', 'target.mp4'])
+  assert.equal(calls.length, 1)
 })

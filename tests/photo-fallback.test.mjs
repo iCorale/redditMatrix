@@ -917,10 +917,10 @@ test('viewer transfer estimates ignore tiny hits, back off on stalls and recover
   assert.equal(pace.limit(18000), 2)
 })
 
-test('two vertical moves prepare the second known photo without decoding it, then reverse immediately', async t => {
+test('two vertical moves prepare distinct later photos without decoding them, then reverse immediately', async t => {
   const { galleryPreloader } = await server.ssrLoadModule('/src/utils/viewer/preload.ts')
   const { indexPosts } = await server.ssrLoadModule('/src/utils/viewer/posts.ts')
-  const posts = ['a', 'b', 'c', 'd', 'e'].map(id => ({ id, postName: id, url: 'https://images.example/follow-' + id + '.jpg' }))
+  const posts = ['a', 'b', 'c', 'd', 'e', 'f'].map(id => ({ id, postName: id, url: 'https://images.example/follow-' + id + '.jpg' }))
   const catalog = indexPosts(posts)
   const window = galleryPreloader()
   t.mock.timers.enable({ apis: ['setTimeout'] })
@@ -930,20 +930,20 @@ test('two vertical moves prepare the second known photo without decoding it, the
     return new Response(TINY_JPEG)
   })
   t.after(() => { window.clear(); photos.clearIdlePhotos() })
-  window.sync(catalog, 2, 1, true, posts[4], 'posts')
+  window.sync(catalog, 2, 1, true, [posts[4], posts[4], posts[5]], 'posts')
   t.mock.timers.tick(100)
   await flush()
   assert.deepEqual(requests, [])
   window.setIdle(true)
   await flush()
-  assert.deepEqual(requests, [posts[4].url])
+  assert.deepEqual(requests, [posts[4].url, posts[5].url])
   assert.equal(photos.photoPixels(posts[4].url), undefined)
-  window.sync(catalog, 2, 1, true, posts[0], 'posts')
+  window.sync(catalog, 2, 1, true, [posts[0]], 'posts')
   t.mock.timers.tick(100)
   await flush()
-  assert.deepEqual(requests, [posts[4].url, posts[0].url])
+  assert.deepEqual(requests, [posts[4].url, posts[5].url, posts[0].url])
   assert.equal((await nextPhoto(posts[4].url)).kind, 'native')
-  assert.equal(requests.length, 2)
+  assert.equal(requests.length, 3)
 })
 
 test('a new foreground image takes just one of four active slots when the window slows', async t => {

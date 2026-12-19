@@ -1,3 +1,5 @@
+import { videoSource } from '../videoSource'
+import type { Post } from '../feed/model'
 import type { PostIndex } from './posts'
 import { swipeTiming } from './transition'
 
@@ -38,10 +40,22 @@ export function mediaWindow(catalog: PostIndex, index: number, opened: ReadonlyM
     return dir === 1 ? next : previous
   }
   const at = (i: number | null) => i === null ? undefined : catalog.media[i]
+  // Count posts, not gallery members. Navigation still uses the immediate
+  // neighbours; a media prediction can look past a different kind of post.
+  const rapid = travel.rapid && travel.intent === 'posts'
+  const videos: Post[] = []
+  const photos: Post[] = []
+  for (let step = 1; step <= (rapid ? 8 : 4); step++) {
+    const item = at(catalog.resume(post + travel.posts * step, opened))
+    if (!item) break
+    if (!item.embedUrl) {
+      if (photos.length < (rapid ? 5 : 3)) photos.push(item)
+    } else if (videos.length < (rapid ? 4 : 3) && videoSource(item.embedUrl)) videos.push(item)
+  }
   return {
+    videos, photos,
     current: catalog.media[index], neighbor,
     ahead: at(neighbor('y', travel.posts)),
-    distant: at(catalog.resume(post + travel.posts * 2, opened)),
     catalog, index, travel
   }
 }

@@ -346,7 +346,7 @@ export function createGalleryWindow() {
   let far: string[] = []
   let idle = false
   let armed = false
-  let secondPost: string | undefined
+  let postFiles: string[] = []
   let followingPosts = false
 
   function measure(bytes: number, ms: number) {
@@ -371,8 +371,8 @@ export function createGalleryWindow() {
     // Do not discard overlapping transfers just because a finger touched
     // the screen. New work outside the basic window needs fresh evidence.
     const targets = far.slice(0, limit === 4 ? 6 : 3)
-    if (secondPost && (followingPosts ? limit >= 2 : limit >= 3) && !targets.includes(secondPost))
-      targets.splice(followingPosts ? 0 : targets.length, 0, secondPost)
+    if (limit >= (followingPosts || !far.length ? 2 : 3))
+      targets.splice(followingPosts ? 0 : targets.length, 0, ...postFiles)
     if (armed) {
       for (let order = targets.length - 1; order >= 0; order--) {
         const url = targets[order]
@@ -405,15 +405,15 @@ export function createGalleryWindow() {
   }
 
   function update(ahead: string[], behind?: string, options: {
-    ready?: boolean; extra?: string; rapid?: boolean; intent?: 'posts' | 'images'
+    ready?: boolean; posts?: string[]; rapid?: boolean; intent?: 'posts' | 'images'
   } = {}) {
-    const { ready = true, extra, intent } = options
+    const { ready = true, posts, intent } = options
     clearTimeout(timer)
     armed = false
     forward = ahead.slice(0, 2)
     const near = behind ? [...forward, behind] : forward
     far = ahead.slice(2, 8).filter(url => !near.includes(url))
-    secondPost = extra && !near.includes(extra) ? extra : undefined
+    postFiles = [...new Set(posts)].filter(url => !near.includes(url) && !far.includes(url))
     followingPosts = intent === 'posts'
     for (const [url, controller] of warm) {
       if (near.includes(url)) continue
@@ -427,7 +427,7 @@ export function createGalleryWindow() {
       decoded.delete(url)
     }
     for (const url of files) {
-      if (!far.includes(url) && url !== secondPost) release(url)
+      if (!far.includes(url) && !postFiles.includes(url)) release(url)
     }
 
     function decode(url: string, index: number) {
@@ -448,7 +448,7 @@ export function createGalleryWindow() {
       if (entry?.result || entry?.fileAbort || entry?.task) decode(url, index)
     })
     capacity()
-    if (!ready || (!near.length && !secondPost)) return
+    if (!ready || (!near.length && !postFiles.length)) return
     if (forward.length) decode(forward[0], 0)
     if (options.rapid && intent === 'images' && forward[1]) decode(forward[1], 1)
     timer = setTimeout(() => {

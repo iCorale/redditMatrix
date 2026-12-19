@@ -71,25 +71,37 @@ export function createMediaScheduler(show: (frame?: ClipFrame) => void) {
   function schedule() {
     if (!current) return
     const { window, ready, failed, swipe, dragging, sound, iframe } = current
-    const { ahead, distant, travel, catalog, index } = window
+    const { ahead, videos, photos, travel, catalog, index } = window
+    const [first, second] = videos
     const pending = window.current?.embedUrl && !iframe && !ready && !failed
     const available = !!window.current?.embedUrl || current.photoAvailable
     const eligible = available && !failed && buffer !== 'blocked'
     prepare(eligible ? ahead : undefined)
     const rapidPosts = travel.rapid && travel.intent === 'posts'
     const crossing = dragging && !swipe && prediction?.[2] === 'swipe'
-    if (swipe?.embedUrl && videoSource(swipe.embedUrl)) {
-      predict(swipe, swipe === ahead && buffer === 'healthy' ? distant : undefined, 'swipe', spare, rapidPosts)
+    const preview = swipe?.embedUrl && videoSource(swipe.embedUrl)
+    const room = spare || (buffer === undefined && ready && !iframe)
+    const expand = eligible && room && travel.intent !== 'images'
+    const budget = buffer ?? 'healthy'
+    if (preview && swipe === first && (pending || !available) && clips.prepared(first)) {
+      predict(first, second, 'pending')
+    } else if (preview) {
+      predict(swipe, swipe === first && budget === 'healthy' ? second : undefined, 'swipe', room, rapidPosts)
     } else if (!crossing) {
-      // An explicit photo target ends the video override. Only preserve it
-      // while passing through the 32px threshold with no target.
-      if (pending && !swipe) predict(ahead, undefined, 'pending')
-      else if (!available || failed) predict()
-      else predict(ahead, !sound || spare ? distant : undefined, buffer, spare, rapidPosts)
+      // A new foreground image can still be decoding while the next video
+      // is already buffered. Preserve matching work through that transition.
+      if ((pending || !available) && (!swipe || swipe === ahead) && !failed) predict(first, second, 'pending')
+      else if (failed || !available) predict()
+      else if (first !== ahead && budget !== 'healthy') predict(first, undefined, 'blocked')
+      else predict(first, !sound || room ? second : undefined, budget, room, rapidPosts)
+    }
+    if (!crossing) {
+      const keep = pending || !available || expand
+      clips.plan(keep && !failed && (!preview || swipe === first) ? videos : [], expand)
     }
     if (failed || buffer === 'blocked') gallery.clear()
     else {
-      const extra = buffer === 'limited' || buffer === 'unmeasured' ? undefined : distant
+      const extra = budget === 'healthy' ? photos.filter(item => item !== ahead) : []
       gallery.sync(catalog, index, travel.images, eligible, extra, travel.intent, travel.rapid)
     }
     updateIdle()
