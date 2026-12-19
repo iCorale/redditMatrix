@@ -194,6 +194,8 @@ GitHub Actions 在普通分支推送和拉取请求时运行 `pnpm run review`�
 
 构建时检查入口 HTML 引用的脚本、样式、图标、清单及清单内的图标。路径错误、文件缺失或为空都会使构建失败。运行 `pnpm dev:preview` 可预览生成的静态网页。
 
+手机真机测试用 `pnpm run dev:lan`。它先构建，再在 4443 端口用自签名证书提供 https 预览，并打印手机要打开的局域网地址。证书按本机局域网 IP 生成在 `node_modules/.cache/lan-https/`，IP 变化时自动重建。Safari 首次打开会提示「此连接非私人连接」，点「显示详细信息」再点「访问此网站」。不要用 `http://10.x` 之类的地址测性能：这类页面不是安全上下文，WebKit 运行脚本和 WebAssembly 会慢很多，见[验收场景](docs/ACCEPTANCE.md)。列表仍需手机上的 Surge 模块，见 [Surge 维护说明](docs/SURGE.md)。
+
 ## 部署到 GitHub Pages
 
 GitHub Pages 使用 `pages` 分支根目录。运行 `pnpm run deploy` 会发布到当前仓库的 `origin`。
