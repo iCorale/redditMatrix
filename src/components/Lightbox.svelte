@@ -18,7 +18,7 @@
   import { savingData, clipFrame, galleryPreloader, prepareNeighbor, type ClipFrame } from '@utils/viewer/preload'
 
   import { getRedgifsMedia, peekRedgifsMedia, redgifsSlug, sharpCover } from '@utils/api'
-  import Slide from './lightbox/Slide.svelte'
+  import { advance, mediaWindow, type Travel } from '@utils/viewer/window'
   import { guardMediaTouch, releaseImage } from '@utils/actions'
   import { readPreference, writePreference } from '@utils/preferences'
   import VideoPlayer from './VideoPlayer.svelte'
@@ -60,7 +60,9 @@
   const postIndex = $derived(catalog.postOf[currentIndex])
   const edge = $derived(viewerEdge(phase, busy, postIndex === catalog.count - 1))
   const gallery = $derived(catalog.gallery(currentIndex))
-  const current = $derived(posts[currentIndex])
+  let travel = $state.raw<Travel>({ posts: 1, images: 1 })
+  const windowMedia = $derived(mediaWindow(catalog, currentIndex, opened, travel))
+  const current = $derived(windowMedia.current)
   let player = $state.raw<ReturnType<typeof VideoPlayer>>()
   const draggingTimeline = $derived(player?.status.dragging ?? false)
   const videoError = $derived(player?.status.failed ?? false)
@@ -180,7 +182,6 @@
   let ignoreClickUntil = 0
   let viewW = $state(0)
   let viewH = $state(0)
-  const frame = $derived(large ? fittedPhoto(large.width, large.height, viewW, viewH) : null)
 
   const wheel = createWheel({
     markGesture,
@@ -214,11 +215,6 @@
     }
   })
 
-  let lastMove = ''
-  let intent = $state<'posts' | 'images'>()
-  let imageDirection = $state<1 | -1>(1)
-  let postDirection = $state<1 | -1>(1)
-
   function go(index: number, animateVideo: boolean) {
     touch.resetTap()
     const previous = currentIndex
@@ -243,14 +239,7 @@
     returning = leaving.embedUrl ? outgoing ?? clipFrame(leaving.id, player?.surface()) : undefined
     if (transfer || !player || !soundOn || !target.embedUrl) promoted = transfer
     incoming = warmed?.id === target.id ? warmed : previousFrame?.id === target.id ? previousFrame : undefined
-    if (catalog.postOf[index] !== previousPost) {
-      postDirection = catalog.postOf[index] > previousPost ? 1 : -1
-      imageDirection = 1
-    } else imageDirection = index > previous ? 1 : -1
-    const axis = catalog.postOf[index] === previousPost ? 'images' : 'posts'
-    const move = axis + (axis === 'images' ? imageDirection : postDirection)
-    intent = lastMove === move ? axis : undefined
-    lastMove = move
+    travel = advance(travel, previous, index, catalog.postOf[index] - previousPost)
     if (clean || (!finePointer && posts[index]?.embedUrl)) reveal()
     imgLoaded = false
     zoomOut()
@@ -284,7 +273,7 @@
     get photo() { return !embedUrl },
     get index() { return currentIndex },
     neighbor(axis: 'x' | 'y', dir: -1 | 1) {
-      return axis === 'x' ? catalog.image(currentIndex, dir) : catalog.resume(postIndex + dir, opened)
+      return windowMedia.neighbor(axis, dir)
     },
     idAt(index: number) { return posts[index]?.id ?? null },
     go, close, hitEdge,
@@ -329,16 +318,10 @@
   // Derive the actual neighbours so unrelated appends leave work in flight.
   const galleryWindow = galleryPreloader()
   onDestroy(galleryWindow.clear)
-  const nextPost = $derived.by(() => {
-    const index = view.neighbor('y', postDirection)
-    return index === null ? undefined : posts[index]
-  })
-  const secondPost = $derived.by(() => {
-    const index = catalog.resume(postIndex + 2 * postDirection, opened)
-    return index === null ? undefined : posts[index]
-  })
+  const nextPost = $derived(windowMedia.ahead)
+  const secondPost = $derived(windowMedia.distant)
   let departing = $state.raw<HTMLVideoElement>()
-  const exitOffset = $derived(-postDirection * viewH)
+  const exitOffset = $derived(-travel.posts * viewH)
   function mountDeparture(host: HTMLDivElement, node: HTMLVideoElement) {
     host.append(node)
     return { destroy() {
@@ -398,11 +381,11 @@
   })
   $effect(() => {
     if (!pageVisible || isZoomed || pager.dismissing || budget === 'blocked') galleryWindow.clear()
-    else galleryWindow.sync(catalog, currentIndex, imageDirection, !!canPreparePhoto, budget === 'limited' ? undefined : secondPost, intent)
+    else galleryWindow.sync(catalog, currentIndex, travel.images, !!canPreparePhoto, budget === 'limited' ? undefined : secondPost, travel.intent)
   })
   $effect(() => {
     const currentReady = embedUrl ? player?.status.ready : imgLoaded
-    const settled = !pager.moving || (pager.entering && !!intent)
+    const settled = !pager.moving || (pager.entering && !!travel.intent)
     const nearReady = !nextPost || preparedPost === nextPost.id || preparedClip === nextPost.id
     galleryWindow.setIdle(!!canPreparePhoto && budget !== 'limited' && !!currentReady && settled && nearReady)
   })
@@ -413,7 +396,16 @@
     }
     if (player?.status.ready || videoError) incoming = undefined
   })
-  const sideId = $derived(pager.side == null ? undefined : posts[pager.side]?.id)
+  const side = $derived(pager.side == null ? undefined : posts[pager.side])
+  const sideId = $derived(side?.id)
+  const sideUrl = $derived(side && !side.embedUrl ? side.fullUrl ?? side.url : '')
+  const sideStore = $derived(watchPhoto(sideUrl, PHOTO_PRIORITY.landing))
+  // A single keyed list keeps the preview node alive when it becomes current.
+  const pictures = $derived.by(() => {
+    const items = current && !current.embedUrl ? [current] : []
+    if (side && !side.embedUrl && side !== current) items.push(side)
+    return items
+  })
   const sideFrame = $derived(sideId && (outgoing?.id === sideId ? outgoing : warmed?.id === sideId ? warmed : returning?.id === sideId ? returning : undefined))
   const showFrame = $derived(incoming && incoming.id === current?.id && !player?.status.ready && !videoError)
   const movingVideo = $derived(pager.verticalOffset !== null && player?.status.ready)
@@ -483,15 +475,29 @@
 
   let overlayEl: HTMLDivElement
 
-  // A cached frame is already decoded. Paint it on this frame; a later fade reads as a blink.
-  function showDecoded(node: HTMLImageElement) {
-    if (!(node.complete && node.naturalWidth)) return
-    node.style.opacity = '1'
-    imgLoaded = true
+  function trackBox(node: HTMLDivElement, id: string) {
+    $effect(() => {
+      if (current?.id !== id) return
+      photoBox = node
+      return () => { if (photoBox === node) photoBox = undefined }
+    })
   }
 
-  function showCanvas(node: HTMLCanvasElement) {
-    if (node.width) node.style.opacity = '1'
+  function trackImage(node: PhotoSurface, id: string) {
+    let loaded = $state(node instanceof HTMLImageElement && node.complete && !!node.naturalWidth)
+    const off = on(node, 'load', () => { loaded = true })
+    $effect(() => {
+      if (current?.id !== id) return
+      imgEl = node
+      imgLoaded = loaded
+      return () => {
+        if (imgEl === node) {
+          imgEl = undefined
+          imgLoaded = false
+        }
+      }
+    })
+    return { destroy: off }
   }
 
   onMount(() => {
@@ -684,13 +690,13 @@
     onpointerup={panEnd}
     onpointercancel={panEnd}
   >
-    {#if !departing && pager.side != null && posts[pager.side]}
+    {#if !departing && side?.embedUrl}
       <div class="page" aria-hidden="true" style:transform={pager.sideShift}>
-        {#key posts[pager.side].id}
+        {#key side.id}
           {#if sideFrame}
             <canvas class="slide" use:drawOverview={sideFrame.canvas}></canvas>
-          {:else}
-            <Slide item={posts[pager.side]} width={viewW} height={viewH} />
+          {:else if side.fullUrl ?? side.url}
+            <img class="slide" use:releaseImage src={side.fullUrl ?? side.url} alt="" referrerpolicy="no-referrer" />
           {/if}
         {/key}
       </div>
@@ -701,60 +707,51 @@
       {#if posterUrl}
         <img class="slide" use:releaseImage src={posterUrl} alt="" referrerpolicy="no-referrer" />
       {/if}
-    {:else if !embedUrl}
-      {#if photo?.kind === 'error'}
-        <div class="photo-error" role="status">
-          <span>{photo.message}</span>
-          <button type="button" onclick={() => retryPhoto(url)}>重新加载图片</button>
-        </div>
-      {:else}
-        {#if photo}
-          {#key current?.id}
-            <div class="photo-box" class:regional={!!large} bind:this={photoBox}
-              role="button" tabindex="0" aria-pressed={isZoomed} aria-label={title || '图片'}
-              onkeydown={photoKeydown}
-              onclick={event => {
-                event.stopPropagation()
-                if (isZoomed) zoomOut()
-                else zoomIn(event)
-              }}
-              style:--frame-w={frame ? frame.width + 'px' : undefined}
-              style:--frame-h={frame ? frame.height + 'px' : undefined}>
-              {#if photo.kind === 'browser'}
-                <canvas class="overview" data-photo data-region-photo aria-label={title || '图片'}
-                  use:drawOverview={photo.overview} use:showCanvas bind:this={imgEl}
-                  class:visible={imgLoaded} class:fit={!isZoomed} onload={() => imgLoaded = true}
-                  onerror={() => { if (photo?.kind === 'browser') photoDisplayError(url, photo.src) }}>{title}</canvas>
-              {:else}
-                <img
-                  use:releaseImage
-                  src={photo.src}
-                  alt={title}
-                  referrerpolicy="no-referrer"
-                  data-photo
-                  data-region-photo={large ? true : undefined}
-                  class:visible={imgLoaded}
-                  class:fit={!isZoomed}
-                  bind:this={imgEl}
-                  use:showDecoded
-                  onerror={(e) => { if (e.currentTarget instanceof HTMLImageElement) photoDisplayError(url, e.currentTarget.src) }}
-                  onload={(e) => {
-                    const img = e.currentTarget
-                    if (!(img instanceof HTMLImageElement)) return
-                    img.style.opacity = '1'
-                    imgLoaded = true
-                  }}
-                />
-              {/if}
-              {#if large && imgLoaded && imgEl && scrollContainer && pageVisible && (isZoomed || large.width * large.height <= 32_000_000)}
-                <PhotoDetail bind:this={detailView} photo={large} image={imgEl} viewport={scrollContainer}
-                  suspended={touch.previewing} onFailure={() => detailFailed = true} />
-              {/if}
-            </div>
-          {/key}
-        {/if}
-      {/if}
     {/if}
+    {#each pictures as item (item.id)}
+      {@const active = item === current}
+      {@const picture = active ? photo : $sideStore}
+      {@const source = item.fullUrl ?? item.url}
+      {@const regional = picture?.kind === 'browser' || picture?.kind === 'large' ? picture : undefined}
+      {@const size = regional ? fittedPhoto(regional.width, regional.height, viewW, viewH) : null}
+      {#if picture?.kind === 'error'}
+        {#if active}
+          <div class="photo-error" role="status">
+            <span>{picture.message}</span>
+            <button type="button" onclick={() => retryPhoto(source)}>重新加载图片</button>
+          </div>
+        {/if}
+      {:else if picture}
+        <div class:photo-box={active} class:page={!active} class:regional={active && !!regional}
+          use:trackBox={item.id} inert={!active} aria-hidden={!active}
+          role="button" tabindex={active ? 0 : -1} aria-pressed={active && isZoomed} aria-label={item.title || '图片'}
+          onkeydown={photoKeydown}
+          onclick={event => {
+            event.stopPropagation()
+            if (isZoomed) zoomOut()
+            else zoomIn(event)
+          }}
+          style:transform={active ? undefined : pager.sideShift}
+          style:--frame-w={size ? size.width + 'px' : undefined}
+          style:--frame-h={size ? size.height + 'px' : undefined}>
+          {#if picture.kind === 'browser'}
+            <canvas class="overview" data-photo={active ? true : undefined} data-region-photo={active ? true : undefined}
+              aria-label={item.title || '图片'} use:drawOverview={picture.overview} use:trackImage={item.id}
+              class:visible={!active || imgLoaded} class:fit={!active || !isZoomed}
+              onerror={() => photoDisplayError(source, picture.src)}>{item.title}</canvas>
+          {:else}
+            <img use:releaseImage src={picture.src} alt={item.title} referrerpolicy="no-referrer"
+              data-photo={active ? true : undefined} data-region-photo={active && regional ? true : undefined}
+              class:visible={!active || imgLoaded} class:fit={!active || !isZoomed}
+              use:trackImage={item.id} onerror={() => photoDisplayError(source, picture.src)} />
+          {/if}
+          {#if active && large && imgLoaded && imgEl && scrollContainer && pageVisible && (isZoomed || large.width * large.height <= 32_000_000)}
+            <PhotoDetail bind:this={detailView} photo={large} image={imgEl} viewport={scrollContainer}
+              suspended={touch.previewing} onFailure={() => detailFailed = true} />
+          {/if}
+        </div>
+      {/if}
+    {/each}
   </div>
   {#if departing}
     {#key departing}

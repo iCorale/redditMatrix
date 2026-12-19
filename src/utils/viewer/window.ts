@@ -1,0 +1,42 @@
+import type { PostIndex } from './posts'
+
+type Direction = -1 | 1
+export type Travel = {
+  posts: Direction
+  images: Direction
+  last?: 'posts' | 'images'
+  intent?: 'posts' | 'images'
+}
+
+// Only accepted moves train the prediction. Crossing into a new post resets
+// the horizontal direction, even when resuming in the middle of an album.
+export function advance(travel: Travel, from: number, to: number, postDelta: number): Travel {
+  const axis = postDelta ? 'posts' : 'images'
+  const direction = (postDelta || to - from) > 0 ? 1 : -1
+  return {
+    posts: postDelta ? direction : travel.posts,
+    images: postDelta ? 1 : direction,
+    last: axis,
+    intent: axis === travel.last && travel[axis] === direction ? axis : undefined
+  }
+}
+
+export function mediaWindow(catalog: PostIndex, index: number, opened: ReadonlyMap<string, string>, travel: Travel) {
+  const post = catalog.postOf[index]
+  const previous = catalog.resume(post - 1, opened)
+  const next = catalog.resume(post + 1, opened)
+  const left = catalog.image(index, -1)
+  const right = catalog.image(index, 1)
+  function neighbor(axis: 'x' | 'y', dir: Direction) {
+    if (axis === 'x') return dir === 1 ? right : left
+    return dir === 1 ? next : previous
+  }
+  const at = (i: number | null) => i === null ? undefined : catalog.media[i]
+  return {
+    current: catalog.media[index], neighbor,
+    ahead: at(neighbor('y', travel.posts)),
+    distant: at(catalog.resume(post + travel.posts * 2, opened)),
+    catalog, index, travel
+  }
+}
+export type MediaWindow = ReturnType<typeof mediaWindow>
