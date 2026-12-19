@@ -25,14 +25,6 @@ export function clipFrame(id: string, video?: HTMLVideoElement): ClipFrame | und
   }
 }
 
-export function networkConnection() {
-  return (navigator as Navigator & { connection?: EventTarget & { saveData?: boolean } }).connection
-}
-
-export function savingData() {
-  return networkConnection()?.saveData
-}
-
 export function galleryPreloader() {
   const { update, setIdle, measure } = createGalleryWindow()
   let previous: { urls: string[]; back?: string; ready: boolean; second?: string; intent?: string } | undefined
@@ -42,7 +34,6 @@ export function galleryPreloader() {
   }
   function sync(catalog: PostIndex, current: number, direction: 1 | -1, ready: boolean,
     extra: Post | undefined, intent: 'posts' | 'images' | undefined) {
-    if (savingData()) return clear()
     const urls: string[] = []
     let index = current
     for (let step = 0; step < 8; step++) {
@@ -72,7 +63,7 @@ export function prepareNeighbor(item: Post | undefined, preview?: {
   measure: (bytes: number, ms: number) => void
   ready: (id?: string) => void
 }) {
-  if (!item || savingData()) return
+  if (!item) return
   const controller = new AbortController()
   let poster: HTMLImageElement | undefined
   const url = item.fullUrl ?? item.url

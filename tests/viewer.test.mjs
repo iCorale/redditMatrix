@@ -361,8 +361,6 @@ async function schedulerFixture(t) {
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const nodes = []
   const posters = []
-  const connection = Object.assign(new EventTarget(), { saveData: false })
-  setGlobal(t, 'navigator', { connection })
   class Clip extends EventTarget {
     readyState = 0
     loads = 0
@@ -388,11 +386,11 @@ async function schedulerFixture(t) {
   const view = rows => mediaWindow(indexPosts(rows), 1, new Map(), { posts: 1, images: 1 })
   const scheduler = createMediaScheduler(() => {})
   const input = { window: view(posts.slice(0, 4)), active: true, ready: true, settled: true, player }
-  return { nodes, posters, connection, posts, player, view, scheduler, input }
+  return { nodes, posters, posts, player, view, scheduler, input }
 }
 
 test('one viewer scheduler preserves lead time and borrowed clips until cancellation, then suspends all forecasts', async t => {
-  const { nodes, posters, connection, posts, player, view, scheduler, input } = await schedulerFixture(t)
+  const { nodes, posters, posts, player, view, scheduler, input } = await schedulerFixture(t)
   scheduler.sync(input)
   t.mock.timers.tick(80)
   input.window = view(posts)
@@ -414,12 +412,9 @@ test('one viewer scheduler preserves lead time and borrowed clips until cancella
   assert.equal(nodes[3].src, posts[2].embedUrl)
   scheduler.sync({ ...input, active: false })
   assert.equal(nodes[3].src, '')
-  connection.saveData = true
-  scheduler.sync(input)
   player.dispatchEvent(new Event('playing'))
   t.mock.timers.tick(1000)
   assert.equal(nodes.length, 4)
-  connection.saveData = false
   scheduler.sync({ ...input, player: undefined, ready: false })
   assert.equal(nodes.length, 4)
   scheduler.sync({ ...input, player: undefined, ready: false, swipe: posts[2], dragging: true })
@@ -444,36 +439,37 @@ test('reversing onto a photo restores the stalled player budget and cancels a vi
   scheduler.clear()
 })
 
-test('data saver stops forecasts immediately and resumes only the latest active selection', async t => {
-  const { nodes, posts, connection, view, scheduler, input } = await schedulerFixture(t)
-  const toggle = value => {
-    connection.saveData = value
-    connection.dispatchEvent(new Event('change'))
-  }
+test('unreported ranges allow only the next clip after actual playback and never override waiting or a gap', async t => {
+  const { nodes, posts, player, scheduler, input } = await schedulerFixture(t)
+  player.readyState = 4
+  player.paused = false
+  player.buffered = { length: 0 }
+  const emit = event => player.dispatchEvent(new Event(event))
   scheduler.sync(input)
-  toggle(true)
-  assert.equal(nodes[0].src, '')
-  scheduler.sync({ ...input, window: view(posts.slice(1)) })
+  emit('progress')
+  assert.equal(nodes.length, 0)
+  player.currentTime = 0.25
+  emit('timeupdate')
+  assert.equal(nodes[0]?.preload, 'auto')
+  assert.equal(nodes[0].src, posts[2].embedUrl)
+  nodes[0].readyState = 4
+  nodes[0].buffered = { length: 1, start: () => 0, end: () => 10 }
+  nodes[0].currentTime = 0
+  nodes[0].playbackRate = 1
+  nodes[0].dispatchEvent(new Event('loadeddata'))
   t.mock.timers.tick(500)
   assert.equal(nodes.length, 1)
-  toggle(false)
-  assert.equal(nodes[1].src, posts[3].embedUrl)
-  toggle(true)
-  scheduler.clear()
-  toggle(false)
-  t.mock.timers.tick(500)
-  assert.equal(nodes.length, 2)
-})
-
-test('buffer recovery checks data saver even before the connection change event arrives', async t => {
-  const { nodes, posters, connection, player, scheduler, input } = await schedulerFixture(t)
-  player.buffered.end = () => 0.1
-  scheduler.sync(input)
-  connection.saveData = true
-  player.buffered.end = () => 8
-  player.dispatchEvent(new Event('progress'))
-  t.mock.timers.tick(500)
-  assert.equal(nodes.length, 0)
-  assert.deepEqual(posters, [])
+  emit('waiting')
+  assert.equal(nodes[0].preload, 'metadata')
+  player.currentTime = 0.5
+  emit('timeupdate')
+  assert.equal(nodes[0].preload, 'metadata')
+  emit('playing')
+  player.currentTime = 0.75
+  emit('timeupdate')
+  assert.equal(nodes[0].preload, 'auto')
+  player.buffered = { length: 1, start: () => 4, end: () => 8 }
+  emit('progress')
+  assert.equal(nodes[0].preload, 'metadata')
   scheduler.clear()
 })

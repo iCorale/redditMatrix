@@ -1226,17 +1226,17 @@ test('the gallery hands off a stalled original while the rest of the window adva
   assert.equal(calls.length, 1)
 })
 
-test('data saver prevents speculative album transfers without blocking explicit navigation', async t => {
+test('album prefetch works independently of browser connection preferences', async t => {
   const { page, open, requested } = await albumFixture(t)
   await page.addInitScript(() => Object.defineProperty(navigator, 'connection', { value: { saveData: true } }))
   await open()
   await page.locator('#card-0 .img').click()
   await page.waitForSelector('[data-photo].visible')
   await page.waitForTimeout(350)
-  assert.ok(!requested.includes('lime'))
+  assert.ok(requested.includes('lime'))
   await page.keyboard.press('ArrowRight')
   await page.waitForSelector('[data-photo].visible')
-  assert.ok(requested.includes('lime'))
+  assert.equal(requested.filter(id => id === 'lime').length, 1)
 })
 
 test('a video keeps the same poster and single delayed spinner until the first frame', async t => {
@@ -1522,21 +1522,19 @@ async function clipSequence(t, setup) {
   return { page, requests, playing }
 }
 
-test('video navigation still works under data saver and disabling it warms the new neighbour', async t => {
+test('video predictions ignore browser connection preferences and transfer on swipe', async t => {
   const { page, requests, playing } = await clipSequence(t, () => {
-    const connection = Object.assign(new EventTarget(), { saveData: true })
-    Object.defineProperty(navigator, 'connection', { value: connection, configurable: true })
+    Object.defineProperty(navigator, 'connection', { value: { saveData: true } })
+    const load = HTMLMediaElement.prototype.load
+    HTMLMediaElement.prototype.load = function () {
+      if (this.src.endsWith('two.mp4')) window.predicted = this
+      return load.call(this)
+    }
   })
+  await page.waitForFunction(() => window.predicted?.readyState >= 2)
   await dragViewer(page, [180, 560], [180, 180])
   await playing('two')
-  assert.deepEqual(requests, ['one.mp4', 'two.mp4'])
-  const next = page.waitForRequest('**/three.mp4')
-  await page.evaluate(() => {
-    navigator.connection.saveData = false
-    navigator.connection.dispatchEvent(new Event('change'))
-  })
-  await next
-  await playing('two')
+  assert.ok(await page.locator('.player video').evaluate(node => node === window.predicted))
   assert.equal(requests.filter(name => name === 'two.mp4').length, 1)
 })
 
@@ -1562,6 +1560,28 @@ test('continuous video swipes reuse the second prediction and keep a reverse pre
   await playing('two')
   await page.keyboard.press('Escape')
   await page.waitForSelector('.overlay', { state: 'detached' })
+})
+
+test('advancing playback with no reported ranges prepares one playable neighbour before the swipe', async t => {
+  const { page, requests, playing } = await clipSequence(t, () => {
+    const proto = HTMLMediaElement.prototype
+    const ranges = Object.getOwnPropertyDescriptor(proto, 'buffered')
+    Object.defineProperty(proto, 'buffered', {
+      configurable: true,
+      get() { return this.src.endsWith('one.mp4') ? { length: 0 } : ranges.get.call(this) }
+    })
+    const load = proto.load
+    proto.load = function () {
+      if (this.src.endsWith('two.mp4')) window.predicted = this
+      return load.call(this)
+    }
+  })
+  await page.waitForFunction(() => window.predicted?.readyState >= 2)
+  assert.deepEqual(requests, ['one.mp4', 'two.mp4'])
+  await dragViewer(page, [180, 560], [180, 180])
+  await playing('two')
+  assert.ok(await page.locator('.player video').evaluate(node => node === window.predicted))
+  assert.equal(requests.filter(name => name === 'two.mp4').length, 1)
 })
 
 test('a starved current video defers predictions until playback recovers', async t => {

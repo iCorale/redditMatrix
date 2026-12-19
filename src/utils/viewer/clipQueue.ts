@@ -1,4 +1,4 @@
-import { clipFrame, savingData, type ClipFrame } from './preload'
+import { clipFrame, type ClipFrame } from './preload'
 import { videoSource } from '../videoSource'
 import type { Post } from '../feed/model'
 
@@ -20,13 +20,25 @@ function playableSeconds(node: HTMLVideoElement) {
   return 0
 }
 
-export type PlaybackBudget = 'blocked' | 'limited' | 'healthy'
+export type PlaybackBudget = 'blocked' | 'limited' | 'unmeasured' | 'healthy'
 
 export function watchPlayback(node: HTMLVideoElement, set: (level: PlaybackBudget, spare: boolean) => void) {
   const controller = new AbortController()
   const options = { signal: controller.signal }
   let waiting = false
-  const update = () => {
+  let position = node.currentTime
+  let advancing = false
+  const update = (event?: Event) => {
+    if (waiting || node.seeking || node.paused || event?.type === 'seeked') {
+      advancing = false
+      position = node.currentTime
+    } else if (event?.type === 'timeupdate') {
+      if (node.currentTime > position) advancing = true
+      position = node.currentTime
+    }
+    // An empty TimeRanges is inconclusive. Require both advancing playback
+    // and HAVE_ENOUGH_DATA, and never infer spare capacity for distant work.
+    if (advancing && node.readyState === 4 && !node.buffered.length) return set('unmeasured', false)
     const seconds = waiting ? 0 : playableSeconds(node)
     set(seconds < 0.5 ? 'blocked' : seconds < 2 ? 'limited' : 'healthy', seconds >= 6)
   }
@@ -121,7 +133,7 @@ export function createClipQueue(show: (frame?: ClipFrame) => void, ready: (id?: 
     if (node.preload !== preload) node.preload = preload
     let active = true
     const predict = () => {
-      if (active && extra && second && !far && !node.error && !savingData()) far = createSlot(extra.id, second, 'metadata')
+      if (active && extra && second && !far && !node.error) far = createSlot(extra.id, second, 'metadata')
     }
     const advance = () => {
       if (budget === 'swipe' || playableSeconds(node) >= 3) predict()
@@ -140,7 +152,7 @@ export function createClipQueue(show: (frame?: ClipFrame) => void, ready: (id?: 
     const failed = () => {
       if (!active || slot.retried || retry || budget === 'limited') return
       retry = setTimeout(() => {
-        if (!active || savingData()) return
+        if (!active) return
         slot.frame = undefined
         slot.retried = true
         node.load()
