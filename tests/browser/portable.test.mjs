@@ -52,6 +52,28 @@ test('a pending page shows the lightbox spinner only at the edge, then stops on 
   assert.equal(calls.length, 2)
 })
 
+test('returning immediately after a tap restores the full card and permits another press', async t => {
+  const { page, open } = await fixture(t, () => rows(40), true)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await open()
+  await page.waitForSelector('#card-0 .shown')
+  const card = page.locator('#card-0 .img')
+  const before = await card.boundingBox()
+  await card.tap()
+  await page.waitForSelector('[data-photo].visible')
+  await page.goBack()
+  await page.waitForSelector('#card-0 .img:focus')
+  await afterPaint(page)
+  assert.deepEqual(await card.boundingBox(), before)
+  await page.mouse.move(before.x + before.width / 2, before.y + before.height / 2)
+  await page.mouse.down()
+  assert.ok((await card.boundingBox()).width < before.width)
+  await page.mouse.move(0, 0)
+  await page.mouse.up()
+  assert.deepEqual(await card.boundingBox(), before)
+  assert.equal(await page.locator('.overlay').count(), 0)
+})
+
 test('the keyboard can open, zoom and close a picture without navigating away', async t => {
   const { page, open } = await fixture(t)
   await open()
@@ -1384,6 +1406,56 @@ function redgifsClip(slug) {
     url: 'https://www.redgifs.com/watch/' + slug, thumbnail: 'https://images.example/still.svg' } }
 }
 
+test('video taps pause and resume once without hiding the toolbar or the play button', async t => {
+  const { page, open } = await fixture(t, () => [phoneClip('first'), ...rows(40)], true)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.route('**/*.mp4', route => route.fulfill({ path: 'tests/browser/white.mp4', contentType: 'video/mp4' }))
+  await open()
+  await page.locator('#card-0 .img').tap()
+  await page.waitForFunction(() => document.querySelector('.player video')?.readyState >= 2)
+  const check = async paused => {
+    await page.getByRole('button', { name: paused ? '播放' : '暂停', exact: true }).waitFor()
+    // Wait past the photo single-tap delay to catch a second handler.
+    await page.waitForTimeout(400)
+    assert.equal(await page.locator('.overlay.chrome-off, .dock.quiet').count(), 0)
+    assert.equal(await page.locator('.player video').evaluate(node => node.paused), paused)
+  }
+  const tap = () => page.touchscreen.tap(195, 422)
+  await check(false)
+  await tap()
+  await check(true)
+  await tap()
+  await check(false)
+  await tap()
+  await check(true)
+  await page.getByRole('button', { name: '播放', exact: true }).tap()
+  await check(false)
+  await tap()
+  await check(true)
+  await page.touchscreen.tap(195, 180)
+  await page.waitForTimeout(400)
+  assert.equal(await page.locator('.overlay.chrome-off').count(), 1)
+  await tap()
+  await check(true)
+  // If the user hides the toolbar while paused, the visible play button
+  // should also bring it back instead of leaving just the rail.
+  await page.touchscreen.tap(195, 180)
+  await page.waitForSelector('.overlay.chrome-off')
+  await page.getByRole('button', { name: '播放', exact: true }).tap()
+  await check(false)
+  await tap()
+  await check(true)
+  await tap()
+  await tap()
+  await check(true)
+  await dragViewer(page, [195, 600], [195, 200])
+  await page.waitForSelector('[data-photo].visible')
+  await dragViewer(page, [195, 200], [195, 600])
+  await check(false)
+  await tap()
+  await check(true)
+})
+
 test('a Redgifs swipe preloads the next resolved file and promotes it without a second transfer', async t => {
   const { page, open } = await fixture(t, () => [redgifsClip('firstgif'), redgifsClip('whitegif'), ...rows(40)], true)
   await page.setViewportSize({ width: 390, height: 844 })
@@ -1449,6 +1521,7 @@ test('a failed Redgifs lookup retries quietly, offers a reload and never embeds 
   await page.waitForFunction(() => document.querySelector('.player video')?.src.endsWith('nextgif.mp4'))
   await dragViewer(page, [180, 550], [180, 150])
   await page.getByText('视频不可用，可能已被删除').waitFor()
+  assert.equal(await page.getByRole('button', { name: '重新加载' }).count(), 0)
   assert.equal(await page.getByRole('link', { name: '在 Redgifs 打开' }).getAttribute('href'), 'https://www.redgifs.com/watch/gonegif')
   assert.equal(await page.locator('iframe').count(), 0)
   await dragViewer(page, [180, 150], [180, 550])
@@ -2081,6 +2154,57 @@ test('late frames cannot clear a newer cover or block a healthy prediction', asy
   await afterPaint(page)
   assert.equal(await page.locator('.loading-poster').count(), 1)
   await page.waitForSelector('.clip-spinner')
+})
+
+test('?debug=1 counts a painted poster as visible at release before the video arrives', async t => {
+  const { page, open } = await fixture(t, () => [...rows(1), phoneClip('next'), ...rows(40, 'other')], true)
+  let finish
+  const pending = new Promise(resolve => { finish = resolve })
+  await page.route('**/*.mp4', async route => {
+    await pending
+    await route.fulfill({ path: 'tests/browser/white.mp4', contentType: 'video/mp4' })
+  })
+  await page.goto(homeUrl() + 'r/space?debug=1')
+  await open()
+  await page.locator('#card-0 .img').tap()
+  await page.waitForSelector('[data-photo].visible')
+  const overlay = page.locator('.overlay')
+  const point = clientY => [{ clientX: 180, clientY, identifier: 0 }]
+  await overlay.dispatchEvent('touchstart', { touches: point(560) })
+  await overlay.dispatchEvent('touchmove', { touches: point(200) })
+  await page.waitForSelector('.video-cover img.painted')
+  await overlay.dispatchEvent('touchend', { changedTouches: point(200) })
+  await page.waitForSelector('.loading-poster.painted')
+  const live = page.locator('.diagnostics .live')
+  const before = await live.innerText()
+  finish()
+  assert.match(before, /见 0/)
+  await live.filter({ hasText: /见 0 帧 [0-9]+/ }).waitFor()
+})
+
+test('?debug=1 distinguishes a failed photo switch from an interrupted load', async t => {
+  const { page, open } = await fixture(t, () => rows(40), true)
+  await page.route('**/sky1.svg', route => route.fulfill({ status: 502, body: '' }))
+  let release
+  const pending = new Promise(resolve => { release = resolve })
+  await page.route('**/sky2.svg', async route => {
+    await pending
+    await route.fulfill({ status: 502, body: '' })
+  })
+  await page.goto(homeUrl() + 'r/space?debug=1')
+  await open()
+  await page.locator('#card-0 .img').tap()
+  await page.waitForSelector('[data-photo].visible')
+  await page.keyboard.press('ArrowDown')
+  await page.waitForSelector('.photo-error')
+  await page.keyboard.press('ArrowDown')
+  await page.waitForSelector('.diagnostics .live')
+  await page.keyboard.press('ArrowDown')
+  await page.waitForSelector('[data-photo][alt="sky3"].visible')
+  release()
+  await afterPaint(page)
+  assert.match(await page.locator('.diagnostics .summary').innerText(), /图片 2 次.*失败 1/)
+  assert.doesNotMatch(await page.locator('.diagnostics .live').innerText(), /失败/)
 })
 
 test('?debug=1 measures a video switch for the tab without media identifiers', async t => {

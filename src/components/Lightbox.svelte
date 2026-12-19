@@ -99,9 +99,9 @@
   const imgLoaded = $derived(!!surface?.loaded)
   const shareUrl = $derived(embedUrl ? embedUrl.replace('/ifr/', '/watch/') : url)
   const postUrl = $derived(current ? `https://www.reddit.com${current.permalink || `/comments/${current.postName.replace(/^t3_/, '')}/`}` : '')
-  // `failed` may be temporary. `unavailable` means no playable file was found.
-  let playback = $state<'loading' | 'video' | 'failed' | 'unavailable'>('loading')
-  const lookupFailed = $derived(playback === 'failed' || playback === 'unavailable')
+  // Only an explicit deletion is final. A poster-only response can be retried.
+  let playback = $state<'loading' | 'video' | 'failed' | 'unavailable' | 'gone'>('loading')
+  const lookupFailed = $derived(playback === 'failed' || playback === 'unavailable' || playback === 'gone')
   let playbackSlug = ''
   let videoUrl = $state('')
   let posterUrl = $state('')
@@ -181,7 +181,7 @@
     posterUrl = known?.poster || sharpCover(url)
     videoUrl = known?.video ?? ''
     if (known?.video || known?.gone) {
-      playback = known.video ? 'video' : 'unavailable'
+      playback = known.video ? 'video' : 'gone'
       return
     }
     playback = 'loading'
@@ -190,7 +190,7 @@
       if (result && result.poster) posterUrl = result.poster
       if (result && (result.video || result.gone)) {
         videoUrl = result.video
-        playback = result.video ? 'video' : 'unavailable'
+        playback = result.video ? 'video' : 'gone'
       } else if (!retried) {
         lookupTimer = setTimeout(() => { if (run === lookupRun) syncPlayback(slug, true) }, 1000)
       } else {
@@ -267,7 +267,8 @@
     if (transfer || !player || !soundOn || !target.embedUrl) promoted = transfer
     incoming = warmed?.id === target.id ? warmed : previousFrame?.id === target.id ? previousFrame : undefined
     diagnostics?.begin(target.id, {
-      kind: sampleKind(target), prepared, visible: video ? !!incoming : prepared, node: transfer, ...videoHandover(target),
+      kind: sampleKind(target), prepared, node: transfer, ...videoHandover(target),
+      visible: video ? !!incoming || paintedPoster(target.id) : prepared,
       photo: video ? undefined : photoTrace(target.fullUrl ?? target.url)
     })
     travel = advance(travel, previous, index, catalog.postOf[index] - previousPost)
@@ -469,6 +470,10 @@
 
   // Local diagnostics only. Never log media identifiers, addresses or titles.
   const diagnostics = diagnosticsEnabled() ? createViewerDiagnostics() : undefined
+  // A keyed preview that already loaded during the drag won't fire load again.
+  function paintedPoster(id: string) {
+    return scrollContainer?.querySelector<HTMLImageElement>('[data-preview-id].painted')?.dataset.previewId === id
+  }
   function sampleKind(item: Post): SampleKind {
     if (!item.embedUrl) return 'image'
     if (videoSource(item.embedUrl)) return 'direct'
@@ -505,8 +510,10 @@
         handoff = undefined
       }
       if (!sample.video) {
-        if (!imgLoaded) return
+        const failed = photo?.kind === 'error'
+        if (!imgLoaded && !failed) return
         diagnostics?.note(sample.id, photoOutcome(photoTrace(url)))
+        if (failed) return report('image-failed', 'failed')
         return report('image-ready')
       }
       if (lookupFailed) return report('lookup-' + playback, playback === 'failed' ? 'failed' : 'unavailable')
@@ -880,7 +887,8 @@
       <div class="page video-cover" aria-hidden="true" style:transform={cover.active ? '' : pager.sideShift}>
         {#if cover.url}
           {#key cover.url}
-            <img class="slide" class:loading-poster={cover.active} use:releaseImage src={cover.url}
+            <img class="slide" data-preview-id={diagnostics && !cover.active ? cover.id : undefined}
+              class:loading-poster={cover.active} use:releaseImage src={cover.url}
               onload={event => {
                 event.currentTarget.classList.add('painted')
                 if (cover.active) diagnostics?.mark(cover.id, 'content')
@@ -973,8 +981,10 @@
   {:else if embedUrl && lookupFailed && !pager.moving}
     <div class="detail-error" role="alert">
       {playback === 'failed' ? '视频加载失败' : '视频不可用，可能已被删除'}
-      <button type="button" onclick={() => syncPlayback(playbackSlug, true)}>重新加载</button>
-      {#if playback === 'unavailable'}
+      {#if playback !== 'gone'}
+        <button type="button" onclick={() => syncPlayback(playbackSlug, true)}>重新加载</button>
+      {/if}
+      {#if playback !== 'failed'}
         <a href={shareUrl} target="_blank" rel="noopener noreferrer">在 Redgifs 打开</a>
       {/if}
     </div>

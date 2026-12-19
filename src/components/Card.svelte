@@ -34,6 +34,11 @@
   const feed = feedControls()
   const checked = $derived(feed.isSelected(postId))
   const active = $derived(priority > 0)
+  // Touch browsers can keep :active after release, even across a viewer round trip.
+  let pressedPointer = $state<number>()
+  function releasePress(event: PointerEvent) {
+    if (event.pointerId === pressedPointer) pressedPointer = undefined
+  }
   let fetched = $state('')
   let posterState = $state<'idle' | 'pending' | 'none' | 'failed' | 'done'>('idle')
   let failedImage = $state(false)
@@ -109,7 +114,7 @@
   const pending = $derived(active && !loaded && !failedImage && !missingPoster && photo?.kind !== 'error')
 </script>
 
-<section class:checked={checked}>
+<section class:checked={checked} class:pressing={pressedPointer !== undefined}>
   {#if checked}
     <div class="check">
       <div class="check-dot" transition:spinup|local>
@@ -140,6 +145,10 @@
     class:pending
     class:panorama
     use:longpress={{ callback: handleSelection }}
+    onpointerdown={event => { if (event.isPrimary && event.button === 0) pressedPointer = event.pointerId }}
+    onpointerup={releasePress}
+    onpointercancel={releasePress}
+    onpointerleave={releasePress}
     onclick={activate}
     onkeydown={(event) => {
       if (event.target !== event.currentTarget) return
@@ -213,7 +222,7 @@
     &.checked {
       box-shadow: inset 0 0 0 3px var(--accent-color);
     }
-    &:active {
+    &.pressing {
       transform: scale(0.985);
     }
   }

@@ -152,7 +152,8 @@ export function createViewerTouch(view: TouchView, zoom: ReturnType<typeof creat
     touchMoved = false
     const control = target instanceof Element && !!target.closest('button, select, a, .scrub')
     swipeBlocked = isZoomed || control
-    tapBlocked = control || (target instanceof Element && !!target.closest('.player, .embed-frame'))
+    // The video gesture layer handles its own taps. Keep vertical swipes here.
+    tapBlocked = control || (target instanceof Element && !!target.closest('.player, .video-gestures'))
     const secondTap =
       followable && imgLoaded && !tapBlocked &&
       isDoubleTap(lastTap, touch.clientX, touch.clientY, event.timeStamp)

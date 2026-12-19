@@ -150,6 +150,8 @@
   export function togglePlay() {
     const video = videoEl
     if (!video) return
+    // The play button remains available when a paused clip's toolbar is hidden.
+    if (!finePointer && hidden && !clean) onreveal()
     // Play now would start from whatever seek is still decoding.
     if (seekTarget !== null) {
       resumeAfterSeek = !resumeAfterSeek
