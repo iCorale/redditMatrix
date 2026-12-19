@@ -249,6 +249,7 @@
     const animate = leaving.embedUrl && animateVideo
     const keepSurface = animate && !soundFallback && player && player.surface().readyState >= 2 && (!target.embedUrl || transfer)
     departing = keepSurface ? player?.releaseSurface() : undefined
+    if (departing) activeSlot = 1 - activeSlot
     outgoing = animate && !departing ? clipFrame(leaving.id, player?.surface()) ?? incoming : undefined
     // Capture before changing promoted, which also changes player.surface().
     const previousFrame = returning
@@ -330,14 +331,20 @@
 
   let departing = $state.raw<HTMLVideoElement>()
   const exitOffset = $derived(-travel.posts * viewH)
-  function mountDeparture(host: HTMLDivElement, node: HTMLVideoElement) {
-    host.append(node)
-    return { destroy() {
+  // Keep the outgoing video in its original host. Reattaching a visible
+  // paused video during the slide can restart its download in WebKit.
+  const hosts: HTMLDivElement[] = []
+  let activeSlot = $state(0)
+  const nativeVideo = $derived(!!embedUrl && playback !== 'iframe')
+  $effect(() => {
+    const node = departing
+    if (!node) return
+    return () => {
       node.remove()
       node.removeAttribute('src')
       node.load()
-    } }
-  }
+    }
+  })
   let returning = $state.raw<ClipFrame>()
   const scheduler = createMediaScheduler(frame => { warmed = frame })
   onDestroy(scheduler.clear)
@@ -387,7 +394,8 @@
   })
   const sideFrame = $derived(sideId && (outgoing?.id === sideId ? outgoing : warmed?.id === sideId ? warmed : returning?.id === sideId ? returning : undefined))
   const showFrame = $derived(incoming && incoming.id === current?.id && !player?.status.ready && !videoError)
-  const waitingVideo = $derived(!!embedUrl && playback !== 'iframe' && !videoError && !player?.status.ready)
+  const waitingVideo = $derived(nativeVideo && !videoError && !player?.status.ready)
+  const concealVideo = $derived(pager.moving && pager.verticalOffset === null && !waitingVideo)
   // Keep the keyed preview in the track when it becomes the active poster.
   // Recreating an img can leave a gap even with a cached response.
   const covers = $derived.by(() => {
@@ -855,18 +863,22 @@
       {/if}
     {/each}
   </div>
-  {#if departing}
-    {#key departing}
-      <div class="media-layer departing" aria-hidden="true" data-exit={exitOffset}
-        style:top={exitOffset + 'px'} style:bottom={-exitOffset + 'px'} use:mountDeparture={departing}></div>
-    {/key}
-  {/if}
-  {#if embedUrl && playback !== 'iframe'}
-    <div class="media-layer" class:failed={videoError} class:concealed={pager.moving && pager.verticalOffset === null && !waitingVideo}
+  {#each [0, 1] as index (index)}
+    {@const leaving = index !== activeSlot && !!departing}
+    {@const active = index === activeSlot && nativeVideo}
+    {@const offsetY = leaving ? exitOffset : pager.verticalOffset ?? 0}
+    <div bind:this={hosts[index]} class:media-layer={active || leaving} class:player={active}
+      class:departing={leaving} class:failed={active && videoError}
+      class:concealed={active && (concealVideo || (!videoUrl && !posterUrl))}
+      aria-hidden={leaving} data-exit={leaving ? exitOffset : undefined}
+      style:top={offsetY + 'px'} style:bottom={-offsetY + 'px'}></div>
+  {/each}
+  {#if nativeVideo}
+    <div class="media-layer" class:concealed={concealVideo}
       style:top={(pager.verticalOffset ?? 0) + 'px'}
       style:bottom={-(pager.verticalOffset ?? 0) + 'px'}>
-      <VideoPlayer bind:this={player} ondenied={restoreSoundPlayer} {promoted} {soundOn} {rateLocked} rate={rateLocked ? 2 : rate}
-        {videoUrl} {posterUrl} {current} currentIndex={offset + postIndex} count={offset + catalog.count} {done}
+      <VideoPlayer host={hosts[activeSlot]} bind:this={player} ondenied={restoreSoundPlayer} {promoted} {soundOn} {rateLocked} rate={rateLocked ? 2 : rate}
+        {videoUrl} {current} currentIndex={offset + postIndex} count={offset + catalog.count} {done}
         aspectWidth={current?.width ?? 0}
         aspectHeight={current?.height ?? 0}
         {finePointer} {clean} hidden={chromeOff} controls={dockControls ? playbackControls : undefined}
@@ -964,6 +976,26 @@
     align-items: center;
     justify-content: center;
     pointer-events: none;
+  }
+
+  .player {
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+
+  .player :global(.rg-player) {
+    display: block;
+    flex: none;
+    max-width: 100%;
+    max-height: 100%;
+    width: auto;
+    height: auto;
+    min-width: 0;
+    min-height: 0;
+    object-fit: contain;
+    cursor: pointer;
+    &:not(:global(.sized)) { visibility: hidden; }
   }
 
   .media-layer {

@@ -16,7 +16,7 @@
     done: boolean
     promoted?: HTMLVideoElement
     videoUrl: string
-    posterUrl: string
+    host: HTMLDivElement
     aspectWidth?: number
     aspectHeight?: number
     finePointer: boolean
@@ -38,12 +38,11 @@
   }
 
   let {
-    current, currentIndex, count, done, promoted, videoUrl, posterUrl, aspectWidth = 0, aspectHeight = 0,
+    current, currentIndex, count, done, promoted, videoUrl, host, aspectWidth = 0, aspectHeight = 0,
     finePointer, hidden, clean,
     controls, soundOn, rate, rateLocked, onreset, ondenied, onsound, onhold, onlock, ontogglechrome, onbegin, onwake, onreveal
   }: Props = $props()
   let timeline = $state.raw<ReturnType<typeof VideoTimeline>>()
-  let host: HTMLDivElement
   const departures = new WeakSet<HTMLVideoElement>()
   const videoEl = $derived(promoted ?? document.createElement('video'))
   let playAttempt = 0
@@ -435,14 +434,12 @@
 
 <svelte:window onresize={syncViewport} />
 
-<div class="player" bind:this={host} hidden={!videoUrl && !posterUrl}>
-  <div class="video-gestures" aria-hidden="true" use:gestures></div>
-  {#if started && paused && !timelineActive && !clean}
-    <div class="paused-mark" aria-hidden="true">
-      <svg viewBox="0 0 24 24"><path d="M8 5.14v14l11-7-11-7z" /></svg>
-    </div>
-  {/if}
-</div>
+<div class="video-gestures" aria-hidden="true" use:gestures></div>
+{#if started && paused && !timelineActive && !clean}
+  <div class="paused-mark" aria-hidden="true">
+    <svg viewBox="0 0 24 24"><path d="M8 5.14v14l11-7-11-7z" /></svg>
+  </div>
+{/if}
 {#if hold.active || hold.resetting || (hold.confirmed && rate === 2)}
   <div class="speed-feedback" out:fade={{ duration: reducedMotion() ? 0 : 160 }}>
     <SpeedFeedback resetting={hold.resetting} confirmed={hold.confirmed} progress={hold.progress} />
@@ -478,34 +475,10 @@
     cursor: pointer;
     touch-action: none;
     -webkit-tap-highlight-color: transparent;
-  }
-  .player, .video-gestures {
     -webkit-touch-callout: none;
     -webkit-user-select: none;
     user-select: none;
   }
-  .player {
-    position: relative;
-    flex: none;
-    max-width: 100%;
-    max-height: 100%;
-    line-height: 0;
-  }
-
-  .player :global(.rg-player) {
-    display: block;
-    flex: none;
-    max-width: 100%;
-    max-height: 100%;
-    width: auto;
-    height: auto;
-    min-width: 0;
-    min-height: 0;
-    object-fit: contain;
-    cursor: pointer;
-    &:not(:global(.sized)) { visibility: hidden; }
-  }
-
   .paused-mark {
     position: absolute;
     left: 50%;

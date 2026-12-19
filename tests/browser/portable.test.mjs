@@ -1306,7 +1306,7 @@ test('touch video follows the finger, survives cancellation and leaves with its 
   const point = clientY => [{ clientX: 180, clientY, identifier: 0 }]
   const video = page.locator('video')
   const start = await video.boundingBox()
-  await video.evaluate(el => { window.leavingVideo = el })
+  await video.evaluate(el => { window.leavingVideo = el; window.leavingHost = el.parentNode })
   await layer.dispatchEvent('touchstart', { touches: point(560) })
   await layer.dispatchEvent('touchmove', { touches: point(380) })
   assert.equal(await video.evaluate(el => getComputedStyle(el).visibility), 'visible')
@@ -1316,7 +1316,7 @@ test('touch video follows the finger, survives cancellation and leaves with its 
   await page.emulateMedia({ reducedMotion: 'no-preference' })
   await dragViewer(page, [180, 560], [180, 380])
   assert.equal(await page.locator('.departing video').evaluate(el =>
-    el === window.leavingVideo && el.paused && el.readyState >= 2), true)
+    el === window.leavingVideo && el.parentNode === window.leavingHost && el.paused && el.readyState >= 2), true)
   await page.waitForSelector('[data-photo][alt="sky0"].visible')
   await page.waitForSelector('.departing', { state: 'detached' })
   assert.equal(await page.evaluate(() => window.leavingVideo.hasAttribute('src')), false)
@@ -1514,6 +1514,21 @@ test('fast album transfers expand to eight files with at most four concurrent re
   assert.equal(calls.length, 1)
 })
 
+// Linux WebKit can report empty ranges even for a fully delivered local MP4.
+// Model a complete short loop only in scenarios that require spare bandwidth.
+function bufferedLoop() {
+  const proto = HTMLMediaElement.prototype
+  const ranges = Object.getOwnPropertyDescriptor(proto, 'buffered')
+  Object.defineProperty(proto, 'buffered', {
+    configurable: true,
+    get() {
+      const actual = ranges.get.call(this)
+      if (actual.length || this.readyState < 2 || !Number.isFinite(this.duration)) return actual
+      return { length: 1, start: () => 0, end: () => this.duration }
+    }
+  })
+}
+
 async function clipSequence(t, setup, names = ['one', 'two', 'three', 'four']) {
   const clips = names.map(phoneClip)
   const { page, open } = await fixture(t, () => [...clips, ...rows(40)], true)
@@ -1523,7 +1538,12 @@ async function clipSequence(t, setup, names = ['one', 'two', 'three', 'four']) {
     const name = route.request().url().split('/').pop()
     requests.push(name)
     await new Promise(resolve => { setTimeout(resolve, 160) })
-    await route.fulfill({ path: 'tests/browser/' + (name === 'two.mp4' ? 'white' : 'green') + '.mp4', contentType: 'video/mp4' })
+    // Serve whole files. A decoder range read would otherwise look like a second transfer.
+    await route.fulfill({
+      headers: { 'Accept-Ranges': 'none' },
+      path: 'tests/browser/' + (name === 'two.mp4' ? 'white' : 'green') + '.mp4',
+      contentType: 'video/mp4'
+    })
   })
   const playing = name => page.waitForFunction(name => {
     const node = document.querySelector('.player video')
@@ -1553,7 +1573,7 @@ test('video predictions ignore browser connection preferences and transfer on sw
 })
 
 test('continuous video swipes reuse the second prediction and keep a reverse preview', async t => {
-  const { page, requests, playing } = await clipSequence(t, undefined, ['one', 'two', 'three', 'four', 'five'])
+  const { page, requests, playing } = await clipSequence(t, bufferedLoop, ['one', 'two', 'three', 'four', 'five'])
   await page.waitForTimeout(800)
   const before = requests.slice()
   await dragViewer(page, [180, 560], [180, 180])
@@ -1760,6 +1780,7 @@ test('a second swipe takes over a pending prediction even when the middle clip h
     }
     await route.fulfill({ path: 'tests/browser/green.mp4', contentType: 'video/mp4' })
   })
+  await page.addInitScript(bufferedLoop)
   await open()
   const predicted = page.waitForRequest('**/three.mp4')
   const second = page.waitForRequest('**/two.mp4')
@@ -1884,6 +1905,7 @@ test('mixed feed prepares a video across two photos and promotes it without a se
     requests.push(route.request().url().split('/').pop())
     return route.fulfill({ path: 'tests/browser/green.mp4', contentType: 'video/mp4' })
   })
+  await page.addInitScript(bufferedLoop)
   await open()
   await page.locator('#card-0 .img').tap()
   await page.waitForFunction(() => window.mixedTarget?.readyState >= 2)
@@ -1964,6 +1986,7 @@ test('late frames cannot clear a newer cover or block a healthy prediction', asy
     if (requested.at(-1) === 'first.mp4')
       return route.fulfill({ path: 'tests/browser/green.mp4', contentType: 'video/mp4' })
   })
+  await page.addInitScript(bufferedLoop)
   await open()
   await page.locator('#card-0 .img').tap()
   await page.waitForFunction(() => window.lateFrames.length > 0)
