@@ -1008,3 +1008,30 @@ test('expanding from one to four transfers accounts for the first file’s exist
   assert.equal(active.result.kind, 'native')
   assert.equal(fetch.mock.callCount(), 5)
 })
+
+test('a predecoded image can be borrowed, returned on cancellation and retained after promotion', async t => {
+  const host = imageHost(t)
+  const { displaySurface, prepareSurface } = await server.ssrLoadModule('/src/utils/photo/surface.ts')
+  let attempts = 0
+  Image.prototype.decode = async () => {
+    if (++attempts === 1) throw new Error('interrupted')
+  }
+  Image.prototype.remove = () => {}
+  const photo = { kind: 'native', src: 'blob:one' }
+  const warm = prepareSurface(photo)
+  assert.ok(await warm.decoded)
+  assert.equal(attempts, 2)
+  const preview = displaySurface(photo)
+  preview.release()
+  const active = displaySurface(photo)
+  assert.equal(active.node, preview.node)
+  warm.release(false)
+  assert.deepEqual(host.decoded, [photo.src])
+  const duplicate = displaySurface(photo)
+  assert.notEqual(duplicate.node, active.node)
+  duplicate.release()
+  active.release()
+  const cold = displaySurface(photo)
+  assert.notEqual(cold.node, active.node)
+  cold.release()
+})

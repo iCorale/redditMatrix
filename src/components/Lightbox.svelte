@@ -34,6 +34,7 @@
   import { fittedPhoto } from '@utils/viewer/zoom'
   import { videoSource } from '@utils/videoSource'
   import { drawOverview, type PhotoSurface } from '@utils/photo/browser'
+  import { displaySurface, type ImagePhoto } from '@utils/photo/surface'
   import { PHOTO_PRIORITY } from '@utils/photo/grid'
   import { watchPhoto, retryPhoto, photoDisplayError, restrictFullDecode, type Photo } from '@utils/photo/photos'
   import PhotoDetail from './PhotoDetail.svelte'
@@ -232,6 +233,11 @@
     const leaving = posts[previous]
     const target = posts[index]
     const transfer = scheduler.take(target.id, !!player && soundOn && !wasReady && !promoted)
+    if (import.meta.env.DEV) {
+      const video = !!target.embedUrl
+      const prepared = video ? !!transfer && transfer.readyState >= 2 : !!surfaces.get(target.id)?.loaded
+      handoff = { id: target.id, at: performance.now(), prepared, video }
+    }
     // Keep the previously authorized element available for Safari. Its
     // source is released by VideoPlayer as soon as we promote the new one.
     if (!transfer || !soundOn) soundFallback = undefined
@@ -393,6 +399,33 @@
     return () => clearTimeout(timer)
   })
 
+  // Local diagnostics only. Never log media identifiers, addresses or titles.
+  let handoff = $state.raw<{ id: string; at: number; prepared: boolean; video: boolean }>()
+  if (import.meta.env.DEV) {
+    $effect(() => {
+      const sample = handoff
+      if (!sample || sample.id !== current?.id) return
+      const report = (event: string) => {
+        if (sample !== handoff) return
+        console.debug('[viewer]', { event, preparedAtRelease: sample.prepared, elapsedMs: Math.round(performance.now() - sample.at) })
+        handoff = undefined
+      }
+      if (!sample.video) {
+        if (imgLoaded) report('image-ready')
+        return
+      }
+      if (playback === 'iframe') return report('embed-selected')
+      if (!player || !videoUrl) return
+      const node = player.surface()
+      if (!node.requestVideoFrameCallback) {
+        if (player.status.ready) report('video-ready')
+        return
+      }
+      const frame = node.requestVideoFrameCallback(() => report('video-frame'))
+      return () => node.cancelVideoFrameCallback(frame)
+    })
+  }
+
   export function isRevealingGrid() {
     return pager.revealing
   }
@@ -455,11 +488,42 @@
     const loaded = node instanceof HTMLImageElement && node.complete && !!node.naturalWidth
     surfaces.set(id, { node, loaded })
     const off = on(node, 'load', () => {
-      if (surfaces.get(id)?.node === node) surfaces.set(id, { node, loaded: true })
+      if (surfaces.get(id)?.node !== node) return
+      if (node instanceof HTMLImageElement) node.classList.add('visible')
+      surfaces.set(id, { node, loaded: true })
     })
     return { destroy() {
       off()
       if (surfaces.get(id)?.node === node) surfaces.delete(id)
+    } }
+  }
+
+  type ImageSlide = {
+    id: string; source: string; photo: ImagePhoto; title: string
+    active: boolean; fit: boolean
+  }
+
+  function mountImage(host: HTMLSpanElement, slide: ImageSlide) {
+    const { node, release } = displaySurface(slide.photo)
+    const track = trackImage(node, slide.id)
+    const failed = () => photoDisplayError(slide.source, slide.photo.src)
+    const off = on(node, 'error', failed)
+    function update({ active, fit, title }: ImageSlide) {
+      const visible = node.complete && node.naturalWidth > 0
+      node.alt = title
+      node.className = ['viewer-photo', fit && 'fit', visible && 'visible'].filter(Boolean).join(' ')
+      node.toggleAttribute('data-photo', active)
+      node.toggleAttribute('data-region-photo', active && slide.photo.kind === 'large')
+    }
+    update(slide)
+    host.append(node)
+    if (node.complete && !node.naturalWidth) queueMicrotask(() => {
+      if (node.parentNode === host) failed()
+    })
+    return { update, destroy() {
+      off()
+      track.destroy()
+      release()
     } }
   }
 
@@ -703,10 +767,12 @@
               class:visible={!active || imgLoaded} class:fit={!active || !isZoomed}
               onerror={() => photoDisplayError(source, picture.src)}>{item.title}</canvas>
           {:else}
-            <img use:releaseImage src={picture.src} alt={item.title} referrerpolicy="no-referrer"
-              data-photo={active ? true : undefined} data-region-photo={active && regional ? true : undefined}
-              class:visible={!active || imgLoaded} class:fit={!active || !isZoomed}
-              use:trackImage={item.id} onerror={() => photoDisplayError(source, picture.src)} />
+            {#key picture.src}
+              <span class="image-host" use:mountImage={{
+                id: item.id, source, photo: picture, title: item.title, active,
+                fit: !active || !isZoomed
+              }}></span>
+            {/key}
           {/if}
           {#if active && large && imgLoaded && imgEl && scrollContainer && pageVisible && (isZoomed || large.width * large.height <= 32_000_000)}
             <PhotoDetail bind:this={detailView} photo={large} image={imgEl} viewport={scrollContainer}
@@ -789,6 +855,7 @@
     -webkit-touch-callout: none;
   }
 
+  .image-host { display: contents; }
   .photo-box { display: flex; flex: none; }
   .img-wrap .photo-box.regional {
     display: grid;
@@ -867,42 +934,44 @@
     }
 
     /* ── Main image ── */
-    img, canvas.overview {
-      display: block;
-      flex: none;
-      opacity: 0;
-      user-select: none;
-      -webkit-user-drag: none;
+    :global {
+      img.viewer-photo, canvas.overview {
+        display: block;
+        flex: none;
+        opacity: 0;
+        user-select: none;
+        -webkit-user-drag: none;
 
-      &.visible { opacity: 1; }
+        &.visible { opacity: 1; }
 
-      // Normal: fit the viewport, zoom-in cursor
-      &.fit {
-        max-width: 100vw;
-        max-height: var(--view-height, 100dvh);
-        width: var(--frame-w, auto);
-        height: var(--frame-h, auto);
-        object-fit: contain;
-        cursor: zoom-in;
-        // Reset any inline margin set by zoomIn
-        margin: 0 !important;
-      }
+        // Normal: fit the viewport, zoom-in cursor
+        &.fit {
+          max-width: 100vw;
+          max-height: var(--view-height, 100dvh);
+          width: var(--frame-w, auto);
+          height: var(--frame-h, auto);
+          object-fit: contain;
+          cursor: zoom-in;
+          // Reset any inline margin set by zoomIn
+          margin: 0 !important;
+        }
 
-      // Zoomed: natural resolution, scroll or drag to pan
-      &:not(.fit) {
-        max-width: none;
-        max-height: none;
-        width: auto;
-        height: auto;
-        cursor: grab;
+        // Zoomed: natural resolution, scroll or drag to pan
+        &:not(.fit) {
+          max-width: none;
+          max-height: none;
+          width: auto;
+          height: auto;
+          cursor: grab;
+        }
       }
     }
 
-    &.panning img:not(.fit) {
+    &.panning :global(img.viewer-photo:not(.fit)) {
       cursor: grabbing;
     }
 
-    img.slide:not(.fit), canvas.slide {
+    img.slide, canvas.slide {
       opacity: 1;
       width: 100%;
       height: 100%;

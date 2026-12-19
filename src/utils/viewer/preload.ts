@@ -27,13 +27,13 @@ export function clipFrame(id: string, video?: HTMLVideoElement): ClipFrame | und
 
 export function galleryPreloader() {
   const { update, setIdle, measure } = createGalleryWindow()
-  let previous: { urls: string[]; back?: string; ready: boolean; second?: string; intent?: string } | undefined
+  let previous: { urls: string[]; back?: string; ready: boolean; rapid: boolean; second?: string; intent?: string } | undefined
   function clear() {
     if (previous) update([])
     previous = undefined
   }
   function sync(catalog: PostIndex, current: number, direction: 1 | -1, ready: boolean,
-    extra: Post | undefined, intent: 'posts' | 'images' | undefined) {
+    extra: Post | undefined, intent: 'posts' | 'images' | undefined, rapid = false) {
     const urls: string[] = []
     let index = current
     for (let step = 0; step < 8; step++) {
@@ -49,10 +49,10 @@ export function galleryPreloader() {
     const back = behind?.fullUrl ?? behind?.url
     // Appends and unrelated player updates must not restart the lead timer.
     if (previous && previous.back === back && previous.ready === ready && previous.second === second &&
-      previous.intent === intent && previous.urls.length === urls.length &&
+      previous.intent === intent && previous.rapid === rapid && previous.urls.length === urls.length &&
       urls.every((url, i) => previous?.urls[i] === url)) return
-    previous = { urls, back, ready, second, intent }
-    update(urls, back, { ready, extra: second, intent })
+    previous = { urls, back, ready, second, intent, rapid }
+    update(urls, back, { ready, extra: second, intent, rapid })
   }
   return { sync, clear, setIdle, measure }
 }

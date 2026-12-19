@@ -1,23 +1,29 @@
 import type { PostIndex } from './posts'
+import { swipeTiming } from './transition'
 
 type Direction = -1 | 1
 export type Travel = {
   posts: Direction
   images: Direction
+  at?: number
+  rapid?: boolean
   last?: 'posts' | 'images'
   intent?: 'posts' | 'images'
 }
 
 // Only accepted moves train the prediction. Crossing into a new post resets
 // the horizontal direction, even when resuming in the middle of an album.
-export function advance(travel: Travel, from: number, to: number, postDelta: number): Travel {
+export function advance(travel: Travel, from: number, to: number, postDelta: number, now = performance.now()): Travel {
   const axis = postDelta ? 'posts' : 'images'
   const direction = (postDelta || to - from) > 0 ? 1 : -1
+  const repeated = axis === travel.last && travel[axis] === direction
   return {
+    at: now,
+    rapid: repeated && travel.at !== undefined && now - travel.at <= swipeTiming.duration * 2,
     posts: postDelta ? direction : travel.posts,
     images: postDelta ? 1 : direction,
     last: axis,
-    intent: axis === travel.last && travel[axis] === direction ? axis : undefined
+    intent: repeated ? axis : undefined
   }
 }
 

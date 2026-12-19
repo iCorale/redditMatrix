@@ -2,7 +2,7 @@ import { clipFrame, type ClipFrame } from './preload'
 import { videoSource } from '../videoSource'
 import type { Post } from '../feed/model'
 
-type Slot = { id: string; src: string; node: HTMLVideoElement; retried?: boolean; frame?: ClipFrame }
+type Slot = { id: string; src: string; node: HTMLVideoElement; retried?: boolean; soughtStart?: boolean; frame?: ClipFrame }
 
 // Measure continuous playable time, not bytes downloaded after a gap.
 // Short looping clips qualify once the whole file is buffered.
@@ -83,7 +83,7 @@ export function createClipQueue(show: (frame?: ClipFrame) => void, ready: (id?: 
     ready()
   }
 
-  function sync(next?: Post, extra?: Post, budget?: PlaybackBudget | 'pending' | 'swipe', spare = false) {
+  function sync(next?: Post, extra?: Post, budget?: PlaybackBudget | 'pending' | 'swipe', spare = false, rapid = false) {
     const src = next?.embedUrl && videoSource(next.embedUrl)
     if (!src || !next) {
       // An uncommitted drag over a poster cannot take a player.
@@ -132,46 +132,82 @@ export function createClipQueue(show: (frame?: ClipFrame) => void, ready: (id?: 
     const node = slot.node
     if (node.preload !== preload) node.preload = preload
     let active = true
+    let distant: HTMLVideoElement | undefined
+    // The distant slot can borrow bandwidth, never a third player. Lower
+    // the hint again after its opening segment. The browser controls bytes.
+    const adjustDistant = () => {
+      if (!active || !distant) return
+      const warm = spare && !node.error && playableSeconds(node) >= 3 &&
+        !distant.error && playableSeconds(distant) < 3
+      const hint = warm ? 'auto' : 'metadata'
+      if (distant.preload !== hint) distant.preload = hint
+    }
     const predict = () => {
-      if (active && extra && second && !far && !node.error) far = createSlot(extra.id, second, 'metadata')
+      if (!active || !extra || !second || borrowed || node.error) return
+      far ??= createSlot(extra.id, second, 'metadata')
+      if (!distant) {
+        distant = far.node
+        distant.addEventListener('loadeddata', adjustDistant)
+        distant.addEventListener('progress', adjustDistant)
+      }
+      adjustDistant()
     }
     const advance = () => {
-      if (budget === 'swipe' || playableSeconds(node) >= 3) predict()
+      if (far || budget === 'swipe' || playableSeconds(node) >= 3) predict()
     }
     // Give the nearer request a head start. With ample playback in
     // reserve a slow response must not block the next quick swipe.
+    if (rapid && spare) predict()
     const lead = spare && second && !far ? setTimeout(predict, 100) : undefined
-    const loaded = () => {
+    let reported = false
+    const observe = () => {
       if (!active || node.error) return
-      slot.frame ??= clipFrame(id, node)
-      if (slot.frame) show(slot.frame)
-      ready(id)
+      // If auto stopped at metadata, request the seekable opening frame
+      // once. Never play a detached node or reset an in-flight download.
+      if (spare && !slot.soughtStart && node.readyState === 1 && node.networkState === 1 &&
+        !node.seeking && !node.buffered.length && node.seekable.length && node.seekable.start(0) === 0) {
+        slot.soughtStart = true
+        try { node.currentTime = 0 } catch { /* The player can still start on promotion. */ }
+      }
+      // Some engines expose a usable frame on progress or canplay before
+      // the detached element delivers loadeddata.
+      if (node.readyState >= 2 && !slot.frame) {
+        slot.frame = clipFrame(id, node)
+        if (slot.frame) show(slot.frame)
+      }
+      if (node.readyState >= 2 && !reported) {
+        reported = true
+        ready(id)
+      }
       advance()
     }
     let retry: ReturnType<typeof setTimeout> | undefined
     const failed = () => {
-      if (!active || slot.retried || retry || budget === 'limited') return
+      if (!active) return
+      adjustDistant()
+      if (slot.retried || retry || budget === 'limited') return
       retry = setTimeout(() => {
         if (!active) return
+        reported = false
         slot.frame = undefined
         slot.retried = true
         node.load()
       }, 350)
     }
     node.addEventListener('error', failed)
-    node.addEventListener('loadeddata', loaded)
-    node.addEventListener('progress', advance)
+    const events = ['loadeddata', 'canplay', 'progress', 'suspend']
+    for (const event of events) node.addEventListener(event, observe)
     stop = () => {
       active = false
       clearTimeout(lead)
       clearTimeout(retry)
       node.removeEventListener('error', failed)
-      node.removeEventListener('loadeddata', loaded)
-      node.removeEventListener('progress', advance)
+      for (const event of events) node.removeEventListener(event, observe)
+      distant?.removeEventListener('loadeddata', adjustDistant)
+      distant?.removeEventListener('progress', adjustDistant)
     }
     if (node.error) failed()
-    else if (node.readyState >= 2) loaded()
-    else if (budget === 'swipe') advance()
+    else observe()
   }
 
   function take(id: string, requireMetadata: boolean) {

@@ -1154,10 +1154,14 @@ test('touch gallery downloads five ahead, decodes two and reverses without dupli
   const requests = []
   await page.addInitScript(() => {
     window.decoded = []
+    window.preparedImages = new Map()
     const decode = HTMLImageElement.prototype.decode
     HTMLImageElement.prototype.decode = async function () {
       await decode.call(this)
-      if (this.naturalWidth >= 40 && this.naturalWidth < 49) window.decoded.push(this.naturalWidth - 40)
+      if (this.naturalWidth >= 40 && this.naturalWidth < 49) {
+        window.decoded.push(this.naturalWidth - 40)
+        window.preparedImages.set(this.naturalWidth - 40, this)
+      }
     }
   })
   await page.route('https://i.redd.it/*.png', route => {
@@ -1179,6 +1183,7 @@ test('touch gallery downloads five ahead, decodes two and reverses without dupli
   const sixth = page.waitForResponse('**/pink.png')
   await dragViewer(page, [320, 400], [60, 400])
   await sixth
+  assert.ok(await page.locator('[data-photo]').evaluate(node => node === window.preparedImages.get(1)))
   await page.waitForFunction(() => window.decoded.includes(0) && window.decoded.includes(3))
   await dragViewer(page, [320, 400], [60, 400])
   await dragViewer(page, [60, 400], [320, 400])

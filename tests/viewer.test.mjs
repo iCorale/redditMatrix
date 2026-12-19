@@ -473,3 +473,69 @@ test('unreported ranges allow only the next clip after actual playback and never
   assert.equal(nodes[0].preload, 'metadata')
   scheduler.clear()
 })
+
+test('a second prediction earns video data only after both nearer buffers are safe', async t => {
+  const { nodes, posts, scheduler, input, player } = await schedulerFixture(t)
+  scheduler.sync(input)
+  t.mock.timers.tick(100)
+  assert.equal(nodes[1].preload, 'metadata')
+  const next = nodes[0]
+  Object.assign(next, { currentTime: 0, duration: 30, playbackRate: 1, readyState: 3,
+    buffered: { length: 1, start: () => 0, end: () => 4 } })
+  next.dispatchEvent(new Event('loadeddata'))
+  assert.equal(nodes[1].preload, 'auto')
+  assert.equal(nodes[1].loads, 1)
+  Object.assign(nodes[1], { currentTime: 0, duration: 15, playbackRate: 1, readyState: 3,
+    buffered: { length: 1, start: () => 0, end: () => 3.5 } })
+  nodes[1].dispatchEvent(new Event('progress'))
+  assert.equal(nodes[1].preload, 'metadata')
+  nodes[1].buffered.end = () => 1
+  nodes[1].dispatchEvent(new Event('progress'))
+  assert.equal(nodes[1].preload, 'auto')
+  player.buffered.end = () => 3
+  player.dispatchEvent(new Event('progress'))
+  assert.equal(nodes[1].preload, 'metadata')
+  player.dispatchEvent(new Event('waiting'))
+  assert.equal(nodes[1].src, '')
+  assert.equal(scheduler.take(posts[2].id, false), next)
+  scheduler.clear()
+})
+
+test('only closely spaced accepted moves on the same axis advance the distant metadata request', async t => {
+  const { advance } = await server.ssrLoadModule('/src/utils/viewer/window.ts')
+  const { scheduler, nodes, input } = await schedulerFixture(t)
+  const first = advance({ posts: 1, images: 1 }, 0, 1, 1, 100)
+  assert.equal(first.rapid, false)
+  assert.equal(advance(first, 1, 0, -1, 180).rapid, false)
+  assert.equal(advance(first, 1, 2, 0, 200).rapid, false)
+  assert.equal(advance(first, 1, 2, 1, 1800).rapid, false)
+  input.window.travel = advance(first, 1, 2, 1, 300)
+  scheduler.sync(input)
+  assert.deepEqual(nodes.map(node => node.preload), ['auto', 'metadata'])
+  scheduler.clear()
+})
+
+test('an idle metadata-only prediction gets one opening frame request without reloading or playing', async t => {
+  const { scheduler, nodes, input, player } = await schedulerFixture(t)
+  player.buffered.end = () => 3
+  scheduler.sync(input)
+  const node = nodes[0]
+  const seeks = []
+  Object.assign(node, {
+    readyState: 1, networkState: 1, duration: 90, buffered: { length: 0 },
+    seekable: { length: 1, start: () => 0, end: () => 90 }
+  })
+  Object.defineProperty(node, 'currentTime', { get: () => 0, set: time => seeks.push(time) })
+  node.dispatchEvent(new Event('suspend'))
+  assert.deepEqual(seeks, [])
+  player.buffered.end = () => 9
+  player.dispatchEvent(new Event('progress'))
+  node.dispatchEvent(new Event('suspend'))
+  node.dispatchEvent(new Event('progress'))
+  assert.deepEqual(seeks, [0])
+  assert.equal(node.loads, 1)
+  assert.equal(scheduler.take('c', false), node)
+  scheduler.clear()
+  node.dispatchEvent(new Event('suspend'))
+  assert.deepEqual(seeks, [0])
+})

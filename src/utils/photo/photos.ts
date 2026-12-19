@@ -3,6 +3,7 @@ import { createPhotoScheduler, decodeQueue, priority } from './scheduler'
 import { readFile } from './file'
 import { createTransferPace } from './pace'
 import { readable } from 'svelte/store'
+import { prepareSurface } from './surface'
 import { dropSource } from '../actions'
 import { checkAbort, loadBrowserImage, makeOverview, resizedJpeg, type BrowserPhoto } from './browser'
 import { decodeJpeg, decodePng, type createJpegViewport } from './decode'
@@ -302,31 +303,26 @@ export function warmPhoto(url: string, signal: AbortSignal, level = PHOTO_PRIORI
   const entry = recentEntry(url)
   if (measure) entry.measure = measure
   return new Promise<boolean>(resolve => {
-    let image: HTMLImageElement | undefined
+    let prepared: ReturnType<typeof prepareSurface> | undefined
     const finish = () => {
       signal.removeEventListener('abort', finish)
-      if (image) dropSource(image)
       if (entry.measure === measure) entry.measure = undefined
       if (entry.listeners.delete(ready)) entry.warmers = (entry.warmers ?? 1) - 1
+      prepared?.release(priority(entry) >= PHOTO_PRIORITY.landing)
+      prepared = undefined
       if (!entry.listeners.size && entry.result?.kind === 'error') releaseResult(entry)
       schedulePump(entry)
       resolve(false)
     }
     const ready = (photo: Photo | null) => {
-      if (image) dropSource(image)
-      image = undefined
+      prepared?.release(false)
+      prepared = undefined
       if (!photo) return
       if (photo.kind === 'error') return finish()
       if (photo.kind === 'browser') return resolve(true)
-      image = new Image()
-      image.referrerPolicy = 'no-referrer'
-      image.decoding = 'async'
-      image.src = photo.src
-      const surface = image
-      void surface.decode().then(() => {
-        if (image === surface) resolve(true)
-      }, () => {
-        if (image === surface) resolve(false)
+      const surface = prepared = prepareSurface(photo)
+      void surface.decoded.then(success => {
+        if (prepared === surface) resolve(success)
       })
     }
     signal.addEventListener('abort', finish, { once: true })
@@ -409,7 +405,7 @@ export function createGalleryWindow() {
   }
 
   function update(ahead: string[], behind?: string, options: {
-    ready?: boolean; extra?: string; intent?: 'posts' | 'images'
+    ready?: boolean; extra?: string; rapid?: boolean; intent?: 'posts' | 'images'
   } = {}) {
     const { ready = true, extra, intent } = options
     clearTimeout(timer)
@@ -454,6 +450,7 @@ export function createGalleryWindow() {
     capacity()
     if (!ready || (!near.length && !secondPost)) return
     if (forward.length) decode(forward[0], 0)
+    if (options.rapid && intent === 'images' && forward[1]) decode(forward[1], 1)
     timer = setTimeout(() => {
       near.forEach(decode)
       armed = true

@@ -76,18 +76,22 @@ export function createMediaScheduler(show: (frame?: ClipFrame) => void) {
     const available = !!window.current?.embedUrl || current.photoAvailable
     const eligible = available && !failed && buffer !== 'blocked'
     prepare(eligible ? ahead : undefined)
+    const rapidPosts = travel.rapid && travel.intent === 'posts'
     const crossing = dragging && !swipe && prediction?.[2] === 'swipe'
     if (swipe?.embedUrl && videoSource(swipe.embedUrl)) {
-      predict(swipe, swipe === ahead && buffer === 'healthy' ? distant : undefined, 'swipe')
+      predict(swipe, swipe === ahead && buffer === 'healthy' ? distant : undefined, 'swipe', spare, rapidPosts)
     } else if (!crossing) {
       // An explicit photo target ends the video override. Only preserve it
       // while passing through the 32px threshold with no target.
       if (pending && !swipe) predict(ahead, undefined, 'pending')
       else if (!available || failed) predict()
-      else predict(ahead, !sound || spare ? distant : undefined, buffer, spare)
+      else predict(ahead, !sound || spare ? distant : undefined, buffer, spare, rapidPosts)
     }
     if (failed || buffer === 'blocked') gallery.clear()
-    else gallery.sync(catalog, index, travel.images, eligible, buffer === 'limited' || buffer === 'unmeasured' ? undefined : distant, travel.intent)
+    else {
+      const extra = buffer === 'limited' || buffer === 'unmeasured' ? undefined : distant
+      gallery.sync(catalog, index, travel.images, eligible, extra, travel.intent, travel.rapid)
+    }
     updateIdle()
   }
 
