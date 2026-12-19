@@ -1,7 +1,7 @@
 import { checkAbort } from './browser'
-import { MAX_FILE, readFile } from './file'
+import { MAX_FILE, readFailure, readFile } from './file'
 import { PHOTO_PRIORITY } from './grid'
-import { releaseResult, type Entry, type Photo, type createPhotoCache } from './cache'
+import { releaseResult, type Entry, type Photo, type PhotoTrace, type createPhotoCache } from './cache'
 
 export function priority(entry: Entry) {
   if (!entry.listeners.size) return -1 - (entry.galleryOrder ?? entry.primeOrder ?? 0)
@@ -72,9 +72,11 @@ export function createPhotoScheduler(
   function run(entry: Entry) {
     const task = new AbortController()
     entry.task = task
+    if (entry.trace) entry.trace.decoding = performance.now()
     const publish = (result: Photo) => {
       entry.result = result
       entry.cached = undefined
+      if (entry.trace && result.kind !== 'error') entry.trace.decoded = performance.now()
       if (entries.get(entry.url) !== entry || task.signal.aborted) {
         releaseResult(entry)
         return
@@ -105,10 +107,18 @@ export function createPhotoScheduler(
     // Promote an in-flight gallery file without restarting its transfer
     // or applying the speculative byte cap to an explicit request.
     const limit = () => entry.galleryOrder !== undefined && !entry.listeners.size ? allowance : MAX_FILE
-    readFile(entry.url, controller.signal, entry.reload ? 'reload' : 'default', limit).then(source => {
+    const trace: PhotoTrace = entry.trace = { requested: started, received: 0 }
+    readFile(entry.url, controller.signal, entry.reload ? 'reload' : 'default', limit, (received, expected) => {
+      trace.received = received
+      trace.expected = expected || undefined
+    }).then(source => {
+      const { width = 0, height = 0, type } = source.info
+      Object.assign(trace, { downloaded: performance.now(), size: source.file.size, pixels: width * height,
+        format: type === 'jpg' && source.progressiveJpeg ? 'pjpg' : type })
       if (!controller.signal.aborted) entry.cached = source
       record(source.file.size)
-    }).catch(() => {
+    }).catch(error => {
+      trace.failure = readFailure(error)
       record(0)
       // Unreadable bytes can still be displayed through a native image request.
       if (!controller.signal.aborted && entry.listeners.size) entry.browserOnly = true

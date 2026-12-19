@@ -16,10 +16,14 @@
   import Caption from './lightbox/Caption.svelte'
   import Navigation from './lightbox/Navigation.svelte'
   import { createViewerHints } from './lightbox/hints.svelte'
+  import Diagnostics from './lightbox/Diagnostics.svelte'
+  import { createViewerDiagnostics } from './lightbox/measurement.svelte'
+  import { diagnosticsEnabled, lookupHandover, lookupOutcome, photoOutcome, type SampleKind } from '@utils/viewer/diagnostics'
+  import type { Post } from '@utils/feed/model'
   import { createMediaScheduler } from '@utils/viewer/mediaScheduler'
   import { clipFrame, type ClipFrame } from '@utils/viewer/preload'
 
-  import { getRedgifsMedia, peekRedgifsMedia, redgifsSlug, sharpCover } from '@utils/api'
+  import { getRedgifsMedia, peekRedgifsMedia, redgifsLookupTimes, redgifsSlug, sharpCover } from '@utils/api'
   import { advance, mediaWindow, type Travel } from '@utils/viewer/window'
   import { guardMediaTouch, releaseImage } from '@utils/actions'
   import { readPreference, writePreference } from '@utils/preferences'
@@ -37,7 +41,7 @@
   import { drawOverview, type PhotoSurface } from '@utils/photo/browser'
   import { displaySurface, type ImagePhoto } from '@utils/photo/surface'
   import { PHOTO_PRIORITY } from '@utils/photo/grid'
-  import { watchPhoto, retryPhoto, photoDisplayError, restrictFullDecode, type Photo } from '@utils/photo/photos'
+  import { watchPhoto, retryPhoto, photoDisplayError, photoTrace, restrictFullDecode, type Photo } from '@utils/photo/photos'
   import PhotoDetail from './PhotoDetail.svelte'
   import { showToast } from '@store/toast.svelte'
 
@@ -64,7 +68,12 @@
   const edge = $derived(viewerEdge(phase, busy, postIndex === catalog.count - 1))
   const gallery = $derived(catalog.gallery(currentIndex))
   let travel = $state.raw<Travel>({ posts: 1, images: 1 })
-  const windowMedia = $derived(mediaWindow(catalog, currentIndex, opened, travel))
+  // Bumped when a Redgifs file address arrives, so the forecast can include it.
+  let knownClips = $state(0)
+  const windowMedia = $derived.by(() => {
+    void knownClips
+    return mediaWindow(catalog, currentIndex, opened, travel)
+  })
   const current = $derived(windowMedia.current)
   let player = $state.raw<ReturnType<typeof VideoPlayer>>()
   const draggingTimeline = $derived(player?.status.dragging ?? false)
@@ -90,7 +99,9 @@
   const imgLoaded = $derived(!!surface?.loaded)
   const shareUrl = $derived(embedUrl ? embedUrl.replace('/ifr/', '/watch/') : url)
   const postUrl = $derived(current ? `https://www.reddit.com${current.permalink || `/comments/${current.postName.replace(/^t3_/, '')}/`}` : '')
-  let playback = $state<'loading' | 'video' | 'iframe'>('loading')
+  // `failed` may be temporary. `unavailable` means no playable file was found.
+  let playback = $state<'loading' | 'video' | 'failed' | 'unavailable'>('loading')
+  const lookupFailed = $derived(playback === 'failed' || playback === 'unavailable')
   let playbackSlug = ''
   let videoUrl = $state('')
   let posterUrl = $state('')
@@ -154,37 +165,36 @@
     if (!done) onedge()
   }
 
-  function syncPlayback(slug: string) {
+  // A failed lookup is retried once without feedback. The embedded Redgifs
+  // page is never used: it takes every touch and swiping stops working.
+  let lookupRun = 0
+  let lookupTimer: ReturnType<typeof setTimeout> | undefined
+  onDestroy(() => clearTimeout(lookupTimer))
+  function stopLookup() {
+    lookupRun++
+    clearTimeout(lookupTimer)
+  }
+  function syncPlayback(slug: string, retried = false) {
+    stopLookup()
+    const run = lookupRun
     const known = peekRedgifsMedia(slug)
-    const still = known?.poster || sharpCover(url)
-    if (known?.video) {
-      posterUrl = still
-      videoUrl = known.video
-      playback = 'video'
+    posterUrl = known?.poster || sharpCover(url)
+    videoUrl = known?.video ?? ''
+    if (known?.video || known?.gone) {
+      playback = known.video ? 'video' : 'unavailable'
       return
     }
-    if (known) {
-      posterUrl = still
-      videoUrl = ''
-      playback = 'iframe'
-      return
-    }
-    posterUrl = sharpCover(url)
-    videoUrl = ''
     playback = 'loading'
-    const requested = slug
-    getRedgifsMedia(requested).then((result) => {
-      if (redgifsSlug(posts[currentIndex]?.embedUrl || '') !== requested) return
-      const post = posts[currentIndex]
-      const fallback = sharpCover(post?.fullUrl ?? post?.url ?? '')
-      if (result && result.video) {
-        posterUrl = result.poster || fallback
+    getRedgifsMedia(slug, true).then((result) => {
+      if (run !== lookupRun || redgifsSlug(posts[currentIndex]?.embedUrl || '') !== slug) return
+      if (result && result.poster) posterUrl = result.poster
+      if (result && (result.video || result.gone)) {
         videoUrl = result.video
-        playback = 'video'
+        playback = result.video ? 'video' : 'unavailable'
+      } else if (!retried) {
+        lookupTimer = setTimeout(() => { if (run === lookupRun) syncPlayback(slug, true) }, 1000)
       } else {
-        if (result && result.poster) posterUrl = result.poster
-        videoUrl = ''
-        playback = 'iframe'
+        playback = result ? 'unavailable' : 'failed'
       }
     })
   }
@@ -212,11 +222,13 @@
   $effect.pre(() => {
     const slug = embedUrl && !directVideo ? redgifsSlug(embedUrl) : ''
     if (directVideo) {
+      stopLookup()
       playbackSlug = ''
       posterUrl = url
       videoUrl = directVideo
       playback = 'video'
     } else if (!embedUrl) {
+      stopLookup()
       playbackSlug = ''
       playback = 'loading'
     } else if (slug !== playbackSlug) {
@@ -237,11 +249,9 @@
     const leaving = posts[previous]
     const target = posts[index]
     const transfer = scheduler.take(target.id, !!player && soundOn && !wasReady && !promoted)
-    if (import.meta.env.DEV) {
-      const video = !!target.embedUrl
-      const prepared = video ? !!transfer && transfer.readyState >= 2 : !!surfaces.get(target.id)?.loaded
-      handoff = { id: target.id, at: performance.now(), prepared, video }
-    }
+    const video = !!target.embedUrl
+    const prepared = video ? !!transfer && transfer.readyState >= 2 : !!surfaces.get(target.id)?.loaded
+    if (import.meta.env.DEV || diagnostics) handoff = { id: target.id, at: performance.now(), prepared, video }
     // Keep the previously authorized element available for Safari. Its
     // source is released by VideoPlayer as soon as we promote the new one.
     if (!transfer || !soundOn) soundFallback = undefined
@@ -256,6 +266,10 @@
     returning = leaving.embedUrl ? outgoing ?? clipFrame(leaving.id, player?.surface()) : undefined
     if (transfer || !player || !soundOn || !target.embedUrl) promoted = transfer
     incoming = warmed?.id === target.id ? warmed : previousFrame?.id === target.id ? previousFrame : undefined
+    diagnostics?.begin(target.id, {
+      kind: sampleKind(target), prepared, visible: video ? !!incoming : prepared, node: transfer, ...videoHandover(target),
+      photo: video ? undefined : photoTrace(target.fullUrl ?? target.url)
+    })
     travel = advance(travel, previous, index, catalog.postOf[index] - previousPost)
     if (clean || (!finePointer && posts[index]?.embedUrl)) reveal()
     zoomOut()
@@ -335,7 +349,7 @@
   // paused video during the slide can restart its download in WebKit.
   const hosts: HTMLDivElement[] = []
   let activeSlot = $state(0)
-  const nativeVideo = $derived(!!embedUrl && playback !== 'iframe')
+  const nativeVideo = $derived(!!embedUrl && !lookupFailed)
   $effect(() => {
     const node = departing
     if (!node) return
@@ -346,7 +360,7 @@
     }
   })
   let returning = $state.raw<ClipFrame>()
-  const scheduler = createMediaScheduler(frame => { warmed = frame })
+  const scheduler = createMediaScheduler(frame => { warmed = frame }, () => { knownClips++ })
   onDestroy(scheduler.clear)
   let promoted = $state.raw<HTMLVideoElement>()
   let soundFallback: HTMLVideoElement | undefined
@@ -367,7 +381,7 @@
   $effect(() => {
     scheduler.sync({
       window: windowMedia, active: viewerActive, settled, dragging: draggingPost, swipe: swipeTarget,
-      sound: soundOn, iframe: playback === 'iframe', failed: videoError,
+      sound: soundOn, unplayable: lookupFailed, failed: videoError,
       photoAvailable: !!photo && photo.kind !== 'error',
       ready: embedUrl ? !!player?.status.decoded : imgLoaded,
       player: embedUrl && player?.status.decoded ? player.surface() : undefined
@@ -378,7 +392,7 @@
       departing = undefined
       outgoing = undefined
     }
-    if (player?.status.ready || videoError) incoming = undefined
+    if ((player?.status.ready && unveiling !== current?.id) || videoError) incoming = undefined
   })
   const side = $derived(pager.side == null ? undefined : posts[pager.side])
   const sideId = $derived(side?.id)
@@ -393,14 +407,43 @@
     return items
   })
   const sideFrame = $derived(sideId && (outgoing?.id === sideId ? outgoing : warmed?.id === sideId ? warmed : returning?.id === sideId ? returning : undefined))
-  const showFrame = $derived(incoming && incoming.id === current?.id && !player?.status.ready && !videoError)
   const waitingVideo = $derived(nativeVideo && !videoError && !player?.status.ready)
+  // A frame presented under the cover can still be missing from the first
+  // composite after the player is lifted. The preview stays beneath the
+  // player until it presents again on top, or for two frames while paused.
+  let unveiling = $state<string>()
+  $effect.pre(() => {
+    if (waitingVideo && current) unveiling = current.id
+  })
+  $effect(() => {
+    const id = unveiling
+    if (!id || id !== current?.id || waitingVideo || videoError || !player) return
+    const node = player.surface()
+    let frame = 0
+    let tick = requestAnimationFrame(() => { tick = requestAnimationFrame(done) })
+    function done() {
+      if (unveiling !== id) return
+      unveiling = undefined
+      diagnostics?.mark(id, 'revealed')
+    }
+    if (!node.paused && node.requestVideoFrameCallback) {
+      cancelAnimationFrame(tick)
+      frame = node.requestVideoFrameCallback(done)
+    }
+    return () => {
+      cancelAnimationFrame(tick)
+      if (frame) node.cancelVideoFrameCallback(frame)
+    }
+  })
+  const veiled = $derived(waitingVideo || (unveiling === current?.id && !videoError))
+  const showFrame = $derived(incoming && incoming.id === current?.id && !videoError
+    && (!player?.status.ready || unveiling === current.id))
   const concealVideo = $derived(pager.moving && pager.verticalOffset === null && !waitingVideo)
   // Keep the keyed preview in the track when it becomes the active poster.
   // Recreating an img can leave a gap even with a cached response.
   const covers = $derived.by(() => {
     const items = []
-    if (current && embedUrl && !showFrame && (waitingVideo || videoError || playback === 'iframe'))
+    if (current && embedUrl && !showFrame && (veiled || videoError || lookupFailed))
       items.push({ id: current.id, url: posterUrl, active: true })
     if (!departing && side?.embedUrl && !sideFrame && side.id !== current?.id)
       items.push({ id: side.id, url: side.fullUrl ?? side.url, active: false })
@@ -417,26 +460,56 @@
     const id = current?.id
     spinnerFor = undefined
     if (!id || !pendingMedia || !pageVisible || pager.moving) return
-    const timer = setTimeout(() => { spinnerFor = id }, 220)
+    const timer = setTimeout(() => {
+      spinnerFor = id
+      diagnostics?.mark(id, 'spinner')
+    }, 220)
     return () => clearTimeout(timer)
   })
 
   // Local diagnostics only. Never log media identifiers, addresses or titles.
+  const diagnostics = diagnosticsEnabled() ? createViewerDiagnostics() : undefined
+  function sampleKind(item: Post): SampleKind {
+    if (!item.embedUrl) return 'image'
+    if (videoSource(item.embedUrl)) return 'direct'
+    return redgifsSlug(item.embedUrl) ? 'redgifs' : 'embed'
+  }
+  function videoHandover(item: Post) {
+    if (!item.embedUrl) return {}
+    const still = item.fullUrl ?? item.url
+    if (videoSource(item.embedUrl)) return { cover: !!still }
+    const slug = redgifsSlug(item.embedUrl)
+    const known = peekRedgifsMedia(slug)
+    return {
+      cover: !!(sharpCover(still) || known?.poster), known: !!known?.video,
+      ...known?.video ? {} : lookupHandover(redgifsLookupTimes(slug), performance.now())
+    }
+  }
+  $effect(() => {
+    const node = diagnostics && player?.surface()
+    const id = current?.id
+    if (node && id) return on(node, 'waiting', () => diagnostics?.mark(id, 'stall'))
+  })
   let handoff = $state.raw<{ id: string; at: number; prepared: boolean; video: boolean }>()
-  if (import.meta.env.DEV) {
+  if (import.meta.env.DEV || diagnostics) {
     $effect(() => {
       const sample = handoff
       if (!sample || sample.id !== current?.id) return
-      const report = (event: string) => {
+      const report = (event: string, outcome?: 'failed' | 'unavailable') => {
         if (sample !== handoff) return
-        console.debug('[viewer]', { event, preparedAtRelease: sample.prepared, elapsedMs: Math.round(performance.now() - sample.at) })
+        if (import.meta.env.DEV)
+          console.debug('[viewer]', { event, preparedAtRelease: sample.prepared, elapsedMs: Math.round(performance.now() - sample.at) })
+        if (sample.video && playbackSlug) diagnostics?.note(sample.id, lookupOutcome(redgifsLookupTimes(playbackSlug)))
+        diagnostics?.mark(sample.id, outcome ?? 'frame')
+        if (sample.video && player && !outcome) diagnostics?.watch(sample.id, player.surface())
         handoff = undefined
       }
       if (!sample.video) {
-        if (imgLoaded) report('image-ready')
-        return
+        if (!imgLoaded) return
+        diagnostics?.note(sample.id, photoOutcome(photoTrace(url)))
+        return report('image-ready')
       }
-      if (playback === 'iframe') return report('embed-selected')
+      if (lookupFailed) return report('lookup-' + playback, playback === 'failed' ? 'failed' : 'unavailable')
       if (!player || !videoUrl) return
       const node = player.surface()
       if (!node.requestVideoFrameCallback) {
@@ -808,7 +881,10 @@
         {#if cover.url}
           {#key cover.url}
             <img class="slide" class:loading-poster={cover.active} use:releaseImage src={cover.url}
-              onload={event => event.currentTarget.classList.add('painted')} alt="" referrerpolicy="no-referrer" />
+              onload={event => {
+                event.currentTarget.classList.add('painted')
+                if (cover.active) diagnostics?.mark(cover.id, 'content')
+              }} alt="" referrerpolicy="no-referrer" />
           {/key}
         {/if}
       </div>
@@ -857,7 +933,8 @@
           {/if}
           {#if active && large && imgLoaded && imgEl && scrollContainer && pageVisible && (isZoomed || large.width * large.height <= 32_000_000)}
             <PhotoDetail bind:this={detailView} photo={large} image={imgEl} viewport={scrollContainer}
-              suspended={touch.previewing} onFailure={() => detailFailed = true} />
+              suspended={touch.previewing} onFailure={() => detailFailed = true}
+              onDrawn={diagnostics && ((ms, path) => diagnostics.detail(current?.id, ms, path))} />
           {/if}
         </div>
       {/if}
@@ -893,18 +970,13 @@
         onbegin={() => clearTimeout(idleTimer)}
         onwake={() => wake()} onreveal={reveal} />
     </div>
-  {:else if embedUrl && playback === 'iframe'}
-    <div class="media-layer" class:concealed={pager.moving}>
-      <iframe
-        src={embedUrl}
-        title={title}
-        frameborder="0"
-        allowfullscreen
-        scrolling="no"
-        allow="autoplay; fullscreen"
-        sandbox="allow-scripts allow-same-origin"
-        class="embed-frame"
-      ></iframe>
+  {:else if embedUrl && lookupFailed && !pager.moving}
+    <div class="detail-error" role="alert">
+      {playback === 'failed' ? '视频加载失败' : '视频不可用，可能已被删除'}
+      <button type="button" onclick={() => syncPlayback(playbackSlug, true)}>重新加载</button>
+      {#if playback === 'unavailable'}
+        <a href={shareUrl} target="_blank" rel="noopener noreferrer">在 Redgifs 打开</a>
+      {/if}
     </div>
   {/if}
   </div>
@@ -915,6 +987,9 @@
   {/if}
   {#if showCaption}
     <Caption {current} {gallery} number={offset + postIndex + 1} count={offset + catalog.count} {done} zoomed={isZoomed} hidden={chromeOff} />
+  {/if}
+  {#if diagnostics}
+    <Diagnostics {diagnostics} />
   {/if}
 </div>
 
@@ -952,7 +1027,8 @@
     text-align: center;
     z-index: 5;
   }
-  .photo-error button, .detail-error button { min-height: 44px; color: inherit; padding: 0.5rem 0.8rem; background: none; border: 0; cursor: pointer; }
+  .photo-error button, .detail-error button, .detail-error a { min-height: 44px; color: inherit; padding: 0.5rem 0.8rem; background: none; border: 0; cursor: pointer; }
+  .detail-error a { display: inline-flex; align-items: center; font-weight: 600; text-decoration: none; }
   .detail-error {
     position: absolute;
     bottom: 12%;
@@ -1088,15 +1164,6 @@
       height: 100%;
       object-fit: contain;
     }
-  }
-
-  .embed-frame {
-    width: 100vw;
-    height: 100%;
-    border: none;
-    background: #000;
-    cursor: default;
-    flex-shrink: 0;
   }
 
   /* ── Spinner ── */

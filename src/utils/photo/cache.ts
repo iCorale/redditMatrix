@@ -1,10 +1,31 @@
 import type { BrowserPhoto } from './browser'
-import type { Jpeg } from './decode'
+import type { Jpeg, WorkTimes } from './decode'
 import type { readFile } from './file'
 
 type Header = Omit<Jpeg, 'file'>
 export type LargePhoto = Header & { kind: 'large'; format: 'jpg' | 'png'; src: string; original: string; width: number; height: number }
 export type Photo = BrowserPhoto | LargePhoto | { kind: 'native'; src: string } | { kind: 'error'; message: string }
+
+/** Stage times of the latest transfer, from `performance.now()`. */
+export type PhotoTrace = {
+  requested: number
+  received: number
+  expected?: number
+  downloaded?: number
+  size?: number
+  pixels?: number
+  format?: string
+  /** Why reading the bytes failed, after which the browser loads the image itself. */
+  failure?: string
+  decoding?: number
+  decoded?: number
+  /** Which decoder made the screen-sized picture, and why the browser did when it did. */
+  path?: 'region' | 'browser'
+  reason?: 'read' | 'format' | 'worker' | 'error'
+  /** When a decoder slot became free, and the worker's own timings. */
+  started?: number
+  work?: WorkTimes
+}
 
 export type Entry = {
   url: string
@@ -26,6 +47,7 @@ export type Entry = {
   galleryLimit?: number
   measure?: (bytes: number, ms: number) => void
   warmers?: number
+  trace?: PhotoTrace
   // Cost after the card unmounts and the decoded pixels are released.
   idleBytes?: number
 }

@@ -1,4 +1,4 @@
-import { createPhotoCache, releaseResult, type Entry, type Photo, type LargePhoto } from './cache'
+import { createPhotoCache, releaseResult, type Entry, type Photo, type LargePhoto, type PhotoTrace } from './cache'
 import { createPhotoScheduler, decodeQueue, priority } from './scheduler'
 import { readFile } from './file'
 import { createTransferPace } from './pace'
@@ -32,6 +32,16 @@ export const ACTIVE_PIXELS = (touchDevice ? 24 : 48) * 1024 * 1024
 
 export function photoPixels(url: string) {
   return entries.get(url)?.pixels
+}
+
+/** A copy of the latest transfer's stage times, for measurement. */
+export function photoTrace(url: string) {
+  const entry = entries.get(url)
+  if (!entry) return
+  const ready = !!entry.result && entry.result.kind !== 'error'
+  const host = /^https?:\/\/[^/]*\b(?:redd\.it|reddit\.com)\//i.test(url) ? 'reddit'
+    : /^https?:\/\/[^/]*\bimgur\.com\//i.test(url) ? 'imgur' : 'other'
+  return { ...entry.trace, host, active: !!(entry.fileAbort || entry.task || entry.cached), ready }
 }
 
 const scheduleOverview = decodeQueue(2)
@@ -154,7 +164,12 @@ export async function loadDetailImage(photo: LargePhoto | BrowserPhoto, signal: 
 async function prepare(entry: Entry, signal: AbortSignal): Promise<Photo> {
   if (!/^https?:\/\//i.test(entry.url)) throw Error('图片链接无效')
   const source = entry.cached
-  if (entry.browserOnly || !source) return browserPhoto(entry, signal)
+  const trace = entry.trace
+  const browser = (reason: NonNullable<PhotoTrace['reason']>, file?: Blob) => {
+    if (trace) Object.assign(trace, { path: 'browser', reason })
+    return browserPhoto(entry, signal, file)
+  }
+  if (entry.browserOnly || !source) return browser('read')
   const { file, info } = source
   const width = info.width ?? 0
   const height = info.height ?? 0
@@ -169,7 +184,8 @@ async function prepare(entry: Entry, signal: AbortSignal): Promise<Photo> {
   const limited = restrictFullDecode(width, height) || width * height > 96_000_000
   const png = info.type === 'png' && limited
   const jpeg = info.type === 'jpg' && (limited || !source.progressiveJpeg)
-  if ((!png && !jpeg) || typeof Worker === 'undefined') return browserPhoto(entry, signal, file)
+  if (!png && !jpeg) return browser('format', file)
+  if (typeof Worker === 'undefined') return browser('worker', file)
   const orientation = info.orientation && info.orientation <= 8 ? info.orientation : 1
   const header = { rawWidth: width, rawHeight: height, orientation }
   const targetWidth = entry.targetWidth
@@ -179,13 +195,16 @@ async function prepare(entry: Entry, signal: AbortSignal): Promise<Photo> {
     // Two small baseline JPEG workers can overlap. Keep memory-heavy
     // sources serialized on touch devices and for very large progressives.
     const heavy = png || source.progressiveJpeg || (touchDevice && file.size > 12 * 1024 * 1024)
-    overview = await scheduleOverview(entry, signal,
-      () => png ? decodePng(request, signal) : decodeJpeg(request, signal), heavy ? 2 : 1)
+    overview = await scheduleOverview(entry, signal, () => {
+      if (trace) trace.started = performance.now()
+      return png ? decodePng(request, signal) : decodeJpeg(request, signal, times => { if (trace) trace.work = times })
+    }, heavy ? 2 : 1)
   } catch {
     checkAbort(signal)
-    return browserPhoto(entry, signal, file)
+    return browser('error', file)
   }
   checkAbort(signal)
+  if (trace) trace.path = 'region'
   entry.original = file
   const denominator = png ? 1 : overviewDenominator(width, height)
   const w = Math.ceil((orientation >= 5 ? height : width) / denominator)

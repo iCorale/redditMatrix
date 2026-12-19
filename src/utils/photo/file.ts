@@ -20,27 +20,46 @@ function isProgressiveJpeg(header: Uint8Array) {
   return false
 }
 
+function failure(message: string, reason: string) {
+  return Object.assign(Error(message), { reason })
+}
+
+/** Why the bytes could not be read, for measurement. Never includes the address. */
+export function readFailure(error: unknown) {
+  if (error instanceof Error && 'reason' in error) return String(error.reason)
+  if ((error as { name?: string } | null)?.name === 'AbortError') return 'abort'
+  return error instanceof TypeError ? 'network' : 'other'
+}
+
 // The byte and header budgets apply only to the optional region decoder.
 export async function readFile(url: string, signal: AbortSignal, cache: RequestCache = 'default',
-  limit: () => number = () => MAX_FILE) {
+  limit: () => number = () => MAX_FILE, progress?: (received: number, expected: number) => void) {
   checkAbort(signal)
   const request = new AbortController()
   const abort = () => request.abort()
   signal.addEventListener('abort', abort, { once: true })
-  const timeout = setTimeout(abort, 45_000)
+  let timedOut = false
+  const timeout = setTimeout(() => {
+    timedOut = true
+    abort()
+  }, 45_000)
   try {
     const response = await fetch(url, { signal: request.signal, cache, referrerPolicy: 'no-referrer' })
-    return await readImageBody(response, limit)
+    return await readImageBody(response, limit, progress)
+  } catch (error) {
+    throw timedOut ? failure('原文件读取超时', 'timeout') : error
   } finally {
     clearTimeout(timeout)
     signal.removeEventListener('abort', abort)
   }
 }
 
-async function readImageBody(response: Response, limit: () => number) {
-  if (!response.ok || !response.body || Number(response.headers.get('content-length')) > limit()) {
+async function readImageBody(response: Response, limit: () => number,
+  progress?: (received: number, expected: number) => void) {
+  const expected = Number(response.headers.get('content-length')) || 0
+  if (!response.ok || !response.body || expected > limit()) {
     void response.body?.cancel().catch(() => {})
-    throw Error('无法读取分块解码所需的原文件')
+    throw failure('无法读取分块解码所需的原文件', !response.ok ? 'http ' + response.status : response.body ? 'size' : 'body')
   }
   const reader = response.body.getReader()
   const parts: BlobPart[] = []
@@ -53,7 +72,8 @@ async function readImageBody(response: Response, limit: () => number) {
       const { value, done } = await reader.read()
       if (done) break
       length += value.byteLength
-      if (length > limit()) throw Error('原文件超过分块解码的读取上限')
+      progress?.(length, expected)
+      if (length > limit()) throw failure('原文件超过分块解码的读取上限', 'size')
       parts.push(value as Uint8Array<ArrayBuffer>)
       if (info) continue
       const amount = Math.min(value.length, HEADER_LIMIT - used)
@@ -66,14 +86,14 @@ async function readImageBody(response: Response, limit: () => number) {
       used += amount
       if (used < nextProbe) continue
       try { info = imageSize(header.subarray(0, used)) } catch { /* Incomplete header. */ }
-      if (!info && used >= HEADER_LIMIT) throw Error('无法确认这张图片的尺寸')
+      if (!info && used >= HEADER_LIMIT) throw failure('无法确认这张图片的尺寸', 'header')
       nextProbe = Math.min(HEADER_LIMIT, used * 2)
     }
     if (!info) {
       try { info = imageSize(header.subarray(0, used)) }
-      catch { throw Error('无法确认这张图片的尺寸') }
+      catch { throw failure('无法确认这张图片的尺寸', 'header') }
     }
-    if (!(info.width > 0 && info.height > 0)) throw Error('无法确认这张图片的尺寸')
+    if (!(info.width > 0 && info.height > 0)) throw failure('无法确认这张图片的尺寸', 'header')
     const progressiveJpeg = info.type === 'jpg' && isProgressiveJpeg(header.subarray(0, used))
     return { file: new Blob(parts, { type: response.headers.get('content-type') || '' }), info, progressiveJpeg }
   } finally {

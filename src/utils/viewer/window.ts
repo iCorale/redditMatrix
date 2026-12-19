@@ -1,9 +1,10 @@
-import { videoSource } from '../videoSource'
+import { clipLookup, clipSource } from './clipSource'
 import type { Post } from '../feed/model'
 import type { PostIndex } from './posts'
 import { swipeTiming } from './transition'
 
 type Direction = -1 | 1
+const LOOKUP_POSTS = 10
 export type Travel = {
   posts: Direction
   images: Direction
@@ -45,15 +46,24 @@ export function mediaWindow(catalog: PostIndex, index: number, opened: ReadonlyM
   const rapid = travel.rapid && travel.intent === 'posts'
   const videos: Post[] = []
   const photos: Post[] = []
-  for (let step = 1; step <= (rapid ? 8 : 4); step++) {
+  // Posts whose file address is still unknown, nearest first. An address
+  // costs one small request, so it reaches further than any media transfer.
+  // The reverse neighbour follows the nearest post ahead.
+  const lookups: Post[] = []
+  const reach = rapid ? 8 : 4
+  for (let step = 1; step <= LOOKUP_POSTS; step++) {
     const item = at(catalog.resume(post + travel.posts * step, opened))
     if (!item) break
-    if (!item.embedUrl) {
+    if (clipLookup(item)) lookups.push(item)
+    else if (step > reach) continue
+    else if (!item.embedUrl) {
       if (photos.length < (rapid ? 5 : 3)) photos.push(item)
-    } else if (videos.length < (rapid ? 4 : 3) && videoSource(item.embedUrl)) videos.push(item)
+    } else if (videos.length < (rapid ? 4 : 3) && clipSource(item)) videos.push(item)
   }
+  const behind = at(neighbor('y', travel.posts === 1 ? -1 : 1))
+  if (clipLookup(behind) && behind) lookups.splice(1, 0, behind)
   return {
-    videos, photos,
+    videos, photos, lookups,
     current: catalog.media[index], neighbor,
     ahead: at(neighbor('y', travel.posts)),
     catalog, index, travel

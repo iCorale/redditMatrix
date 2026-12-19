@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 import { test } from 'node:test'
 import { png } from '../support/png.mjs'
+import { greyJpeg } from '../support/jpeg.mjs'
 import { afterPaint, fixture, homeInput, homeUrl, rows } from './fixture.mjs'
 
 test('failure and repeated pages wait for a gesture, only an empty page ends the feed', async t => {
@@ -1378,6 +1379,82 @@ test('a warmed video frame stays visible through handoff until the active player
   await page.waitForSelector('video')
 })
 
+function redgifsClip(slug) {
+  return { data: { name: 't3_' + slug, title: slug, width: 160, height: 90,
+    url: 'https://www.redgifs.com/watch/' + slug, thumbnail: 'https://images.example/still.svg' } }
+}
+
+test('a Redgifs swipe preloads the next resolved file and promotes it without a second transfer', async t => {
+  const { page, open } = await fixture(t, () => [redgifsClip('firstgif'), redgifsClip('whitegif'), ...rows(40)], true)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.route(url => url.href.includes('redgifs-poster.json'), route => {
+    const slug = new URL(route.request().url()).searchParams.get('slug')
+    return route.fulfill({ json: { url: 'https://images.example/' + slug + '.svg', video: `https://media.redgifs.com/${slug}.mp4` } })
+  })
+  let requests = 0
+  await page.route('https://media.redgifs.com/firstgif.mp4', route => route.fulfill({ path: 'tests/browser/green.mp4', contentType: 'video/mp4' }))
+  await page.route('https://media.redgifs.com/whitegif.mp4', route => {
+    requests++
+    return route.fulfill({ path: 'tests/browser/white.mp4', contentType: 'video/mp4' })
+  })
+  await open()
+  const next = page.waitForRequest('https://media.redgifs.com/whitegif.mp4')
+  await page.locator('#card-0 .img').tap()
+  await page.waitForFunction(() => document.querySelector('.player video')?.readyState >= 2)
+  await next
+  const overlay = page.locator('.overlay')
+  const point = clientY => [{ clientX: 180, clientY, identifier: 0 }]
+  await overlay.dispatchEvent('touchstart', { touches: point(560) })
+  await overlay.dispatchEvent('touchmove', { touches: point(300) })
+  await page.waitForSelector('.page canvas.slide')
+  const before = requests
+  await overlay.dispatchEvent('touchend', { changedTouches: point(300) })
+  await page.waitForFunction(() => {
+    const el = document.querySelector('.player video')
+    return el?.src.endsWith('whitegif.mp4') && el.readyState >= 2 && !el.paused
+  })
+  assert.equal(requests, before)
+  // Reverse onto the first clip, whose file is already known.
+  await dragViewer(page, [180, 300], [180, 560])
+  await page.waitForFunction(() => document.querySelector('.player video')?.src.endsWith('firstgif.mp4'))
+})
+
+test('a failed Redgifs lookup retries quietly, offers a reload and never embeds the swipe-blocking page', async t => {
+  const { page, open } = await fixture(t, () => [redgifsClip('failgif'), redgifsClip('nextgif'), redgifsClip('gonegif'), ...rows(40)], true)
+  await page.setViewportSize({ width: 390, height: 844 })
+  let failing = true
+  const asked = []
+  await page.route(url => url.href.includes('redgifs-poster.json'), route => {
+    const slug = new URL(route.request().url()).searchParams.get('slug')
+    asked.push(slug)
+    if (slug === 'failgif' && failing) return route.fulfill({ status: 502, json: { error: true } })
+    if (slug === 'gonegif') return route.fulfill({ status: 404, json: { error: 'gone' } })
+    return route.fulfill({ json: { url: 'https://images.example/' + slug + '.svg', video: `https://media.redgifs.com/${slug}.mp4` } })
+  })
+  await page.route('https://media.redgifs.com/**', route => route.fulfill({ path: 'tests/browser/white.mp4', contentType: 'video/mp4' }))
+  await open()
+  await page.locator('#card-0 .img').tap()
+  const lookups = asked.length
+  await page.getByText('视频加载失败').waitFor()
+  assert.ok(asked.slice(lookups).filter(slug => slug === 'failgif').length >= 2, 'retried before giving up')
+  assert.equal(await page.locator('iframe').count(), 0)
+  assert.equal(await page.locator('.loading-poster').count(), 1)
+
+  failing = false
+  await page.getByRole('button', { name: '重新加载' }).tap()
+  await page.waitForFunction(() => document.querySelector('.player video')?.src.endsWith('failgif.mp4'))
+  await page.waitForFunction(() => document.querySelector('.player video').readyState >= 2)
+
+  await dragViewer(page, [180, 550], [180, 150])
+  await page.waitForFunction(() => document.querySelector('.player video')?.src.endsWith('nextgif.mp4'))
+  await dragViewer(page, [180, 550], [180, 150])
+  await page.getByText('视频不可用，可能已被删除').waitFor()
+  assert.equal(await page.getByRole('link', { name: '在 Redgifs 打开' }).getAttribute('href'), 'https://www.redgifs.com/watch/gonegif')
+  assert.equal(await page.locator('iframe').count(), 0)
+  await dragViewer(page, [180, 150], [180, 550])
+  await page.waitForFunction(() => document.querySelector('.player video')?.src.endsWith('nextgif.mp4'))
+})
+
 test('a muted swipe promotes the preloaded clip without a second transfer', async t => {
   const { page, open } = await fixture(t, () => [phoneClip('first'), phoneClip('white'), ...rows(40)], true)
   await page.setViewportSize({ width: 390, height: 844 })
@@ -1949,7 +2026,7 @@ test('a delayed video cover survives release and stays above decoded data until 
   })
   await open()
   await page.locator('#card-0 .img').tap()
-  await page.waitForFunction(() => document.querySelector('video')?.readyState >= 2)
+  await page.waitForFunction(() => document.querySelector('video')?.readyState >= 2 && !document.querySelector('.loading-poster'))
   await page.emulateMedia({ reducedMotion: 'no-preference' })
   const layer = page.locator('.overlay')
   const point = clientY => [{ clientX: 180, clientY, identifier: 0 }]
@@ -1965,6 +2042,12 @@ test('a delayed video cover survives release and stays above decoded data until 
   clip.resolve()
   await page.waitForFunction(() => window.framesHeld.length && document.querySelector('.player video').readyState >= 2)
   await checkPixels(page, [{ x: 80, y: 422, rgb: [0, 0, 255] }])
+  // The first presented frame lifts the player, but the cover stays beneath
+  // it until the player presents again on top.
+  await page.evaluate(() => window.framesHeld.splice(0).forEach(run => run()))
+  await page.waitForFunction(() => !document.querySelector('.img-wrap').classList.contains('covering'))
+  await afterPaint(page)
+  assert.ok(await page.locator('.loading-poster').evaluate(img => img === window.previewCover))
   await page.evaluate(() => { window.released = true; window.framesHeld.forEach(run => run()) })
   await page.waitForSelector('.loading-poster', { state: 'detached' })
   await checkPixels(page, [{ x: 80, y: 422, rgb: [255, 255, 255] }])
@@ -1998,6 +2081,105 @@ test('late frames cannot clear a newer cover or block a healthy prediction', asy
   await afterPaint(page)
   assert.equal(await page.locator('.loading-poster').count(), 1)
   await page.waitForSelector('.clip-spinner')
+})
+
+test('?debug=1 measures a video switch for the tab without media identifiers', async t => {
+  const { page, open } = await fixture(t, () => [phoneClip('first'), phoneClip('next'), ...rows(40)], true)
+  await page.route('**/*.mp4', route => route.fulfill({ path: 'tests/browser/white.mp4', contentType: 'video/mp4' }))
+  const viewClip = async () => {
+    await open()
+    await page.locator('#card-0 .img').tap()
+    await page.waitForFunction(() => document.querySelector('video')?.readyState >= 2)
+  }
+  await viewClip()
+  assert.equal(await page.locator('.diagnostics').count(), 0)
+  // A later route without the query keeps measuring in the same tab.
+  await page.goto(homeUrl() + 'r/space?debug=1')
+  await viewClip()
+  const panel = page.locator('.diagnostics')
+  await panel.getByText('测量 0').waitFor()
+  await dragViewer(page, [180, 550], [180, 150])
+  await panel.locator('.live').filter({ hasText: /^直链 .*帧 \d+ 撤 \d+/ }).waitFor()
+  await dragViewer(page, [180, 150], [180, 550])
+  await panel.locator('.summary').filter({ hasText: /^直链 1 次/ }).waitFor()
+  const text = await panel.innerText()
+  for (const secret of ['first', 'next', 'still', 'images.example', 't3_']) assert.ok(!text.includes(secret), secret)
+  await page.goto(homeUrl() + 'r/space?debug=0')
+  await viewClip()
+  assert.equal(await page.locator('.diagnostics').count(), 0)
+})
+
+test('?debug=1 shows how far an image got before the switch and where its time went', async t => {
+  const pic = { data: { name: 't3_pic', title: 'pic', width: 4000, height: 3000, url: 'https://images.example/pic.jpg' } }
+  const { page } = await fixture(t, () => [phoneClip('first'), pic, ...rows(40)], true)
+  await page.route('**/*.mp4', route => route.fulfill({ path: 'tests/browser/white.mp4', contentType: 'video/mp4' }))
+  const body = greyJpeg(4000, 3000)
+  const held = []
+  await page.route('https://images.example/pic.jpg', route => { held.push(route) })
+  const requested = page.waitForRequest('https://images.example/pic.jpg')
+  await page.goto(homeUrl() + 'r/space?debug=1')
+  await page.locator('#card-0 .img').tap()
+  await page.waitForFunction(() => document.querySelector('video')?.readyState >= 2)
+  await requested
+  await dragViewer(page, [180, 550], [180, 150])
+  const panel = page.locator('.diagnostics')
+  await panel.locator('.live').filter({ hasText: /^图片 未备 下载中·\d+/ }).waitFor()
+  for (const route of held.splice(0)) await route.fulfill({ contentType: 'image/jpeg', body,
+    headers: { 'Access-Control-Allow-Origin': '*', 'Content-Length': String(body.length) } })
+  await panel.locator('.live').filter({ hasText: /图 \d+ 原文件 [\d.]+MB·12MP·jpg 下 \d+ 解 \d+（等 \d+ 载 \d+ 算 \d+ 编 \d+）/ }).waitFor()
+  await page.getByRole('button', { name: '1:1 原始大小' }).tap()
+  await panel.locator('.live').filter({ hasText: /细节 分块 \d+/ }).waitFor()
+  const text = await panel.innerText()
+  for (const secret of ['pic', 'images.example', 't3_']) assert.ok(!text.includes(secret), secret)
+})
+
+test('?debug=1 names why an image could not be read before the browser loaded it', async t => {
+  const pic = { data: { name: 't3_pic', title: 'pic', width: 4000, height: 3000, url: 'https://images.example/pic.jpg' } }
+  const { page } = await fixture(t, () => [phoneClip('first'), pic, ...rows(40)], true)
+  await page.route('**/*.mp4', route => route.fulfill({ path: 'tests/browser/white.mp4', contentType: 'video/mp4' }))
+  const body = greyJpeg(4000, 3000)
+  // A host can refuse scripted reads while an <img> still displays the file.
+  await page.route('https://images.example/pic.jpg', route => route.request().resourceType() === 'fetch'
+    ? route.fulfill({ status: 403 })
+    : route.fulfill({ contentType: 'image/jpeg', body }))
+  await page.goto(homeUrl() + 'r/space?debug=1')
+  await page.locator('#card-0 .img').tap()
+  await page.waitForFunction(() => document.querySelector('video')?.readyState >= 2)
+  await dragViewer(page, [180, 550], [180, 150])
+  await page.locator('.diagnostics .live').filter({ hasText: /^图片 .*图 \d+ 直读失败 http 403·other 浏览器 \d+/ }).waitFor()
+})
+
+test('measurements copy on a LAN address without the Clipboard API', async t => {
+  const { page } = await fixture(t, () => [phoneClip('first'), phoneClip('next'), ...rows(40)], true)
+  await page.route('**/*.mp4', route => route.fulfill({ path: 'tests/browser/white.mp4', contentType: 'video/mp4' }))
+  await page.addInitScript(() => {
+    Object.defineProperty(window, 'isSecureContext', { get: () => false })
+    Object.defineProperty(Navigator.prototype, 'clipboard', { get: () => undefined })
+    window.copied = []
+    document.addEventListener('copy', () => {
+      const field = document.activeElement
+      window.copied.push(field.value.slice(field.selectionStart, field.selectionEnd))
+    })
+  })
+  await page.goto(homeUrl() + 'r/space?debug=1')
+  await page.locator('#card-0 .img').tap()
+  await page.waitForFunction(() => document.querySelector('video')?.readyState >= 2)
+  const copy = page.locator('.diagnostics button', { hasText: '复制' })
+  await copy.tap()
+  await page.getByText('已复制测量结果').waitFor()
+  const [report] = await page.evaluate(() => window.copied)
+  assert.match(report, /^redditMatrix 换帖测量/)
+
+  // Without a working copy command the report opens for a manual copy,
+  // outside the viewer that blocks text selection.
+  await page.evaluate(() => { document.execCommand = () => false })
+  await copy.tap()
+  const field = page.locator('.manual-copy textarea')
+  assert.equal(await field.inputValue(), report)
+  assert.equal(await page.locator('.overlay .manual-copy').count(), 0)
+  assert.deepEqual(await field.evaluate(node => [node.selectionStart, node.selectionEnd]), [0, report.length])
+  await page.locator('.manual-copy button').tap()
+  assert.equal(await page.locator('.manual-copy').count(), 0)
 })
 
 test('photo hint never describes a gallery on a single image or leaks across posts', async t => {

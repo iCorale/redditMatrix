@@ -15,6 +15,132 @@ function setGlobal(t, name, value) {
   })
 }
 
+test('the measurement switch lasts for the tab and the summary holds timings only', async () => {
+  const { readDiagnosticsFlag, summarize, describeSample } = await server.ssrLoadModule('/src/utils/viewer/diagnostics.ts')
+  const saved = new Map()
+  const store = { getItem: key => saved.get(key) ?? null, setItem: (key, value) => saved.set(key, value), removeItem: key => saved.delete(key) }
+  assert.equal(readDiagnosticsFlag('', store), false)
+  assert.equal(readDiagnosticsFlag('?q=cats&debug=1', store), true)
+  assert.equal(readDiagnosticsFlag('?q=cats', store), true)
+  assert.equal(readDiagnosticsFlag('?debug=0', store), false)
+  assert.equal(readDiagnosticsFlag('', store), false)
+  const denied = { getItem() { throw Error('denied') }, setItem() { throw Error('denied') }, removeItem() {} }
+  assert.equal(readDiagnosticsFlag('?debug=1', denied), true)
+  assert.equal(readDiagnosticsFlag('', denied), false)
+
+  const base = { spinner: false, longFrames: 0, worstFrame: 0, stalls: 0 }
+  const samples = [
+    { ...base, kind: 'direct', prepared: true, ready: 4, ahead: 2.5, cover: true, content: 0, frame: 40, revealed: 60, dropped: 1, presented: 100 },
+    { ...base, kind: 'direct', prepared: false, cover: true, content: 120, frame: 300, revealed: 320, spinner: true, longFrames: 2, worstFrame: 90, stalls: 1 },
+    { ...base, kind: 'image', prepared: true, content: 0, frame: 0 },
+    { ...base, kind: 'redgifs', prepared: true, ready: 2, ahead: 0, known: true, cover: true, content: 0, frame: 500, revealed: 1000, stalls: 2 },
+    { ...base, kind: 'redgifs', prepared: false, known: false, cover: false, spinner: true, outcome: 'failed' }
+  ]
+  assert.deepEqual(summarize(samples), [
+    '图片 1 次，已备 1，见 0/0，图 0/0，转圈 0，长帧 0，卡 0',
+    '直链 2 次，已备 1（r4 1），已备缓冲中位 2.5s，见 0/120，帧 40/300，撤 60/320，转圈 1，长帧 2，卡 1，丢 1/100',
+    'Redgifs 2 次，已备 1（r2 1），已备缓冲中位 0s，待查 1，无封面 1，见 0/0，帧 500/500，撤 1000/1000，转圈 1，长帧 0，卡 2，失败 1'
+  ])
+  assert.equal(describeSample(samples[1]), '直链 未备 见 120 帧 300 撤 320 卡 1 转圈 长帧 2·90')
+  assert.equal(describeSample(samples[3]), 'Redgifs 已备 r2·0s 见 0 帧 500 撤 1000 卡 2')
+  assert.equal(describeSample(samples[4]), 'Redgifs 未备 待查 无封面 转圈 失败')
+})
+
+test('an image sample records how far preparation got and where the time went', async () => {
+  const { photoHandover, photoOutcome, describeSample, summarize } = await server.ssrLoadModule('/src/utils/viewer/diagnostics.ts')
+  assert.deepEqual(photoHandover(undefined, 1000), { stage: 'idle' })
+  assert.deepEqual(photoHandover({ active: false, ready: false, requested: 100 }, 1000), { stage: 'idle' })
+  assert.deepEqual(photoHandover({ active: true, ready: false, requested: 100, received: 1_000_000, expected: 4_000_000 }, 1300),
+    { stage: 'download', received: 25, warmed: 1200 })
+  assert.deepEqual(photoHandover({ active: true, ready: false, requested: 100, received: 10 }, 1300),
+    { stage: 'download', received: undefined, warmed: 1200 })
+  assert.deepEqual(photoHandover({ active: true, ready: false, requested: 100, downloaded: 900 }, 1300), { stage: 'decode', warmed: 1200 })
+  assert.deepEqual(photoHandover({ active: false, ready: true }, 1300), { stage: 'ready', warmed: undefined })
+
+  const outcome = photoOutcome({ active: false, ready: true, requested: 100, downloaded: 3200, decoding: 3210, decoded: 3460,
+    size: 5.24 * 1024 * 1024, pixels: 12_192_768, format: 'jpg', path: 'region', started: 3220,
+    work: { load: 12.4, decode: 180.6, encode: 30.2 } })
+  assert.deepEqual(outcome, { size: 5.2, pixels: 12.2, format: 'jpg', download: 3100, decode: 250,
+    path: 'region', queue: 10, load: 12, compute: 181, encode: 30 })
+  assert.deepEqual(photoOutcome({ active: false, ready: true }), {})
+  // Without a readable file the browser downloaded and decoded it directly.
+  const direct = photoOutcome({ active: false, ready: true, requested: 100, failure: 'network', host: 'reddit', decoding: 400, decoded: 2900,
+    path: 'browser', reason: 'read' })
+  assert.deepEqual(direct, { failure: 'network', host: 'reddit', decode: 2500, path: 'browser', reason: 'read' })
+  // A readable file can still fall back when the regional decoder fails.
+  const fallback = photoOutcome({ active: false, ready: true, requested: 100, downloaded: 600, decoding: 610, decoded: 4610,
+    size: 4 * 1024 * 1024, pixels: 140_000_000, format: 'jpg', path: 'browser', reason: 'error', started: 620 })
+  assert.deepEqual(fallback, { size: 4, pixels: 140, format: 'jpg', download: 500, decode: 4000, path: 'browser', reason: 'error' })
+
+  const base = { kind: 'image', prepared: false, spinner: true, longFrames: 0, worstFrame: 0, stalls: 0 }
+  const samples = [
+    { ...base, stage: 'download', received: 25, warmed: 1200, content: 3400, frame: 3400, ...outcome, details: [820, 1400, 300], detailPath: 'region' },
+    { ...base, stage: 'idle', content: 6500, frame: 6500, size: 9.8, pixels: 24, format: 'pjpg', download: 6000, decode: 400 },
+    { ...base, prepared: true, spinner: false, stage: 'ready', content: 0, frame: 0 },
+    { ...base, stage: 'download', warmed: 800, content: 2700, frame: 2700, ...direct },
+    { ...base, stage: 'decode', warmed: 900, content: 4100, frame: 4100, ...fallback, details: [2600], detailPath: 'browser' }
+  ]
+  assert.equal(describeSample(samples[0]), '图片 未备 下载中 25%·1200 见 3400 图 3400 原文件 5.2MB·12.2MP·jpg 下 3100 '
+    + '解 250（等 10 载 12 算 181 编 30） 细节 分块 首 820 慢 1400 共 3 转圈')
+  assert.equal(describeSample(samples[1]), '图片 未备 未开始 见 6500 图 6500 原文件 9.8MB·24MP·pjpg 下 6000 解 400 转圈')
+  assert.equal(describeSample(samples[2]), '图片 已备 见 0 图 0')
+  assert.equal(describeSample(samples[3]), '图片 未备 下载中·800 见 2700 图 2700 直读失败 network·reddit 浏览器 2500 转圈')
+  assert.equal(describeSample(samples[4]), '图片 未备 解码中·900 见 4100 图 4100 原文件 4MB·140MP·jpg 下 500 浏览器 4000（分块失败） 细节 浏览器 2600 转圈')
+  assert.deepEqual(summarize(samples), [
+    '图片 5 次，已备 1，交接时未开始 1 下载中 2 解码中 1，见 3400/6500，图 3400/6500，原文件 5.2/9.8MB，下 3100/6000，解 400/4000，'
+      + '解码 分块 1 浏览器 2（分块失败 1），分块 等 10/10 算 181/181，直读失败 network·reddit 1，浏览器 2500/2500，'
+      + '细节首块 820/2600，最慢 1400/2600，转圈 4，长帧 0，卡 0'
+  ])
+})
+
+test('a Redgifs sample records the address lookup at the switch and its duration', async () => {
+  const { lookupHandover, lookupOutcome, describeSample, summarize } = await server.ssrLoadModule('/src/utils/viewer/diagnostics.ts')
+  assert.deepEqual(lookupHandover(undefined, 1000), { lookup: 'none' })
+  assert.deepEqual(lookupHandover({ started: 400 }, 1000), { lookup: 'pending', waited: 600 })
+  assert.deepEqual(lookupHandover({ started: 400, finished: 900, failed: true }, 1000), { lookup: 'failed' })
+  assert.deepEqual(lookupHandover({ started: 400, finished: 900, failed: false }, 1000), { lookup: 'empty' })
+  assert.deepEqual(lookupOutcome({ started: 400, finished: 1650, failed: false }), { lookupTime: 1250 })
+  assert.deepEqual(lookupOutcome({ started: 400, finished: 900, failed: true }), {})
+  assert.deepEqual(lookupOutcome({ started: 400 }), {})
+
+  const base = { kind: 'redgifs', prepared: false, known: false, cover: false, spinner: true, longFrames: 0, worstFrame: 0, stalls: 0 }
+  const samples = [
+    { ...base, lookup: 'pending', waited: 600, lookupTime: 1250, content: 700, frame: 900, revealed: 1000 },
+    { ...base, lookup: 'none', lookupTime: 2000, content: 2100, frame: 2300, revealed: 2400 },
+    { ...base, lookup: 'failed', outcome: 'failed' }
+  ]
+  assert.equal(describeSample(samples[0]), 'Redgifs 未备 待查 查询中·600 无封面 查 1250 见 700 帧 900 撤 1000 转圈')
+  assert.equal(describeSample(samples[2]), 'Redgifs 未备 待查 失败过 无封面 转圈 失败')
+  assert.deepEqual(summarize(samples), [
+    'Redgifs 3 次，已备 0，待查 3（查询中 1 未发 1 失败过 1），查 1250/2000，无封面 3，见 700/2100，帧 900/2300，撤 1000/2400，转圈 3，长帧 0，卡 0，失败 1'
+  ])
+})
+
+test('a deleted Redgifs clip is final, a cover without a file is asked again when fresh', async t => {
+  const { getRedgifsMedia, peekRedgifsMedia } = await server.ssrLoadModule('/src/utils/api.ts')
+  const asked = []
+  const answers = {
+    deletedclip: { status: 404, body: { error: 'gone' } },
+    reddit404: { status: 404, body: { message: 'Not Found' } },
+    coveronly: { status: 200, body: { url: 'https://media.redgifs.com/C-mobile.jpg', video: '' } }
+  }
+  setGlobal(t, 'fetch', async url => {
+    const slug = new URL(url).searchParams.get('slug')
+    asked.push(slug)
+    const { status, body } = answers[slug]
+    return new Response(JSON.stringify(body), { status })
+  })
+  assert.deepEqual(await getRedgifsMedia('deletedclip'), { poster: '', video: '', gone: true })
+  assert.deepEqual(await getRedgifsMedia('deletedclip', true), { poster: '', video: '', gone: true })
+  assert.equal(await getRedgifsMedia('reddit404'), false)
+  assert.equal(peekRedgifsMedia('reddit404'), undefined)
+  const cover = await getRedgifsMedia('coveronly')
+  assert.equal(cover.video, '')
+  assert.equal(await getRedgifsMedia('coveronly'), cover)
+  await getRedgifsMedia('coveronly', true)
+  assert.deepEqual(asked, ['deletedclip', 'reddit404', 'coveronly', 'coveronly'])
+})
+
 test('mouse notches are throttled, controls keep focus and trackpad momentum only turns once', async t => {
   const { createWheel } = await server.ssrLoadModule('/src/utils/viewer/wheel.ts')
   t.mock.timers.enable({ apis: ['setTimeout'] })
@@ -562,6 +688,102 @@ test('mixed forecasts count posts, restore albums, skip embeds and expand only o
   const reverse = mediaWindow(catalog, 9, opened, { ...fast, posts: -1 })
   assert.deepEqual(ids(reverse.videos), ['8', '6', '5', '3'])
   assert.deepEqual(ids(reverse.photos), ['7', 'saved', '1'])
+})
+
+test('a Redgifs post joins the video forecast once its file is known', async t => {
+  const { mediaWindow } = await server.ssrLoadModule('/src/utils/viewer/window.ts')
+  const { indexPosts } = await server.ssrLoadModule('/src/utils/viewer/posts.ts')
+  const { getRedgifsMedia } = await server.ssrLoadModule('/src/utils/api.ts')
+  const files = { forecastclip: 'https://media.redgifs.com/ForecastClip.mp4', forecastembed: '' }
+  setGlobal(t, 'fetch', async url => {
+    const slug = new URL(url).searchParams.get('slug')
+    return { ok: true, json: async () => ({ url: 'https://media.redgifs.com/' + slug + '.jpg', video: files[slug] }) }
+  })
+  const posts = ['now', 'clip', 'photo', 'embed'].map(id => ({ id, postName: id, url: id + '.jpg' }))
+  posts[1].embedUrl = 'https://www.redgifs.com/ifr/forecastclip'
+  posts[3].embedUrl = 'https://www.redgifs.com/ifr/forecastembed'
+  const catalog = indexPosts(posts)
+  const view = () => mediaWindow(catalog, 0, new Map(), { posts: 1, images: 1 })
+  const ids = list => list.map(item => item.id)
+  assert.deepEqual(ids(view().videos), [])
+  assert.deepEqual(ids(view().lookups), ['clip', 'embed'])
+  await Promise.all(Object.keys(files).map(getRedgifsMedia))
+  assert.deepEqual(ids(view().videos), ['clip'])
+  assert.deepEqual(ids(view().lookups), [])
+})
+
+test('the viewer scheduler resolves upcoming Redgifs files once and preloads the result', async t => {
+  const { nodes, scheduler, input, view } = await schedulerFixture(t)
+  const requested = []
+  let answer = () => ({ ok: false })
+  setGlobal(t, 'fetch', async url => {
+    requested.push(new URL(url).searchParams.get('slug'))
+    return answer()
+  })
+  let resolved = 0
+  const { createMediaScheduler } = await server.ssrLoadModule('/src/utils/viewer/mediaScheduler.ts')
+  const lookups = createMediaScheduler(() => {}, () => resolved++)
+  // The fixture views the second row. The current post is resolved by the lightbox itself.
+  const rows = ['before', 'now', 'next', 'later'].map(id => ({
+    id, postName: id, url: id + '.jpg', embedUrl: 'https://www.redgifs.com/ifr/sched' + id
+  }))
+  lookups.sync({ ...input, window: view(rows) })
+  lookups.sync({ ...input, window: view(rows) })
+  await new Promise(resolve => { setImmediate(resolve) })
+  assert.deepEqual(requested, ['schednext', 'schedbefore', 'schedlater'])
+  assert.equal(resolved, 0)
+  assert.equal(nodes.length, 0)
+  // A failed lookup waits for the post itself or a new viewer activation.
+  lookups.sync({ ...input, window: view(rows) })
+  assert.equal(requested.length, 3)
+  lookups.clear()
+  answer = () => {
+    const slug = requested.at(-1)
+    return { ok: true, json: async () => ({ url: 'https://media.redgifs.com/p.jpg', video: `https://media.redgifs.com/${slug}.mp4` }) }
+  }
+  lookups.sync({ ...input, window: view(rows) })
+  await new Promise(resolve => { setImmediate(resolve) })
+  assert.deepEqual(requested.slice(3), ['schednext', 'schedbefore', 'schedlater'])
+  assert.equal(resolved, 3)
+  lookups.sync({ ...input, window: view(rows) })
+  assert.equal(nodes[0].src, 'https://media.redgifs.com/schednext.mp4')
+  lookups.clear()
+  scheduler.clear()
+})
+
+test('Redgifs addresses are asked ten posts ahead, nearest first, three at a time', async t => {
+  const { input, view } = await schedulerFixture(t)
+  const requested = []
+  const answers = new Map()
+  setGlobal(t, 'fetch', url => {
+    const slug = new URL(url).searchParams.get('slug')
+    requested.push(slug)
+    return new Promise(resolve => {
+      answers.set(slug, () => resolve({
+        ok: true, json: async () => ({ url: 'https://media.redgifs.com/p.jpg', video: `https://media.redgifs.com/${slug}.mp4` })
+      }))
+    })
+  })
+  const { createMediaScheduler } = await server.ssrLoadModule('/src/utils/viewer/mediaScheduler.ts')
+  const lookups = createMediaScheduler(() => {})
+  const rows = Array.from({ length: 14 }, (_, n) => ({
+    id: 'r' + n, postName: 'r' + n, url: n + '.jpg', embedUrl: 'https://www.redgifs.com/ifr/queue' + n
+  }))
+  // The fixture views r1. Ten posts ahead end at r11; r0 is the reverse neighbour.
+  assert.deepEqual(view(rows).lookups.map(item => item.id), ['r2', 'r0', ...[3, 4, 5, 6, 7, 8, 9, 10, 11].map(n => 'r' + n)])
+  const settle = () => new Promise(resolve => { setImmediate(resolve) })
+  lookups.sync({ ...input, window: view(rows) })
+  lookups.sync({ ...input, window: view(rows) })
+  assert.deepEqual(requested, ['queue2', 'queue0', 'queue3'])
+  answers.get('queue0')()
+  await settle()
+  assert.deepEqual(requested, ['queue2', 'queue0', 'queue3', 'queue4'])
+  // A later window replaces the waiting list. Running lookups are kept.
+  lookups.sync({ ...input, window: view(rows.slice(5)) })
+  answers.get('queue2')()
+  await settle()
+  assert.deepEqual(requested.slice(4), ['queue7'])
+  lookups.clear()
 })
 
 test('swiping again before the first frame keeps all matching transfers alive', async t => {

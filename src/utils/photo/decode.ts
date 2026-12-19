@@ -5,6 +5,8 @@ import wasmUrl from './jpeg.wasm?url'
 
 export type Jpeg = { file: Blob; rawWidth: number; rawHeight: number; orientation: number; targetWidth?: number }
 export type DecodeRequest = Jpeg & { region?: ViewportRegion; module: WebAssembly.Module }
+/** Worker milliseconds: Wasm setup and file copy, the codec itself, and output encoding. */
+export type WorkTimes = { load: number; decode: number; encode: number }
 
 let compiled: Promise<WebAssembly.Module> | undefined
 
@@ -18,11 +20,11 @@ function decoderModule() {
   })
 }
 
-export async function decodeJpeg(jpeg: Jpeg, signal: AbortSignal): Promise<Blob> {
+export async function decodeJpeg(jpeg: Jpeg, signal: AbortSignal, measure?: (times: WorkTimes) => void): Promise<Blob> {
   const module = await decoderModule()
   checkAbort(signal)
   const worker = new Worker(new URL('./jpeg.worker.ts', import.meta.url), { type: 'module' })
-  return decode(worker, { ...jpeg, module }, signal) as Promise<Blob>
+  return decode(worker, { ...jpeg, module }, signal, undefined, measure) as Promise<Blob>
 }
 
 // One active detail view, one immutable compressed source. Keep the Wasm
@@ -56,7 +58,7 @@ export async function decodePng(png: PngRequest, signal: AbortSignal, region?: V
 }
 
 function decode(worker: Worker, request: DecodeRequest | PngRequest, signal: AbortSignal,
-  discard?: () => void): Promise<Blob | ImageBitmap> {
+  discard?: () => void, measure?: (times: WorkTimes) => void): Promise<Blob | ImageBitmap> {
   return new Promise((resolve, reject) => {
     const stop = (success = false) => {
       worker.onerror = worker.onmessageerror = worker.onmessage = null
@@ -72,9 +74,12 @@ function decode(worker: Worker, request: DecodeRequest | PngRequest, signal: Abo
     worker.onerror = fail
     worker.onmessageerror = fail
     worker.onmessage = ({ data }) => {
-      if (request.region ? !(data instanceof ImageBitmap) : !(data instanceof Blob)) return fail()
+      // The JPEG worker adds its own timings. The PNG worker posts the image alone.
+      const image = data instanceof Blob || data instanceof ImageBitmap ? data : data?.image
+      if (request.region ? !(image instanceof ImageBitmap) : !(image instanceof Blob)) return fail()
       stop(true)
-      resolve(data)
+      if (data?.times) measure?.(data.times)
+      resolve(image)
     }
     try { worker.postMessage(request) }
     catch { fail() }

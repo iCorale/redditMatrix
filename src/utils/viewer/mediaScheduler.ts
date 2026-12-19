@@ -1,6 +1,7 @@
 import type { Post } from '../feed/model'
 import { createClipQueue, watchPlayback, type PlaybackBudget } from './clipQueue'
-import { videoSource } from '../videoSource'
+import { getRedgifsMedia } from '../api'
+import { clipLookup, clipSource } from './clipSource'
 import { galleryPreloader, prepareNeighbor, type ClipFrame } from './preload'
 import type { MediaWindow } from './window'
 
@@ -11,19 +12,44 @@ type Demand = {
   ready: boolean
   failed: boolean
   player?: HTMLVideoElement
-  iframe: boolean
+  unplayable: boolean
   sound: boolean
   dragging: boolean
   swipe?: Post
   settled: boolean
 }
 
+const LOOKUP_LIMIT = 3
+
 type Prediction = Parameters<ReturnType<typeof createClipQueue>['sync']>
 
 // One scheduler owns predictions for the lifetime of an open viewer. Visible
 // images and the foreground player remain independently owned by the UI.
-export function createMediaScheduler(show: (frame?: ClipFrame) => void) {
+export function createMediaScheduler(show: (frame?: ClipFrame) => void, resolved?: () => void) {
   const gallery = galleryPreloader()
+  // One lookup per file and activation. A failure waits for the post to
+  // become current, where the lightbox asks again. A few run at once so a
+  // new nearest post never queues behind a long forecast.
+  let requested = new Set<string>()
+  let queued: Post[] = []
+  let running = 0
+
+  function lookup(items: Post[]) {
+    queued = [...items]
+    const asked = requested
+    while (running < LOOKUP_LIMIT && queued.length) {
+      const slug = clipLookup(queued.shift())
+      if (!slug || asked.has(slug)) continue
+      asked.add(slug)
+      running++
+      void getRedgifsMedia(slug).then(media => {
+        if (asked !== requested) return
+        running--
+        if (media && media.video) resolved?.()
+        lookup(queued)
+      })
+    }
+  }
   let current: Demand | undefined
   let prediction: Prediction | undefined
   let neighbor: Post | undefined
@@ -70,18 +96,19 @@ export function createMediaScheduler(show: (frame?: ClipFrame) => void) {
 
   function schedule() {
     if (!current) return
-    const { window, ready, failed, swipe, dragging, sound, iframe } = current
+    const { window, ready, failed, swipe, dragging, sound, unplayable } = current
     const { ahead, videos, photos, travel, catalog, index } = window
     const [first, second] = videos
-    const pending = window.current?.embedUrl && !iframe && !ready && !failed
+    const pending = window.current?.embedUrl && !unplayable && !ready && !failed
     const available = !!window.current?.embedUrl || current.photoAvailable
     const eligible = available && !failed && buffer !== 'blocked'
     // The small next cover need not wait for this video's first frame.
     prepare(eligible || (pending && ahead?.embedUrl) ? ahead : undefined)
+    if (!failed) lookup(window.lookups)
     const rapidPosts = travel.rapid && travel.intent === 'posts'
     const crossing = dragging && !swipe && prediction?.[2] === 'swipe'
-    const preview = swipe?.embedUrl && videoSource(swipe.embedUrl)
-    const room = spare || (buffer === undefined && ready && !iframe)
+    const preview = clipSource(swipe)
+    const room = spare || (buffer === undefined && ready && !unplayable)
     const expand = eligible && room && travel.intent !== 'images'
     const budget = buffer ?? 'healthy'
     const replenish = !!pending && rapidPosts && first === ahead && !!first
@@ -113,6 +140,9 @@ export function createMediaScheduler(show: (frame?: ClipFrame) => void) {
   }
 
   function clear() {
+    requested = new Set()
+    queued = []
+    running = 0
     current = undefined
     stopWatching?.()
     stopWatching = undefined
@@ -128,12 +158,12 @@ export function createMediaScheduler(show: (frame?: ClipFrame) => void) {
       return
     }
     const changed = !current || current.player !== input.player ||
-      current.window.current !== input.window.current || current.iframe !== input.iframe
+      current.window.current !== input.window.current || current.unplayable !== input.unplayable
     current = input
     if (changed) {
       stopWatching?.()
       stopWatching = undefined
-      buffer = input.window.current?.embedUrl && !input.iframe ? 'blocked' : undefined
+      buffer = input.window.current?.embedUrl && !input.unplayable ? 'blocked' : undefined
       spare = false
       if (input.player) {
         // watchPlayback delivers the initial measurement synchronously.

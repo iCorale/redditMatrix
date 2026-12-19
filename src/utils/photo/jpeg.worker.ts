@@ -1,4 +1,4 @@
-import type { DecodeRequest } from './decode'
+import type { DecodeRequest, WorkTimes } from './decode'
 import { overviewDenominator, overviewSize } from './grid'
 
 type Codec = {
@@ -51,7 +51,9 @@ let loaded: { codec: Codec; src: number } | undefined
 
 async function render(request: DecodeRequest) {
   const { file, rawWidth, rawHeight, orientation, region, targetWidth } = request
+  const started = performance.now()
   const { codec, src } = loaded ??= await load(request)
+  const ready = performance.now()
   const denominator = region?.denominator ?? overviewDenominator(rawWidth, rawHeight)
   const w = Math.ceil(rawWidth / denominator), h = Math.ceil(rawHeight / denominator)
   let x = 0, y = 0, width = w, height = h
@@ -73,6 +75,7 @@ async function render(request: DecodeRequest) {
   const outH = orientation >= 5 ? size.width : size.height
   const ptr = codec.decode_patch(src, file.size, rawWidth, rawHeight, denominator, x, y, width, height, outW, outH)
   if (!ptr) throw Error('JPEG decode failed')
+  const decoded = performance.now()
   const raw = new OffscreenCanvas(outW, outH)
   const pixels = new Uint8ClampedArray(codec.memory.buffer as ArrayBuffer, ptr, outW * outH * 4)
   raw.getContext('2d')!.putImageData(new ImageData(pixels, outW, outH), 0, 0)
@@ -84,13 +87,15 @@ async function render(request: DecodeRequest) {
     ctx.transform(...transform(orientation, outW, outH))
     ctx.drawImage(raw, 0, 0)
   }
-  return region ? output.transferToImageBitmap() : output.convertToBlob({ type: 'image/jpeg', quality: 0.92 })
+  const image = region ? output.transferToImageBitmap() : await output.convertToBlob({ type: 'image/jpeg', quality: 0.92 })
+  const times: WorkTimes = { load: ready - started, decode: decoded - ready, encode: performance.now() - decoded }
+  return { image, times }
 }
 
 self.onmessage = async ({ data }: MessageEvent<DecodeRequest>) => {
   try {
     const result = await render(data)
-    self.postMessage(result, { transfer: result instanceof Blob ? [] : [result] })
+    self.postMessage(result, { transfer: result.image instanceof Blob ? [] : [result.image] })
   }
   catch { self.postMessage(null) }
 }

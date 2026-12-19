@@ -86,7 +86,8 @@ export function sharpCover(value: unknown): string {
   return value
 }
 
-export type RedgifsMedia = { poster: string; video: string }
+/** `gone` means Redgifs reported the clip deleted. */
+export type RedgifsMedia = { poster: string; video: string; gone?: boolean }
 
 const redgifsCache = new Map<string, RedgifsMedia>()
 const redgifsInflight = new Map<string, Promise<RedgifsMedia | false>>()
@@ -102,14 +103,23 @@ export function peekRedgifsMedia(slug: string): RedgifsMedia | undefined {
 function videoFile(value: unknown): string {
   if (typeof value !== 'string' || !/^https:\/\/media\.redgifs\.com\//i.test(value)) return ''
   if (!/\.mp4(\?|$)/i.test(value)) return ''
-  return value
+  // A promoted preload compares against the element's normalized src.
+  try {
+    return new URL(value).href
+  } catch {
+    return ''
+  }
 }
 
-/** Poster plus HD file. `false` when the lookup failed and can be retried. */
-export async function getRedgifsMedia(slug: string): Promise<RedgifsMedia | false> {
+/**
+ * Poster plus HD file. `false` when the lookup failed and can be retried.
+ * `fresh` asks again when a cached answer has a poster but no file, which an
+ * older Surge script also returned for rate limits.
+ */
+export async function getRedgifsMedia(slug: string, fresh = false): Promise<RedgifsMedia | false> {
   const key = slug.toLowerCase()
   const cached = redgifsCache.get(key)
-  if (cached) return cached
+  if (cached && (cached.video || cached.gone || !fresh)) return cached
   let pending = redgifsInflight.get(key)
   if (!pending) {
     pending = fetchRedgifsMedia(slug).finally(() => redgifsInflight.delete(key))
@@ -118,14 +128,40 @@ export async function getRedgifsMedia(slug: string): Promise<RedgifsMedia | fals
   return pending
 }
 
+// Measurement only: the latest lookup per file, from `performance.now()`.
+const redgifsTimes = new Map<string, { started: number; finished?: number; failed?: boolean }>()
+
+export function redgifsLookupTimes(slug: string) {
+  const times = redgifsTimes.get(slug.toLowerCase())
+  return times && { ...times }
+}
+
 async function fetchRedgifsMedia(slug: string): Promise<RedgifsMedia | false> {
+  const key = slug.toLowerCase()
+  const times: { started: number; finished?: number; failed?: boolean } = { started: performance.now() }
+  redgifsTimes.delete(key)
+  redgifsTimes.set(key, times)
+  if (redgifsTimes.size > 200) redgifsTimes.delete(redgifsTimes.keys().next().value!)
+  const result = await requestRedgifsMedia(slug)
+  times.finished = performance.now()
+  times.failed = result === false
+  return result
+}
+
+async function requestRedgifsMedia(slug: string): Promise<RedgifsMedia | false> {
   try {
     const res = await fetch(
       `https://www.reddit.com/svc/rm/redgifs-poster.json?slug=${encodeURIComponent(slug)}`
     )
-    if (!res.ok) return false
-    const json = await res.json()
-    if (typeof json?.url !== 'string') return false
+    // Reddit itself also answers 404 when Surge is off. Only the script's body
+    // marks a deleted clip.
+    const json = await res.json().catch(() => null)
+    if (res.status === 404 && json?.error === 'gone') {
+      const gone = { poster: '', video: '', gone: true }
+      redgifsCache.set(slug.toLowerCase(), gone)
+      return gone
+    }
+    if (!res.ok || typeof json?.url !== 'string') return false
     const media = { poster: json.url, video: videoFile(json.video) }
     redgifsCache.set(slug.toLowerCase(), media)
     return media

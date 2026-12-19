@@ -1,5 +1,5 @@
 import { clipFrame, type ClipFrame } from './preload'
-import { videoSource } from '../videoSource'
+import { clipSource } from './clipSource'
 import type { Post } from '../feed/model'
 
 type Slot = { id: string; src: string; node: HTMLVideoElement; retried?: boolean; soughtStart?: boolean; frame?: ClipFrame }
@@ -78,14 +78,14 @@ export function createClipQueue(show: (frame?: ClipFrame) => void, ready: (id?: 
     if (!near || !far || borrowed || near.node.error || far.node.error) return
     for (const item of tail) {
       if (reserve.has(item.id) || near.id === item.id || far.id === item.id) continue
-      const src = item.embedUrl && videoSource(item.embedUrl)
+      const src = clipSource(item)
       if (src) reserve.set(item.id, createSlot(item.id, src, 'metadata'))
     }
   }
   function plan(videos: Post[], expand: boolean) {
     tail = expand ? videos.slice(2, 4) : []
     for (const [id, slot] of reserve) {
-      if (videos.some(item => item.id === id && item.embedUrl && videoSource(item.embedUrl) === slot.src)) continue
+      if (videos.some(item => item.id === id && clipSource(item) === slot.src)) continue
       release(slot)
       reserve.delete(id)
     }
@@ -113,7 +113,7 @@ export function createClipQueue(show: (frame?: ClipFrame) => void, ready: (id?: 
   }
 
   function sync(next?: Post, extra?: Post, budget?: PlaybackBudget | 'pending' | 'swipe', spare = false, rapid = false) {
-    const src = next?.embedUrl && videoSource(next.embedUrl)
+    const src = clipSource(next)
     if (!src || !next) {
       // An uncommitted drag over a poster cannot take a player.
       if (budget !== 'swipe') clear()
@@ -142,7 +142,7 @@ export function createClipQueue(show: (frame?: ClipFrame) => void, ready: (id?: 
     // metadata slots so the requests do not start at the next release.
     if (budget === 'pending' && !near && !rapid) return clear()
     const healthy = budget === 'healthy' || budget === 'swipe' || budget === 'pending'
-    const second = healthy && extra?.embedUrl && videoSource(extra.embedUrl)
+    const second = healthy && clipSource(extra)
     if (far && !borrowed && (far.id !== extra?.id || far.src !== second || !second)) {
       release(far)
       far = undefined
@@ -259,7 +259,7 @@ export function createClipQueue(show: (frame?: ClipFrame) => void, ready: (id?: 
     return slot.node
   }
   function prepared(item: Post) {
-    return near?.id === item.id && !near.node.error && !!item.embedUrl && near.src === videoSource(item.embedUrl)
+    return near?.id === item.id && !near.node.error && near.src === clipSource(item)
   }
   return { sync, plan, prepared, take, clear }
 }

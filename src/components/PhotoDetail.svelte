@@ -12,9 +12,11 @@
     viewport: HTMLElement
     suspended: boolean
     onFailure: () => void
+    /** Milliseconds from requesting a patch to drawing it, and which decoder drew it. */
+    onDrawn?: (ms: number, path: 'region' | 'browser') => void
   }
 
-  let { photo, image, viewport, suspended, onFailure }: Props = $props()
+  let { photo, image, viewport, suspended, onFailure, onDrawn }: Props = $props()
   let surface: HTMLCanvasElement
   let nativeHost: HTMLDivElement
   let nativeVisible = $state(false)
@@ -113,9 +115,11 @@
     pending = region
     const controller = new AbortController()
     task = controller
+    const requested = performance.now()
     try {
       await drawRegion(region, controller.signal)
       checkAbort(controller.signal)
+      onDrawn?.(performance.now() - requested, photo.kind === 'large' && !browserDetail ? 'region' : 'browser')
       const w = Math.ceil(photo.width / d), h = Math.ceil(photo.height / d)
       position = `left:${100 * region.x / w}%;top:${100 * region.y / h}%;width:${100 * region.width / w}%;height:${100 * region.height / h}%`
       current = region

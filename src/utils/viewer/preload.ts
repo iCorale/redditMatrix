@@ -2,7 +2,7 @@ import type { PostIndex } from './posts'
 import type { Post } from '../feed/model'
 import { dropSource } from '../actions'
 import { createGalleryWindow, warmPhoto } from '../photo/photos'
-import { videoSource } from '../videoSource'
+import { clipSource } from './clipSource'
 import { overviewSize } from '../photo/grid'
 
 export type ClipFrame = { id: string; canvas: HTMLCanvasElement }
@@ -77,7 +77,7 @@ export function prepareNeighbor(item: Post | undefined, preview?: {
     poster = new Image()
     poster.referrerPolicy = 'no-referrer'
     poster.fetchPriority = 'low'
-    if (!videoSource(item.embedUrl)) poster.onload = ready
+    if (!clipSource(item)) poster.onload = ready
     poster.src = url
   }
   return () => {
