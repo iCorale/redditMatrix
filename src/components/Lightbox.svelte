@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte'
   import { on } from 'svelte/events'
+  import { SvelteMap } from 'svelte/reactivity'
 
   import Close from '~icons/mdi/close'
   import ChevronLeft from '~icons/mdi/chevron-left'
@@ -34,7 +35,7 @@
   import { videoSource } from '@utils/videoSource'
   import { drawOverview, type PhotoSurface } from '@utils/photo/browser'
   import { PHOTO_PRIORITY } from '@utils/photo/grid'
-  import { watchPhoto, retryPhoto, photoDisplayError, restrictFullDecode } from '@utils/photo/photos'
+  import { watchPhoto, retryPhoto, photoDisplayError, restrictFullDecode, type Photo } from '@utils/photo/photos'
   import PhotoDetail from './PhotoDetail.svelte'
   import { showToast } from '@store/toast.svelte'
 
@@ -79,7 +80,12 @@
   let detailView = $state.raw<ReturnType<typeof PhotoDetail>>()
   let detailFailed = $state(false)
   let pageVisible = $state(!document.hidden)
-  let photoBox = $state.raw<HTMLDivElement>()
+  const boxes = new SvelteMap<string, HTMLDivElement>()
+  const surfaces = new SvelteMap<string, { node: PhotoSurface; loaded: boolean }>()
+  const photoBox = $derived(boxes.get(current?.id))
+  const surface = $derived(surfaces.get(current?.id))
+  const imgEl = $derived(surface?.node)
+  const imgLoaded = $derived(!!surface?.loaded)
   const shareUrl = $derived(embedUrl ? embedUrl.replace('/ifr/', '/watch/') : url)
   const postUrl = $derived(current ? `https://www.reddit.com${current.permalink || `/comments/${current.postName.replace(/^t3_/, '')}/`}` : '')
   let playback = $state<'loading' | 'video' | 'iframe'>('loading')
@@ -241,7 +247,6 @@
     incoming = warmed?.id === target.id ? warmed : previousFrame?.id === target.id ? previousFrame : undefined
     travel = advance(travel, previous, index, catalog.postOf[index] - previousPost)
     if (clean || (!finePointer && posts[index]?.embedUrl)) reveal()
-    imgLoaded = false
     zoomOut()
     return true
   }
@@ -254,10 +259,8 @@
     touch.step('y', dir)
   }
 
-  let imgLoaded = $state(false)
   let pixelRatio = $state(1)
   let scrollContainer = $state.raw<HTMLDivElement>()
-  let imgEl = $state.raw<PhotoSurface>()
   const view = {
     get image() { return imgEl },
     get box() { return photoBox },
@@ -399,7 +402,9 @@
   const side = $derived(pager.side == null ? undefined : posts[pager.side])
   const sideId = $derived(side?.id)
   const sideUrl = $derived(side && !side.embedUrl ? side.fullUrl ?? side.url : '')
-  const sideStore = $derived(watchPhoto(sideUrl, PHOTO_PRIORITY.landing))
+  let sidePhoto = $state.raw<Photo | null>(null)
+  // End the preview subscription even if there is no next slide to render.
+  $effect.pre(() => watchPhoto(sideUrl, PHOTO_PRIORITY.landing).subscribe(value => { sidePhoto = value }))
   // A single keyed list keeps the preview node alive when it becomes current.
   const pictures = $derived.by(() => {
     const items = current && !current.embedUrl ? [current] : []
@@ -475,29 +480,23 @@
 
   let overlayEl: HTMLDivElement
 
+  // During an animated swap the two nodes can mount, load and leave in any
+  // order. Read readiness from the selected surface, never from its neighbour.
   function trackBox(node: HTMLDivElement, id: string) {
-    $effect(() => {
-      if (current?.id !== id) return
-      photoBox = node
-      return () => { if (photoBox === node) photoBox = undefined }
-    })
+    boxes.set(id, node)
+    return { destroy() { if (boxes.get(id) === node) boxes.delete(id) } }
   }
 
   function trackImage(node: PhotoSurface, id: string) {
-    let loaded = $state(node instanceof HTMLImageElement && node.complete && !!node.naturalWidth)
-    const off = on(node, 'load', () => { loaded = true })
-    $effect(() => {
-      if (current?.id !== id) return
-      imgEl = node
-      imgLoaded = loaded
-      return () => {
-        if (imgEl === node) {
-          imgEl = undefined
-          imgLoaded = false
-        }
-      }
+    const loaded = node instanceof HTMLImageElement && node.complete && !!node.naturalWidth
+    surfaces.set(id, { node, loaded })
+    const off = on(node, 'load', () => {
+      if (surfaces.get(id)?.node === node) surfaces.set(id, { node, loaded: true })
     })
-    return { destroy: off }
+    return { destroy() {
+      off()
+      if (surfaces.get(id)?.node === node) surfaces.delete(id)
+    } }
   }
 
   onMount(() => {
@@ -710,7 +709,7 @@
     {/if}
     {#each pictures as item (item.id)}
       {@const active = item === current}
-      {@const picture = active ? photo : $sideStore}
+      {@const picture = active ? photo : sidePhoto}
       {@const source = item.fullUrl ?? item.url}
       {@const regional = picture?.kind === 'browser' || picture?.kind === 'large' ? picture : undefined}
       {@const size = regional ? fittedPhoto(regional.width, regional.height, viewW, viewH) : null}

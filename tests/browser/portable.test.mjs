@@ -1799,6 +1799,7 @@ test('photo surfaces survive preview, promotion and a cancelled return', async t
   await open()
   await page.locator('#card-0 .img').tap()
   await page.waitForSelector('[data-photo].visible')
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
   const overlay = page.locator('.overlay')
   const finger = clientX => [{ clientX, clientY: 400, identifier: 0 }]
   await overlay.dispatchEvent('touchstart', { touches: finger(330) })
