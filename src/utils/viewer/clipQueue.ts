@@ -2,7 +2,7 @@ import { clipFrame, type ClipFrame } from './preload'
 import { videoSource } from '../videoSource'
 import type { Post } from '../feed/model'
 
-type Slot = { id: string; node: HTMLVideoElement; retried?: boolean; captured?: boolean }
+type Slot = { id: string; src: string; node: HTMLVideoElement; retried?: boolean; frame?: ClipFrame }
 
 // Measure continuous playable time, not bytes downloaded after a gap.
 // Short looping clips qualify once the whole file is buffered.
@@ -44,7 +44,7 @@ function createSlot(id: string, src: string, preload: 'metadata' | 'auto'): Slot
   node.preload = preload
   node.src = src
   node.load()
-  return { id, node }
+  return { id, src, node }
 }
 
 function release(slot?: Slot) {
@@ -58,6 +58,7 @@ function release(slot?: Slot) {
 export function createClipQueue(show: (frame?: ClipFrame) => void, ready: (id?: string) => void) {
   let near: Slot | undefined
   let far: Slot | undefined
+  let borrowed = false
   let stop: (() => void) | undefined
   function clear() {
     stop?.()
@@ -65,6 +66,7 @@ export function createClipQueue(show: (frame?: ClipFrame) => void, ready: (id?: 
     release(near)
     release(far)
     near = far = undefined
+    borrowed = false
     show()
     ready()
   }
@@ -79,31 +81,26 @@ export function createClipQueue(show: (frame?: ClipFrame) => void, ready: (id?: 
     stop?.()
     stop = undefined
     const id = next.id
-    // Dragging is provisional. Borrow the distant slot for the previous
-    // prediction until the gesture commits or returns to its original side.
-    const preserve = budget === 'swipe' && near && near.id !== id && !near.node.error && far?.id !== id
-    if (near?.id !== id) {
-      if (preserve) {
-        release(far)
-        far = near
-        near = undefined
-      } else {
-        release(near)
-        near = far?.id === id && !far.node.error ? far : undefined
-        if (near) {
-          far = undefined
-          near.captured = false
-        }
-      }
-      show()
+    // The two slots exchange roles without changing their sources. While
+    // the finger is down, the borrowed slot wins over a distant prediction.
+    if (near?.id !== id || near.src !== src) {
+      const previous = near
+      const swap = far?.id === id && far.src === src && !far.node.error
+      near = swap ? far : undefined
+      if (!swap) release(far)
+      borrowed = budget === 'swipe' && !!previous && previous.id !== id && !previous.node.error
+      far = borrowed ? previous : undefined
+      if (!borrowed) release(previous)
+      show(near?.frame)
       ready()
     }
+    if (budget !== 'swipe') borrowed = false
     // A fast second swipe may arrive before the promoted player has a
     // first frame. Keep its existing neighbour without starting new work.
     if (budget === 'pending' && !near) return clear()
     const healthy = budget === 'healthy' || budget === 'swipe'
     const second = healthy && extra?.embedUrl && videoSource(extra.embedUrl)
-    if (far && !preserve && (far.id !== extra?.id || !second)) {
+    if (far && !borrowed && (far.id !== extra?.id || far.src !== second || !second)) {
       release(far)
       far = undefined
     }
@@ -122,8 +119,9 @@ export function createClipQueue(show: (frame?: ClipFrame) => void, ready: (id?: 
     const slot = near
     const node = slot.node
     if (node.preload !== preload) node.preload = preload
+    let active = true
     const predict = () => {
-      if (extra && second && !far && !node.error) far = createSlot(extra.id, second, 'metadata')
+      if (active && extra && second && !far && !node.error) far = createSlot(extra.id, second, 'metadata')
     }
     const advance = () => {
       if (budget === 'swipe' || playableSeconds(node) >= 3) predict()
@@ -132,20 +130,18 @@ export function createClipQueue(show: (frame?: ClipFrame) => void, ready: (id?: 
     // reserve a slow response must not block the next quick swipe.
     const lead = spare && second && !far ? setTimeout(predict, 100) : undefined
     const loaded = () => {
-      if (!slot.captured) {
-        const frame = clipFrame(id, node)
-        if (frame) {
-          slot.captured = true
-          show(frame)
-        }
-        ready(id)
-      }
+      if (!active || node.error) return
+      slot.frame ??= clipFrame(id, node)
+      if (slot.frame) show(slot.frame)
+      ready(id)
       advance()
     }
     let retry: ReturnType<typeof setTimeout> | undefined
     const failed = () => {
-      if (slot.retried || retry || budget === 'limited') return
+      if (!active || slot.retried || retry || budget === 'limited') return
       retry = setTimeout(() => {
+        if (!active) return
+        slot.frame = undefined
         slot.retried = true
         node.load()
       }, 350)
@@ -154,6 +150,7 @@ export function createClipQueue(show: (frame?: ClipFrame) => void, ready: (id?: 
     node.addEventListener('loadeddata', loaded)
     node.addEventListener('progress', advance)
     stop = () => {
+      active = false
       clearTimeout(lead)
       clearTimeout(retry)
       node.removeEventListener('error', failed)
@@ -166,13 +163,15 @@ export function createClipQueue(show: (frame?: ClipFrame) => void, ready: (id?: 
   }
 
   function take(id: string, requireMetadata: boolean) {
-    if (!near || near.id !== id || near.node.error) return
-    // Keep the sound-authorized player when neither clip has loaded yet.
-    if (requireMetadata && near.node.readyState < 1) return
+    // Release can precede the reactive update for the final drag direction.
+    const slot = near?.id === id ? near : far?.id === id ? far : undefined
+    if (!slot || slot.node.error || (requireMetadata && slot.node.readyState < 1)) return
     stop?.()
-    const node = near.node
-    near = undefined
-    return node
+    stop = undefined
+    if (slot === near) near = undefined
+    else far = undefined
+    borrowed = false
+    return slot.node
   }
   return { sync, take, clear }
 }

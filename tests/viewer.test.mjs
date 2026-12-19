@@ -301,3 +301,27 @@ test('the nearest clip and poster start on eligibility without a dwell timer', a
   assert.equal(loads.length, 3)
   queue.clear()
 })
+
+test('crossing back and forth borrows one slot and either clip can transfer before the next sync', async t => {
+  const { createClipQueue } = await server.ssrLoadModule('/src/utils/viewer/clipQueue.ts')
+  const videos = []
+  class Video extends EventTarget {
+    readyState = 0
+    load() {}
+    removeAttribute() { this.src = '' }
+  }
+  setGlobal(t, 'document', { createElement() {
+    const node = new Video()
+    videos.push(node)
+    return node
+  } })
+  const clip = id => ({ id, embedUrl: 'https://images.example/' + id + '.mp4' })
+  const queue = createClipQueue(() => {}, () => {})
+  queue.sync(clip('c'), undefined, 'healthy')
+  for (const id of ['a', 'c', 'a']) queue.sync(clip(id), undefined, 'swipe')
+  assert.equal(videos.length, 2)
+  assert.equal(queue.take('c', false), videos[0])
+  queue.clear()
+  assert.equal(videos[0].src, clip('c').embedUrl)
+  assert.equal(videos[1].src, '')
+})
