@@ -1,4 +1,4 @@
-import { clipFrame, type ClipFrame } from './preload'
+import { clipFrame, savingData, type ClipFrame } from './preload'
 import { videoSource } from '../videoSource'
 import type { Post } from '../feed/model'
 
@@ -121,7 +121,7 @@ export function createClipQueue(show: (frame?: ClipFrame) => void, ready: (id?: 
     if (node.preload !== preload) node.preload = preload
     let active = true
     const predict = () => {
-      if (active && extra && second && !far && !node.error) far = createSlot(extra.id, second, 'metadata')
+      if (active && extra && second && !far && !node.error && !savingData()) far = createSlot(extra.id, second, 'metadata')
     }
     const advance = () => {
       if (budget === 'swipe' || playableSeconds(node) >= 3) predict()
@@ -140,7 +140,7 @@ export function createClipQueue(show: (frame?: ClipFrame) => void, ready: (id?: 
     const failed = () => {
       if (!active || slot.retried || retry || budget === 'limited') return
       retry = setTimeout(() => {
-        if (!active) return
+        if (!active || savingData()) return
         slot.frame = undefined
         slot.retried = true
         node.load()

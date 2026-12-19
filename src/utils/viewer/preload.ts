@@ -25,8 +25,12 @@ export function clipFrame(id: string, video?: HTMLVideoElement): ClipFrame | und
   }
 }
 
+export function networkConnection() {
+  return (navigator as Navigator & { connection?: EventTarget & { saveData?: boolean } }).connection
+}
+
 export function savingData() {
-  return (navigator as Navigator & { connection?: { saveData?: boolean } }).connection?.saveData
+  return networkConnection()?.saveData
 }
 
 export function galleryPreloader() {

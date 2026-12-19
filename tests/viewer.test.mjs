@@ -354,18 +354,19 @@ test('the media window restores neighbours and only learns from accepted moves',
   assert.equal(shifted.ahead, undefined)
 })
 
-test('one viewer scheduler preserves lead time and borrowed clips until cancellation, then suspends all forecasts', async t => {
+async function schedulerFixture(t) {
   const { createMediaScheduler } = await server.ssrLoadModule('/src/utils/viewer/mediaScheduler.ts')
   const { mediaWindow } = await server.ssrLoadModule('/src/utils/viewer/window.ts')
   const { indexPosts } = await server.ssrLoadModule('/src/utils/viewer/posts.ts')
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const nodes = []
   const posters = []
-  const connection = { saveData: false }
+  const connection = Object.assign(new EventTarget(), { saveData: false })
   setGlobal(t, 'navigator', { connection })
   class Clip extends EventTarget {
     readyState = 0
-    load() {}
+    loads = 0
+    load() { if (this.src) this.loads++ }
     removeAttribute() { this.src = '' }
   }
   setGlobal(t, 'document', { createElement() {
@@ -387,6 +388,11 @@ test('one viewer scheduler preserves lead time and borrowed clips until cancella
   const view = rows => mediaWindow(indexPosts(rows), 1, new Map(), { posts: 1, images: 1 })
   const scheduler = createMediaScheduler(() => {})
   const input = { window: view(posts.slice(0, 4)), active: true, ready: true, settled: true, player }
+  return { nodes, posters, connection, posts, player, view, scheduler, input }
+}
+
+test('one viewer scheduler preserves lead time and borrowed clips until cancellation, then suspends all forecasts', async t => {
+  const { nodes, posters, connection, posts, player, view, scheduler, input } = await schedulerFixture(t)
   scheduler.sync(input)
   t.mock.timers.tick(80)
   input.window = view(posts)
@@ -420,4 +426,54 @@ test('one viewer scheduler preserves lead time and borrowed clips until cancella
   const promoted = scheduler.take('c', false)
   scheduler.clear()
   assert.equal(promoted.src, posts[2].embedUrl)
+})
+
+test('reversing onto a photo restores the stalled player budget and cancels a video retry', async t => {
+  const { nodes, posts, player, view, scheduler, input } = await schedulerFixture(t)
+  const photo = { id: 'lake', postName: 'lake', url: 'lake.jpg' }
+  const drag = { ...input, window: view([photo, ...posts.slice(1)]), dragging: true, settled: false }
+  player.buffered.end = () => 0.1
+  scheduler.sync({ ...drag, swipe: posts[2] })
+  nodes[0].dispatchEvent(new Event('error'))
+  scheduler.sync({ ...drag, swipe: photo })
+  t.mock.timers.tick(500)
+  assert.equal(nodes[0].loads, 1)
+  assert.equal(nodes[0].src, '')
+  scheduler.sync({ ...drag, swipe: posts[2] })
+  assert.equal(nodes[1].src, posts[2].embedUrl)
+  scheduler.clear()
+})
+
+test('data saver stops forecasts immediately and resumes only the latest active selection', async t => {
+  const { nodes, posts, connection, view, scheduler, input } = await schedulerFixture(t)
+  const toggle = value => {
+    connection.saveData = value
+    connection.dispatchEvent(new Event('change'))
+  }
+  scheduler.sync(input)
+  toggle(true)
+  assert.equal(nodes[0].src, '')
+  scheduler.sync({ ...input, window: view(posts.slice(1)) })
+  t.mock.timers.tick(500)
+  assert.equal(nodes.length, 1)
+  toggle(false)
+  assert.equal(nodes[1].src, posts[3].embedUrl)
+  toggle(true)
+  scheduler.clear()
+  toggle(false)
+  t.mock.timers.tick(500)
+  assert.equal(nodes.length, 2)
+})
+
+test('buffer recovery checks data saver even before the connection change event arrives', async t => {
+  const { nodes, posters, connection, player, scheduler, input } = await schedulerFixture(t)
+  player.buffered.end = () => 0.1
+  scheduler.sync(input)
+  connection.saveData = true
+  player.buffered.end = () => 8
+  player.dispatchEvent(new Event('progress'))
+  t.mock.timers.tick(500)
+  assert.equal(nodes.length, 0)
+  assert.deepEqual(posters, [])
+  scheduler.clear()
 })

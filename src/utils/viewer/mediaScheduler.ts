@@ -1,6 +1,7 @@
 import type { Post } from '../feed/model'
 import { createClipQueue, watchPlayback, type PlaybackBudget } from './clipQueue'
-import { galleryPreloader, prepareNeighbor, savingData, type ClipFrame } from './preload'
+import { videoSource } from '../videoSource'
+import { galleryPreloader, networkConnection, prepareNeighbor, savingData, type ClipFrame } from './preload'
 import type { MediaWindow } from './window'
 
 type Demand = {
@@ -23,6 +24,7 @@ type Prediction = Parameters<ReturnType<typeof createClipQueue>['sync']>
 // images and the foreground player remain independently owned by the UI.
 export function createMediaScheduler(show: (frame?: ClipFrame) => void) {
   const gallery = galleryPreloader()
+  let latest: Demand | undefined
   let current: Demand | undefined
   let prediction: Prediction | undefined
   let neighbor: Post | undefined
@@ -69,17 +71,21 @@ export function createMediaScheduler(show: (frame?: ClipFrame) => void) {
 
   function schedule() {
     if (!current) return
+    // Playback may recover before the browser delivers connection.change.
+    if (savingData()) return suspend()
     const { window, ready, failed, swipe, dragging, sound, iframe } = current
     const { ahead, distant, travel, catalog, index } = window
     const pending = window.current?.embedUrl && !iframe && !ready && !failed
     const available = !!window.current?.embedUrl || current.photoAvailable
     const eligible = available && !failed && buffer !== 'blocked'
     prepare(eligible ? ahead : undefined)
-    if (swipe?.embedUrl) {
+    const crossing = dragging && !swipe && prediction?.[2] === 'swipe'
+    if (swipe?.embedUrl && videoSource(swipe.embedUrl)) {
       predict(swipe, swipe === ahead && buffer === 'healthy' ? distant : undefined, 'swipe')
-    } else if (!(dragging && prediction?.[2] === 'swipe')) {
-      // Passing back through the 32px threshold is not a cancellation.
-      if (pending) predict(ahead, undefined, 'pending')
+    } else if (!crossing) {
+      // An explicit photo target ends the video override. Only preserve it
+      // while passing through the 32px threshold with no target.
+      if (pending && !swipe) predict(ahead, undefined, 'pending')
       else if (!available || failed) predict()
       else predict(ahead, !sound || spare ? distant : undefined, buffer, spare)
     }
@@ -88,7 +94,7 @@ export function createMediaScheduler(show: (frame?: ClipFrame) => void) {
     updateIdle()
   }
 
-  function clear() {
+  function suspend() {
     current = undefined
     stopWatching?.()
     stopWatching = undefined
@@ -98,9 +104,22 @@ export function createMediaScheduler(show: (frame?: ClipFrame) => void) {
     gallery.clear()
   }
 
+  const connection = networkConnection()
+  function refresh() {
+    if (latest) sync(latest)
+  }
+  connection?.addEventListener?.('change', refresh)
+
+  function clear() {
+    connection?.removeEventListener?.('change', refresh)
+    latest = undefined
+    suspend()
+  }
+
   function sync(input: Demand) {
+    latest = input.active ? input : undefined
     if (!input.active || savingData()) {
-      if (current) clear()
+      if (current) suspend()
       return
     }
     const changed = !current || current.player !== input.player ||

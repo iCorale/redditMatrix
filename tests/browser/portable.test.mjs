@@ -1522,6 +1522,24 @@ async function clipSequence(t, setup) {
   return { page, requests, playing }
 }
 
+test('video navigation still works under data saver and disabling it warms the new neighbour', async t => {
+  const { page, requests, playing } = await clipSequence(t, () => {
+    const connection = Object.assign(new EventTarget(), { saveData: true })
+    Object.defineProperty(navigator, 'connection', { value: connection, configurable: true })
+  })
+  await dragViewer(page, [180, 560], [180, 180])
+  await playing('two')
+  assert.deepEqual(requests, ['one.mp4', 'two.mp4'])
+  const next = page.waitForRequest('**/three.mp4')
+  await page.evaluate(() => {
+    navigator.connection.saveData = false
+    navigator.connection.dispatchEvent(new Event('change'))
+  })
+  await next
+  await playing('two')
+  assert.equal(requests.filter(name => name === 'two.mp4').length, 1)
+})
+
 test('continuous video swipes reuse the second prediction and keep a reverse preview', async t => {
   const { page, requests, playing } = await clipSequence(t)
   await page.waitForTimeout(800)
