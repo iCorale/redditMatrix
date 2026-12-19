@@ -15,8 +15,8 @@
   import Caption from './lightbox/Caption.svelte'
   import Navigation from './lightbox/Navigation.svelte'
   import { createViewerHints } from './lightbox/hints.svelte'
-  import { createClipQueue, watchPlayback, type PlaybackBudget } from '@utils/viewer/clipQueue'
-  import { savingData, clipFrame, galleryPreloader, prepareNeighbor, type ClipFrame } from '@utils/viewer/preload'
+  import { createMediaScheduler } from '@utils/viewer/mediaScheduler'
+  import { clipFrame, type ClipFrame } from '@utils/viewer/preload'
 
   import { getRedgifsMedia, peekRedgifsMedia, redgifsSlug, sharpCover } from '@utils/api'
   import { advance, mediaWindow, type Travel } from '@utils/viewer/window'
@@ -231,7 +231,7 @@
     if (!onindexchange(index)) return false
     const leaving = posts[previous]
     const target = posts[index]
-    const transfer = clips.take(target.id, !!player && soundOn && !wasReady && !promoted)
+    const transfer = scheduler.take(target.id, !!player && soundOn && !wasReady && !promoted)
     // Keep the previously authorized element available for Safari. Its
     // source is released by VideoPlayer as soon as we promote the new one.
     if (!transfer || !soundOn) soundFallback = undefined
@@ -318,11 +318,6 @@
   const touch = createViewerTouch(view, zoom)
   const { pager, swipeStart, swipeMove, swipeEnd, cancelTouch } = touch
 
-  // Derive the actual neighbours so unrelated appends leave work in flight.
-  const galleryWindow = galleryPreloader()
-  onDestroy(galleryWindow.clear)
-  const nextPost = $derived(windowMedia.ahead)
-  const secondPost = $derived(windowMedia.distant)
   let departing = $state.raw<HTMLVideoElement>()
   const exitOffset = $derived(-travel.posts * viewH)
   function mountDeparture(host: HTMLDivElement, node: HTMLVideoElement) {
@@ -333,11 +328,9 @@
       node.load()
     } }
   }
-  let preparedPost = $state<string>()
   let returning = $state.raw<ClipFrame>()
-  let preparedClip = $state<string>()
-  const clips = createClipQueue(frame => { warmed = frame }, id => { preparedClip = id })
-  onDestroy(clips.clear)
+  const scheduler = createMediaScheduler(frame => { warmed = frame })
+  onDestroy(scheduler.clear)
   let promoted = $state.raw<HTMLVideoElement>()
   let soundFallback: HTMLVideoElement | undefined
   function restoreSoundPlayer(node: HTMLVideoElement) {
@@ -350,47 +343,18 @@
   let warmed = $state.raw<ClipFrame>()
   let outgoing = $state.raw<ClipFrame>()
   let incoming = $state.raw<ClipFrame>()
-  const canWarm = $derived(pageVisible && !isZoomed && !pager.dismissing &&
-    (embedUrl ? playback === 'iframe' || player?.status.metadata || player?.status.ready : !!photo && photo.kind !== 'error'))
-  let buffer = $state<PlaybackBudget>('blocked')
-  let spareBuffer = $state(false)
-  const budget = $derived(embedUrl && playback !== 'iframe' ? buffer : undefined)
-  $effect(() => {
-    if (canWarm && player && embedUrl && player.status.ready)
-      return watchPlayback(player.surface(), (value, spare) => {
-        buffer = value
-        spareBuffer = spare
-      })
-    buffer = 'blocked'
-    spareBuffer = false
-  })
-  const canPreparePhoto = $derived(canWarm && budget !== 'blocked')
-  $effect(() => {
-    if (canPreparePhoto) return prepareNeighbor(nextPost, {
-      measure: galleryWindow.measure,
-      ready: id => { preparedPost = id }
-    })
-  })
   const swipeTarget = $derived(pager.verticalTarget == null ? undefined : posts[pager.verticalTarget])
+  const draggingPost = $derived(pager.draggingPost)
+  const settled = $derived(!pager.moving || (pager.entering && !!travel.intent))
+  const viewerActive = $derived(pageVisible && !isZoomed && !pager.dismissing)
   $effect(() => {
-    if (!pageVisible || isZoomed || pager.dismissing || savingData()) clips.clear()
-    else if (swipeTarget?.embedUrl) {
-      const extra = swipeTarget === nextPost && budget === 'healthy' ? secondPost : undefined
-      clips.sync(swipeTarget, extra, 'swipe')
-    } else if (embedUrl && playback !== 'iframe' && !player?.status.ready && !videoError) {
-      clips.sync(nextPost, undefined, 'pending')
-    } else if (!canWarm || videoError) clips.clear()
-    else clips.sync(nextPost, !soundOn || spareBuffer ? secondPost : undefined, budget, spareBuffer)
-  })
-  $effect(() => {
-    if (!pageVisible || isZoomed || pager.dismissing || budget === 'blocked') galleryWindow.clear()
-    else galleryWindow.sync(catalog, currentIndex, travel.images, !!canPreparePhoto, budget === 'limited' ? undefined : secondPost, travel.intent)
-  })
-  $effect(() => {
-    const currentReady = embedUrl ? player?.status.ready : imgLoaded
-    const settled = !pager.moving || (pager.entering && !!travel.intent)
-    const nearReady = !nextPost || preparedPost === nextPost.id || preparedClip === nextPost.id
-    galleryWindow.setIdle(!!canPreparePhoto && budget !== 'limited' && !!currentReady && settled && nearReady)
+    scheduler.sync({
+      window: windowMedia, active: viewerActive, settled, dragging: draggingPost, swipe: swipeTarget,
+      sound: soundOn, iframe: playback === 'iframe', failed: videoError,
+      photoAvailable: !!photo && photo.kind !== 'error',
+      ready: embedUrl ? !!player?.status.ready : imgLoaded,
+      player: embedUrl && player?.status.ready ? player.surface() : undefined
+    })
   })
   $effect(() => {
     if (!pager.entering) {

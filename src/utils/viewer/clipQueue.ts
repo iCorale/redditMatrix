@@ -169,7 +169,10 @@ export function createClipQueue(show: (frame?: ClipFrame) => void, ready: (id?: 
     stop?.()
     stop = undefined
     if (slot === near) near = undefined
-    else far = undefined
+    else {
+      far = undefined
+      if (slot.frame) show(slot.frame)
+    }
     borrowed = false
     return slot.node
   }

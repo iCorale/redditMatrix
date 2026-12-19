@@ -152,6 +152,7 @@ export function createPager(view: PagerView) {
 
   return {
     reset, cancel, drag, release, step,
+    get draggingPost() { return motion?.phase === 'drag' && motion.axis === 'y' },
     get verticalTarget() {
       return motion?.phase === 'drag' && motion.axis === 'y' && Math.abs(motion.distance) >= 32
         ? resolve(motion.side) : null

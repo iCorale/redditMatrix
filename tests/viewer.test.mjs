@@ -353,3 +353,71 @@ test('the media window restores neighbours and only learns from accepted moves',
   assert.equal(shifted.current, first.current)
   assert.equal(shifted.ahead, undefined)
 })
+
+test('one viewer scheduler preserves lead time and borrowed clips until cancellation, then suspends all forecasts', async t => {
+  const { createMediaScheduler } = await server.ssrLoadModule('/src/utils/viewer/mediaScheduler.ts')
+  const { mediaWindow } = await server.ssrLoadModule('/src/utils/viewer/window.ts')
+  const { indexPosts } = await server.ssrLoadModule('/src/utils/viewer/posts.ts')
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const nodes = []
+  const posters = []
+  const connection = { saveData: false }
+  setGlobal(t, 'navigator', { connection })
+  class Clip extends EventTarget {
+    readyState = 0
+    load() {}
+    removeAttribute() { this.src = '' }
+  }
+  setGlobal(t, 'document', { createElement() {
+    const node = new Clip()
+    nodes.push(node)
+    return node
+  } })
+  setGlobal(t, 'Image', class {
+    set src(url) { if (url) posters.push(url) }
+    removeAttribute() {}
+  })
+  const posts = ['a', 'b', 'c', 'd', 'e'].map(id => ({
+    id, postName: id, embedUrl: 'https://images.example/' + id + '.mp4', url: id + '.png'
+  }))
+  const player = Object.assign(new Clip(), {
+    readyState: 3, currentTime: 0, duration: 30, playbackRate: 1,
+    buffered: { length: 1, start: () => 0, end: () => 10 }
+  })
+  const view = rows => mediaWindow(indexPosts(rows), 1, new Map(), { posts: 1, images: 1 })
+  const scheduler = createMediaScheduler(() => {})
+  const input = { window: view(posts.slice(0, 4)), active: true, ready: true, settled: true, player }
+  scheduler.sync(input)
+  t.mock.timers.tick(80)
+  input.window = view(posts)
+  scheduler.sync(input)
+  t.mock.timers.tick(20)
+  assert.deepEqual(nodes.map(node => node.src), [posts[2].embedUrl, posts[3].embedUrl])
+  for (const swipe of [posts[0], undefined, posts[2], undefined, posts[0]]) {
+    scheduler.sync({ ...input, dragging: true, settled: false, swipe })
+  }
+  assert.equal(nodes.length, 3)
+  assert.equal(nodes[1].src, '')
+  assert.deepEqual(posters, ['c.png'])
+  scheduler.sync(input)
+  assert.equal(nodes[2].src, '')
+  assert.equal(nodes[0].src, posts[2].embedUrl)
+  player.dispatchEvent(new Event('waiting'))
+  assert.equal(nodes[0].src, '')
+  player.dispatchEvent(new Event('playing'))
+  assert.equal(nodes[3].src, posts[2].embedUrl)
+  scheduler.sync({ ...input, active: false })
+  assert.equal(nodes[3].src, '')
+  connection.saveData = true
+  scheduler.sync(input)
+  player.dispatchEvent(new Event('playing'))
+  t.mock.timers.tick(1000)
+  assert.equal(nodes.length, 4)
+  connection.saveData = false
+  scheduler.sync({ ...input, player: undefined, ready: false })
+  assert.equal(nodes.length, 4)
+  scheduler.sync({ ...input, player: undefined, ready: false, swipe: posts[2], dragging: true })
+  const promoted = scheduler.take('c', false)
+  scheduler.clear()
+  assert.equal(promoted.src, posts[2].embedUrl)
+})

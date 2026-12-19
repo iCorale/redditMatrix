@@ -31,7 +31,11 @@ export function savingData() {
 
 export function galleryPreloader() {
   const { update, setIdle, measure } = createGalleryWindow()
-  function clear() { update([]) }
+  let previous: { urls: string[]; back?: string; ready: boolean; second?: string; intent?: string } | undefined
+  function clear() {
+    if (previous) update([])
+    previous = undefined
+  }
   function sync(catalog: PostIndex, current: number, direction: 1 | -1, ready: boolean,
     extra: Post | undefined, intent: 'posts' | 'images' | undefined) {
     if (savingData()) return clear()
@@ -47,7 +51,13 @@ export function galleryPreloader() {
     const other = catalog.image(current, direction === 1 ? -1 : 1)
     const behind = other === null ? undefined : catalog.media[other]
     const second = intent !== 'images' && extra && !extra.embedUrl ? extra.fullUrl ?? extra.url : undefined
-    update(urls, behind?.fullUrl ?? behind?.url, { ready, extra: second, intent })
+    const back = behind?.fullUrl ?? behind?.url
+    // Appends and unrelated player updates must not restart the lead timer.
+    if (previous && previous.back === back && previous.ready === ready && previous.second === second &&
+      previous.intent === intent && previous.urls.length === urls.length &&
+      urls.every((url, i) => previous?.urls[i] === url)) return
+    previous = { urls, back, ready, second, intent }
+    update(urls, back, { ready, extra: second, intent })
   }
   return { sync, clear, setIdle, measure }
 }
