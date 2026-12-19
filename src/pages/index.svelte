@@ -25,6 +25,7 @@
   let input: HTMLInputElement
   let directory = $state.raw(savedView.names)
   let directoryFailed = $state(false)
+  let directoryLoading = $state(!savedView.names.length)
   let alive = true
   let restoring = true
   let leaving = false
@@ -66,6 +67,8 @@
       directoryFailed = false
     } catch {
       if (alive && !directory.length) directoryFailed = true
+    } finally {
+      if (alive) directoryLoading = false
     }
   }
 
@@ -141,13 +144,23 @@
 
   <List {filter} onopen={openSubreddit} />
 
-  {#if directory.length || directoryFailed}
-    <section id="discover" aria-label="发现">
+  {#if !value.trim() && !directoryLoading && !directory.length && !directoryFailed}
+    <p class="hint start">输入版块名，或从最近浏览继续。</p>
+  {/if}
+
+  {#if directoryLoading || directory.length || directoryFailed}
+    <section id="discover" aria-label="发现" aria-busy={directoryLoading}>
       <div class="heading">
         <h2>发现</h2>
-        <span class="count">{visibleSubreddits.length}</span>
       </div>
-      {#if shown.length}
+      {#if directoryLoading}
+        <div class="chips" aria-hidden="true">
+          {#each [6.4, 5.1, 7.2, 4.6, 6.8, 5.6] as width}
+            <span class="ghost" style="width: {width}rem"></span>
+          {/each}
+        </div>
+        <p class="empty" role="status">正在读取列表</p>
+      {:else if shown.length}
         <div class="chips">
           {#each shown as name (name)}
             <button type="button" class="chip" onclick={() => openSubreddit(name)}>
@@ -199,7 +212,7 @@
     gap: 0.65rem;
     height: 3.4rem;
     padding: 0 0.6rem 0 1.1rem;
-    border-radius: var(--radius-l);
+    border-radius: 16px;
     background: var(--surface-2);
     color: var(--muted-color);
     font-size: 1.35rem;
@@ -208,9 +221,7 @@
       background 0.2s;
     &:focus-within {
       background: var(--surface-1);
-      box-shadow:
-        0 0 0 2px var(--accent-color),
-        0 12px 40px -12px var(--accent-color);
+      box-shadow: 0 0 0 2px var(--accent-color);
     }
     input {
       flex: 1;
@@ -250,8 +261,8 @@
   .clear {
     display: grid;
     place-items: center;
-    width: 2.5rem;
-    height: 2.5rem;
+    width: 44px;
+    height: 44px;
     border: 0;
     border-radius: 50%;
     background: transparent;
@@ -277,7 +288,7 @@
     color: var(--on-solid-accent);
     font-size: 0.95rem;
     cursor: pointer;
-    box-shadow: 0 10px 28px -12px var(--accent-color);
+    min-height: 44px;
     transition: transform 0.15s var(--ease-spring);
     &:active {
       transform: scale(0.96);
@@ -293,6 +304,9 @@
     color: var(--home-secondary);
     font-size: 0.88rem;
   }
+  .hint.start {
+    margin: 0 1rem;
+  }
 
   .heading {
     display: flex;
@@ -305,11 +319,6 @@
     font-size: 1.2rem;
     font-weight: 750;
     letter-spacing: -0.01em;
-  }
-  .count {
-    color: var(--home-secondary);
-    font-size: 0.9rem;
-    font-weight: 600;
   }
   .chips {
     display: flex;
@@ -355,5 +364,25 @@
   .empty {
     margin: 0 1rem;
     color: var(--home-secondary);
+  }
+  .ghost {
+    display: block;
+    height: 2.375rem;
+    border-radius: 999px;
+    background: var(--placeholder-color);
+    position: relative;
+    overflow: hidden;
+    &::after {
+      content: '';
+      position: absolute;
+      inset: 0;
+      background: linear-gradient(
+        100deg,
+        transparent 20%,
+        color-mix(in srgb, var(--foreground-color) 6%, transparent) 50%,
+        transparent 80%
+      );
+      animation: rm-shimmer 1.6s ease-in-out infinite;
+    }
   }
 </style>

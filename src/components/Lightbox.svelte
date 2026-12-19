@@ -12,6 +12,7 @@
   import MagnifyMinus from '~icons/mdi/magnify-minus-outline'
   import VolumeOff from '~icons/mdi/volume-off'
   import VolumeHigh from '~icons/mdi/volume-high'
+  import DotsHorizontal from '~icons/mdi/dots-horizontal'
   import Caption from './lightbox/Caption.svelte'
   import Navigation from './lightbox/Navigation.svelte'
   import { createViewerHints } from './lightbox/hints.svelte'
@@ -96,6 +97,8 @@
   const SOUND_KEY = 'redditMatrix:sound'
   const KEYS_HINT_KEY = 'redditMatrix:hint:lightbox-keys-v2'
   const TOUCH_HINT_KEY = 'redditMatrix:hint:lightbox-touch-v2'
+  const VIDEO_KEYS_HINT_KEY = 'redditMatrix:hint:lightbox-video-keys'
+  const VIDEO_TOUCH_HINT_KEY = 'redditMatrix:hint:lightbox-video-touch'
 
   function readFlag(key: string) {
     return readPreference(key) === '1'
@@ -223,6 +226,7 @@
   })
 
   function go(index: number, animateVideo: boolean) {
+    moreOpen = false
     touch.resetTap()
     const previous = currentIndex
     const previousPost = postIndex
@@ -450,6 +454,7 @@
   // Explicit clean mode also hides the scrub rail and stays on during mouse movement.
   let clean = $state(false)
   let chromeHidden = $state(false)
+  let moreOpen = $state(false)
   let idleTimer: ReturnType<typeof setTimeout> | undefined
   const finePointer =
     typeof window !== 'undefined' && window.matchMedia('(hover: hover) and (pointer: fine)').matches
@@ -461,10 +466,23 @@
     wake()
   }
 
+  function closeMore() {
+    moreOpen = false
+    wake()
+  }
+
+  function toggleMore() {
+    if (moreOpen) return closeMore()
+    moreOpen = true
+    chromeHidden = false
+    clearTimeout(idleTimer)
+  }
+
   function toggleClean() {
     if (clean) return reveal()
     if (draggingTimeline || videoError) return
     overlayEl.focus({ preventScroll: true })
+    moreOpen = false
     clean = true
   }
 
@@ -476,6 +494,7 @@
     if (draggingTimeline || (target instanceof Element && target.closest('.scrub'))) return
     if (target instanceof Element && target.closest('button:not(.nav-zone), select, a, .caption')) return
     idleTimer = setTimeout(() => {
+      if (moreOpen) return
       chromeHidden = true
     }, 2800)
   }
@@ -543,13 +562,20 @@
     const offMove = on(overlayEl, 'touchmove', swipeMove, { passive: false })
     const offWheel = on(overlayEl, 'wheel', e => wheel.handle(e, isZoomed, draggingTimeline), { passive: false })
     wake()
-    if (!hints.notice && finePointer && !embedUrl && !readFlag(KEYS_HINT_KEY)) {
+    if (!hints.notice && embedUrl) {
+      if (finePointer && !readFlag(VIDEO_KEYS_HINT_KEY)) {
+        writeFlag(VIDEO_KEYS_HINT_KEY, true)
+        hints.flash('↑↓ 换帖 · 空格播放 · M 静音 · Esc 关闭', 4200)
+      } else if (!finePointer && !readFlag(VIDEO_TOUCH_HINT_KEY)) {
+        writeFlag(VIDEO_TOUCH_HINT_KEY, true)
+        hints.flash('上下换帖 · 轻点播放或暂停', 3000)
+      }
+    } else if (!hints.notice && finePointer && !readFlag(KEYS_HINT_KEY)) {
       writeFlag(KEYS_HINT_KEY, true)
-      hints.flash('↑↓ 换帖 · ←→ 图集 · Z 放大 · C 复制链接 · O 原帖 · Esc 关闭', 4200)
-    }
-    if (!hints.notice && !finePointer && !readFlag(TOUCH_HINT_KEY)) {
+      hints.flash(() => gallery ? '↑↓ 换帖 · ←→ 图集 · Z 放大 · Esc 关闭' : '↑↓ 换帖 · Z 放大 · Esc 关闭', 4200)
+    } else if (!hints.notice && !finePointer && !readFlag(TOUCH_HINT_KEY)) {
       writeFlag(TOUCH_HINT_KEY, true)
-      hints.flash('上下换帖 · 左右浏览图集', 3000)
+      hints.flash(() => gallery ? '上下换帖 · 左右浏览图集' : '上下换帖', 3000)
     }
     return () => {
       offMove()
@@ -564,9 +590,15 @@
   })
 
   function handleKeydown(event: KeyboardEvent) {
+    if (moreOpen && event.key === 'Escape') {
+      event.preventDefault()
+      closeMore()
+      return
+    }
     if (event.target instanceof HTMLSelectElement && !['Escape', 'm', 'M'].includes(event.key)) return
     const action = viewerShortcut(event, { draggingTimeline, isZoomed, photo: !embedUrl, video: playback === 'video' })
     if (!action) return
+    if (moreOpen) closeMore()
     if (!draggingTimeline) wake()
     switch (action) {
       case 'cancel': player?.cancelDrag(); break
@@ -635,8 +667,14 @@
   bind:this={overlayEl}
   style={pager.fade < 1 ? `background: rgb(0 0 0 / ${pager.fade})` : ''}
   onclickcapture={swallowClick}
-  onpointerdowncapture={() => { ignoreClickUntil = 0 }}
-  ontouchstart={swipeStart}
+  onpointerdowncapture={event => {
+    ignoreClickUntil = 0
+    if (moreOpen && event.target instanceof Element && !event.target.closest('.more-menu, .more-btn')) closeMore()
+  }}
+  ontouchstart={event => {
+    if (moreOpen && event.target instanceof Element && !event.target.closest('.more-menu, .more-btn')) closeMore()
+    swipeStart(event)
+  }}
   ontouchend={swipeEnd}
   ontouchcancel={cancelTouch}
   onmousemove={wake}
@@ -657,7 +695,7 @@
     />
   {/if}
 
-  <div class="top-actions chrome" inert={clean}>
+  <div class="top-actions chrome" class:photo-actions={!embedUrl} inert={clean}>
     {#if playback === 'video'}
       {#if !dockControls}{@render playbackControls()}{/if}
     {:else if !embedUrl}
@@ -675,20 +713,44 @@
         {#if zoomReturnsToFit}<MagnifyMinus />{:else}<MagnifyPlus />{/if}
       </button>
     {/if}
-    {#if canShare}
-      <button class="icon-btn" onclick={share} title="分享" aria-label="分享">
-        <ShareVariant />
-      </button>
-    {:else}
-      <button class="icon-btn" onclick={copyLink} title="复制链接 (C)" aria-label="复制链接">
-        <LinkVariant />
-      </button>
-    {/if}
-    <a href={postUrl} target="_blank" rel="noopener noreferrer"
-       class="icon-btn" title="在 Reddit 打开原帖 (O)" aria-label="在 Reddit 打开原帖">
-      <Reddit />
-    </a>
+    <button
+      type="button"
+      class="icon-btn more-btn"
+      class:active={moreOpen}
+      aria-label="更多"
+      aria-expanded={moreOpen}
+      aria-haspopup="menu"
+      title="更多"
+      onclick={toggleMore}
+    >
+      <DotsHorizontal />
+    </button>
   </div>
+  {#if moreOpen && !chromeOff}
+    <div
+      class="more-menu chrome"
+      role="menu"
+      tabindex="-1"
+      aria-label="更多操作"
+      ontouchstart={event => event.stopPropagation()}
+    >
+      {#if canShare}
+        <button type="button" role="menuitem" onclick={() => { closeMore(); void share() }}>
+          <ShareVariant />
+          分享
+        </button>
+      {:else}
+        <button type="button" role="menuitem" onclick={() => { closeMore(); void copyLink() }}>
+          <LinkVariant />
+          复制链接
+        </button>
+      {/if}
+      <a href={postUrl} target="_blank" rel="noopener noreferrer" role="menuitem" onclick={closeMore}>
+        <Reddit />
+        在 Reddit 打开原帖
+      </a>
+    </div>
+  {/if}
   <button class="icon-btn close-btn chrome" inert={clean} onclick={() => close()}
     title={finePointer ? '关闭 (Esc)' : '返回'} aria-label={finePointer ? '关闭' : '返回'}>
     {#if finePointer}<Close />{:else}<ChevronLeft />{/if}
@@ -1064,10 +1126,59 @@
     transition: opacity 0.25s;
     .original-size { font: 600 13px/1 var(--font-sans); font-variant-numeric: tabular-nums; }
   }
+  .photo-actions {
+    --lb-glass: rgb(20 20 22 / 62%);
+    .zoom-btn {
+      position: relative;
+      margin-right: 8px;
+      &::after {
+        content: '';
+        position: absolute;
+        right: -4px;
+        height: 16px;
+        width: 1px;
+        background: rgb(255 255 255 / 28%);
+      }
+    }
+    & + .close-btn { --lb-glass: rgb(20 20 22 / 62%); }
+  }
   .close-btn { right: var(--lb-right); }
+  .more-menu {
+    position: fixed;
+    top: calc(var(--lb-top) + var(--lb-btn) + 8px);
+    right: calc(var(--lb-right) + var(--lb-btn) + 8px);
+    z-index: 12;
+    display: flex;
+    flex-direction: column;
+    min-width: 12.5rem;
+    padding: 0.3rem;
+    border-radius: 14px;
+    background: rgb(20 20 22 / 0.92);
+    border: 1px solid rgb(255 255 255 / 0.1);
+    box-shadow: 0 12px 32px rgb(0 0 0 / 0.35);
+    button, a {
+      display: flex;
+      align-items: center;
+      gap: 0.65rem;
+      min-height: 44px;
+      padding: 0 0.8rem;
+      border: 0;
+      border-radius: 10px;
+      background: transparent;
+      color: #fff;
+      font: 600 0.9rem/1.2 var(--font-sans);
+      text-decoration: none;
+      cursor: pointer;
+      :global(svg) { width: 1.15rem; height: 1.15rem; }
+    }
+    @media (hover: hover) and (pointer: fine) {
+      button:hover, a:hover { background: rgb(255 255 255 / 0.1); }
+    }
+  }
   @media (pointer: coarse) {
     .top-actions { right: var(--lb-right); }
     .close-btn { right: auto; left: calc(12px + env(safe-area-inset-left)); }
+    .more-menu { right: var(--lb-right); }
   }
 
   .icon-btn {
@@ -1123,6 +1234,7 @@
     left: 50%;
     z-index: 11;
     width: max-content;
+    box-sizing: border-box;
     max-width: calc(100vw - 2rem);
     transform: translateX(-50%);
     padding: 0.5rem 1rem;

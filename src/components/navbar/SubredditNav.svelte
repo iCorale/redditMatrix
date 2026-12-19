@@ -1,14 +1,11 @@
 <script lang="ts">
+  import { tick } from 'svelte'
+
   // icons
   import ArrowBack from '~icons/mdi/arrow-left'
   import Search from '~icons/mdi/magnify'
   import Select from '~icons/mdi/checkbox-multiple-marked-outline'
   import Close from '~icons/mdi/close'
-  import StarOutline from '~icons/mdi/star-four-points-outline'
-  import Fire from '~icons/mdi/fire'
-  import ClockOutline from '~icons/mdi/clock-outline'
-  import TrophyOutline from '~icons/mdi/trophy-outline'
-  import TrendingUp from '~icons/mdi/trending-up'
 
   // components
   import AppBar from './AppBar.svelte'
@@ -24,12 +21,12 @@
   const feed = feedControls()
   const { ordering } = feed
 
-  const sortOptions: Record<SortType, { label: string; icon: typeof StarOutline }> = {
-    best: { label: '最佳', icon: StarOutline },
-    hot: { label: '热门', icon: Fire },
-    new: { label: '新', icon: ClockOutline },
-    top: { label: '最受欢迎', icon: TrophyOutline },
-    rising: { label: '热度增加', icon: TrendingUp }
+  const sortLabels: Record<SortType, string> = {
+    best: '最佳',
+    hot: '热门',
+    new: '最新',
+    top: '最受欢迎',
+    rising: '上升中'
   }
 
   const rangeLabels: Record<TopRange, string> = {
@@ -38,20 +35,30 @@
     week: '本周',
     month: '本月',
     year: '今年',
-    all: '所有时间'
+    all: '全部'
   }
 
   function pickSort(value: SortType) {
-    if (ordering.sort === value) {
-      feed.requestRefresh()
-    } else {
-      ordering.chooseSort(navigation.route.subreddit, value)
-    }
+    if (ordering.sort === value) return
+    ordering.chooseSort(navigation.route.subreddit, value)
   }
 
   function pickRange(value: TopRange) {
     if (ordering.topRange === value) return
     ordering.chooseTopRange(value)
+  }
+
+  async function moveRange(event: KeyboardEvent) {
+    const delta = event.key === 'ArrowRight' || event.key === 'ArrowDown' ? 1
+      : event.key === 'ArrowLeft' || event.key === 'ArrowUp' ? -1 : 0
+    const group = event.currentTarget
+    if (!delta || !(group instanceof HTMLElement)) return
+    event.preventDefault()
+    const index = TOP_RANGES.indexOf(ordering.topRange)
+    const next = TOP_RANGES[(index + delta + TOP_RANGES.length) % TOP_RANGES.length]
+    pickRange(next)
+    await tick()
+    group.querySelector<HTMLElement>('[aria-checked="true"]')?.focus()
   }
 
   const searching = $derived(!!navigation.route.q)
@@ -114,34 +121,33 @@
 
   {#snippet below()}
     <div class="below">
-      <div class="sorts" role="tablist">
+      <div class="sorts" role="tablist" aria-label="排序">
         {#each SORTS as value (value)}
-          {@const option = sortOptions[value]}
           <button
             type="button"
             role="tab"
             class="sort"
             class:active={ordering.sort === value}
             aria-selected={ordering.sort === value}
-            title={ordering.sort === value ? '再点一次刷新' : option.label}
+            title={sortLabels[value]}
             onclick={() => pickSort(value)}
           >
-            <option.icon />
-            {option.label}
+            {sortLabels[value]}
           </button>
         {/each}
       </div>
       {#if showRange}
-        <div class="ranges">
+        <div class="ranges" role="radiogroup" aria-label="时间范围" tabindex="-1" onkeydown={moveRange}>
           {#each TOP_RANGES as range (range)}
             <button
               type="button"
-              class="range"
-              class:active={ordering.topRange === range}
-              aria-pressed={ordering.topRange === range}
-              title={range === 'hour' ? '过去一小时' : undefined}
-              onclick={() => pickRange(range)}>{rangeLabels[range]}</button
+              role="radio"
+              aria-checked={ordering.topRange === range}
+              tabindex={ordering.topRange === range ? 0 : -1}
+              onclick={() => pickRange(range)}
             >
+              {rangeLabels[range]}
+            </button>
           {/each}
         </div>
       {/if}
@@ -151,6 +157,7 @@
 
 <style lang="scss">
   .title {
+    box-sizing: border-box;
     width: 100%;
     display: flex;
     align-items: center;
@@ -193,23 +200,41 @@
     }
   }
 
+  @media (max-width: 36rem) {
+    .title:has(.query) {
+      flex-direction: column;
+      gap: 0.15rem;
+      align-items: flex-start;
+      padding-block: 0.375rem;
+      .name {
+        max-width: 100%;
+        font-size: 0.9rem;
+      }
+      .query {
+        max-width: 100%;
+        min-height: 2rem;
+        padding: 0.25rem 0.4rem;
+        color: var(--foreground-color);
+      }
+    }
+  }
   .below {
     max-width: 80rem;
     margin: 0 auto;
-    padding: 0 0.75rem 0.6rem;
+    padding: 0 0.75rem;
     box-sizing: border-box;
     display: flex;
     flex-direction: column;
-    gap: 0.45rem;
   }
-  .sorts,
-  .ranges {
+  .sorts {
     display: flex;
     gap: 0.35rem;
     overflow-x: auto;
-    padding-bottom: 8px;
-    margin-bottom: -8px;
     scrollbar-width: none;
+    button:focus-visible {
+      outline-offset: -3px;
+      border-radius: 6px;
+    }
     &::-webkit-scrollbar {
       display: none;
     }
@@ -218,12 +243,11 @@
     flex: none;
     display: inline-flex;
     align-items: center;
-    gap: 0.35rem;
-    height: 2.15rem;
+    min-height: 44px;
     padding: 0 0.95rem;
     border: 0;
-    border-radius: 999px;
-    background: var(--surface-2);
+    position: relative;
+    background: transparent;
     color: var(--muted-color);
     font-size: 0.88rem;
     font-weight: 600;
@@ -233,9 +257,7 @@
       background 0.2s,
       color 0.2s,
       transform 0.15s var(--ease-spring);
-    :global(svg) {
-      font-size: 1rem;
-    }
+
     &:hover {
       color: var(--foreground-color);
     }
@@ -243,41 +265,75 @@
       transform: scale(0.96);
     }
     &.active {
-      background: var(--accent-gradient);
-      color: var(--on-accent);
-      box-shadow: 0 6px 18px -6px var(--accent-color);
+      color: var(--foreground-color);
+      &::after {
+        content: '';
+        position: absolute;
+        inset: auto 18% 0;
+        height: 3px;
+        border-radius: 3px;
+        background: var(--accent-color);
+      }
     }
   }
-  .range {
-    flex: none;
-    height: 1.75rem;
-    padding: 0 0.75rem;
-    border: 1px solid var(--line-color);
-    border-radius: 999px;
-    background: transparent;
-    color: var(--muted-color);
-    font-size: 0.8rem;
-    font-weight: 600;
-    cursor: pointer;
-    &.active {
-      border-color: var(--accent-color);
-      color: var(--accent-color);
-      background: var(--accent-soft);
+  .ranges {
+    display: flex;
+    align-items: center;
+    gap: 0.15rem;
+    min-height: 44px;
+    padding-bottom: 0.2rem;
+    button {
+      flex: 1 1 0;
+      min-width: 0;
+      min-height: 44px;
+      padding: 0 0.15rem;
+      position: relative;
+      border: 0;
+      border-radius: 999px;
+      background: transparent;
+      color: var(--muted-color);
+      font: inherit;
+      font-size: 0.82rem;
+      font-weight: 600;
+      white-space: nowrap;
+      cursor: pointer;
+      transition:
+        color 0.2s,
+        transform 0.15s var(--ease-spring);
+      &:hover {
+        color: var(--foreground-color);
+      }
+      &:active {
+        transform: scale(0.96);
+      }
+      &:focus-visible {
+        outline-offset: -3px;
+      }
+      &[aria-checked='true'] {
+        color: var(--foreground-color);
+        &::before {
+          content: '';
+          position: absolute;
+          z-index: -1;
+          inset: 7px 3px;
+          border-radius: 999px;
+          background: var(--surface-3);
+        }
+      }
     }
   }
-  @media (max-width: 32rem) {
-    .sort,
-    .range {
+  @media (min-width: 36.0625rem) {
+    .ranges button {
+      flex: none;
+      padding: 0 0.85rem;
+    }
+  }
+  @media (max-width: 36rem) {
+    .sort {
       flex: 1 0 auto;
       justify-content: center;
       min-width: 2.25rem;
       padding: 0 0.25rem;
-      gap: 0.2rem;
-    }
-  }
-  @media (max-width: 24rem) {
-    .sort :global(svg) {
-      display: none;
     }
   }
 </style>

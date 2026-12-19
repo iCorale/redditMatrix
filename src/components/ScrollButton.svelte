@@ -7,6 +7,8 @@
   import { useNavigation } from '@utils/navigation.svelte'
   import { feedPath } from '@utils/routes'
   import { feedControls } from '@store/feed.svelte'
+  import { showToast } from '@store/toast.svelte'
+  import { readPreference, writePreference } from '@utils/preferences'
 
   const navigation = useNavigation()
   const feed = feedControls()
@@ -26,12 +28,20 @@
 
   // Until there are cards, a local jump has no destination.
   const feedBound = $derived(jump.status !== 'unbound')
+  const showRefresh = $derived(feed.canRefresh)
+  const refreshing = $derived(feed.refreshing)
   const showJump = $derived(feedBound ? feed.hasPosts : scrollY > SHOW_THRESHOLD)
-  const segments = $derived((related.length ? 1 : 0) + (showJump ? 1 : 0))
+  const segments = $derived((showRefresh ? 1 : 0) + (related.length ? 1 : 0) + (showJump ? 1 : 0))
   const goingUp = $derived(scrollY > 0 && (jump.status === 'ended' || direction === 'up'))
+  const refreshLabel = $derived(refreshing ? '正在刷新' : '刷新')
   const label = $derived(jump.status === 'preparing' && !goingUp
     ? '正在加载更多'
     : goingUp ? '回到顶部' : feedBound ? '跳到已加载内容底部' : '滚到底部')
+
+  function handleRefresh() {
+    if (refreshing) return
+    feed.requestRefresh()
+  }
 
   // Ignore the displacement of a jump when measuring manual scroll direction.
   function onScroll() {
@@ -61,8 +71,13 @@
     }
   }
 
+  const JUMP_HINT_KEY = 'redditMatrix:hint:jump'
   function handleClick() {
     if (jump.status === 'preparing' && !goingUp) return
+    if (feedBound && !readPreference(JUMP_HINT_KEY)) {
+      writePreference(JUMP_HINT_KEY, '1')
+      showToast(goingUp ? '回到顶部，不会请求新图片' : '跳到已加载内容的底部，不会请求下一页', undefined, 3200)
+    }
     if (!feedBound) {
       const top = goingUp ? 0 : document.documentElement.scrollHeight
       window.scrollTo({ top, behavior: reducedMotion() ? 'instant' : 'smooth' })
@@ -137,6 +152,26 @@
         <HubOutline />
       </button>
     {/if}
+    {#if showRefresh}
+      <button
+        type="button"
+        class="seg refresh-seg"
+        aria-label={refreshLabel}
+        title={refreshLabel}
+        aria-busy={refreshing}
+        onclick={handleRefresh}
+      >
+        {#if refreshing}
+          <span class="spin" aria-hidden="true"></span>
+        {:else}
+          <!-- Stroke arrow, drawn to the same optical weight as the hub and chevron. -->
+          <svg class="refresh-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M20.4 12a8.4 8.4 0 1 1-8.4-8.4c2.35 0 4.6.94 6.28 2.56L20.4 8.1" />
+            <path d="M20.4 3.7v4.4h-4.4" />
+          </svg>
+        {/if}
+      </button>
+    {/if}
     {#if showJump}
       <button
         class="seg scroll-btn"
@@ -158,21 +193,21 @@
 {/if}
 
 <style lang="scss">
-  $size: 2.625rem;
-  $edge: 1.5rem;
+  $size: 2.75rem;
+  $edge: 1.25rem;
 
   %glass {
-    background: color-mix(in srgb, var(--background-color) 58%, transparent);
-    border: 1px solid color-mix(in srgb, var(--foreground-color) 22%, transparent);
+    background: color-mix(in srgb, var(--background-color) 42%, transparent);
+    border: 1px solid color-mix(in srgb, var(--foreground-color) 14%, transparent);
     box-shadow:
-      0 8px 28px rgba(0, 0, 0, 0.22),
-      inset 0 1px 0 color-mix(in srgb, var(--foreground-color) 22%, transparent);
-    backdrop-filter: blur(26px) saturate(1.8);
-    -webkit-backdrop-filter: blur(26px) saturate(1.8);
+      0 4px 16px rgba(0, 0, 0, 0.14),
+      inset 0 1px 0 color-mix(in srgb, var(--foreground-color) 14%, transparent);
+    backdrop-filter: blur(18px) saturate(1.4);
+    -webkit-backdrop-filter: blur(18px) saturate(1.4);
   }
 
   .dock {
-    @extend %glass;
+    --dock-inset: 2px;
     position: fixed;
     bottom: calc(#{$edge} + env(safe-area-inset-bottom));
     right: 1.25rem;
@@ -180,19 +215,38 @@
     width: $size;
     display: flex;
     flex-direction: column;
-    border-radius: $size;
-    overflow: hidden;
+    isolation: isolate;
     animation: dockIn 0.2s ease;
+
+    // Visible glass is 40px on a fine pointer and 42px on touch.
+    // The tap target stays 44px.
+    &::before {
+      @extend %glass;
+      content: '';
+      position: absolute;
+      inset: var(--dock-inset);
+      z-index: 0;
+      border-radius: 999px;
+      pointer-events: none;
+    }
+  }
+
+  @media (pointer: coarse) {
+    .dock {
+      --dock-inset: 1px;
+    }
   }
 
   .seg {
     position: relative;
+    z-index: 1;
     width: 100%;
     height: $size;
     padding: 0;
     border: none;
     background: transparent;
-    color: var(--foreground-color, #fff);
+    color: color-mix(in srgb, var(--foreground-color) 82%, transparent);
+    font-size: 1.35rem;
     cursor: pointer;
     display: flex;
     align-items: center;
@@ -200,34 +254,68 @@
     transition: background 0.15s;
     -webkit-tap-highlight-color: transparent;
 
+    :global(svg) {
+      display: block;
+    }
+
     & + .seg::before {
       content: '';
       position: absolute;
       top: 0;
-      left: 0.6rem;
-      right: 0.6rem;
+      left: calc(0.55rem + var(--dock-inset));
+      right: calc(0.55rem + var(--dock-inset));
       height: 1px;
       background: color-mix(in srgb, var(--foreground-color) 16%, transparent);
     }
 
-    &:hover {
+    &:is(:hover, :active, .on)::after {
+      content: '';
+      position: absolute;
+      z-index: -1;
+      top: 0;
+      bottom: 0;
+      left: var(--dock-inset);
+      right: var(--dock-inset);
       background: color-mix(in srgb, var(--foreground-color) 8%, transparent);
+      pointer-events: none;
     }
 
-    &:active,
-    &.on {
+    &:first-child:is(:hover, :active, .on)::after {
+      top: var(--dock-inset);
+      border-radius: 999px 999px 0 0;
+    }
+
+    &:last-child:is(:hover, :active, .on)::after {
+      bottom: var(--dock-inset);
+      border-radius: 0 0 999px 999px;
+    }
+
+    &:first-child:last-child:is(:hover, :active, .on)::after {
+      border-radius: 999px;
+    }
+
+    &:active::after,
+    &.on::after {
       background: color-mix(in srgb, var(--foreground-color) 14%, transparent);
     }
   }
 
-  // The hub glyph fills its 24-unit box; the chevron only spans 12 × 7.4 of it.
-  // The chevron's solid stroke reads heavier, so the hub is drawn a little wider.
-  .related-seg {
-    font-size: 0.9rem;
+  // 1.35rem matches the top-bar icon buttons. The hub fills its view box,
+  // so it is drawn smaller; the chevron only occupies the middle.
+  .refresh-seg {
+    .refresh-icon {
+      width: 1.35rem;
+      height: 1.35rem;
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 1.85;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
   }
 
-  .scroll-btn {
-    font-size: 1.4rem;
+  .related-seg {
+    font-size: 0.99rem;
   }
 
   .related-row {
@@ -273,10 +361,10 @@
   }
 
   .spin {
-    width: 1.05rem;
-    height: 1.05rem;
+    width: 1rem;
+    height: 1rem;
     border-radius: 50%;
-    border: 2px solid currentColor;
+    border: 1.75px solid currentColor;
     border-right-color: transparent;
     animation: spin 0.7s linear infinite;
   }

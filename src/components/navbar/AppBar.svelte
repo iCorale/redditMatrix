@@ -89,7 +89,7 @@
     display: flex;
     align-items: center;
     gap: 0.25rem;
-    height: var(--appbar-height);
+    min-height: var(--appbar-height);
     padding: 0 0.5rem;
     max-width: 80rem;
     margin: 0 auto;

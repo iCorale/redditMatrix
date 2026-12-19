@@ -48,6 +48,9 @@ export function createSelection() {
   return {
     has: (id: string) => selected.has(id),
     get size() { return selected.size },
+    get imageCount() {
+      return [...selected.values()].reduce((sum, item) => sum + (item.gallery?.length ?? 1), 0)
+    },
     toggle, clear, copy, syncGalleries
   }
 }

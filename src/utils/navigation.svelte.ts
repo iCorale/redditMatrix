@@ -14,6 +14,9 @@ function createNavigation() {
   let route = $state.raw(browser.read())
   const listeners = new Set<(next: Visit) => void>()
   let viewerChanged: (() => void) | undefined
+  let holdBack: (() => boolean) | undefined
+  let resumeVisit = false
+  let resumeTries = 0
 
   function beforeNavigate(callback: (next: Visit) => void) {
     listeners.add(callback)
@@ -28,6 +31,15 @@ function createNavigation() {
     return browser.viewer()
   }
 
+  // Search and selection are in-page layers. Back should close them without
+  // discarding a forward lightbox entry, so this restores the current visit.
+  function holdLayerBack(callback: () => boolean) {
+    holdBack = callback
+    onDestroy(() => {
+      if (holdBack === callback) holdBack = undefined
+    })
+  }
+
   function activate(next: Visit) {
     for (const capture of listeners) capture(next)
     route = next
@@ -36,8 +48,28 @@ function createNavigation() {
 
   function sync() {
     const next = browser.read()
+    if (resumeVisit) {
+      if (sameVisit(next, route)) {
+        resumeVisit = false
+        resumeTries = 0
+        viewerChanged?.()
+        return
+      }
+      // A second Back can land further away before the restore finishes.
+      if (resumeTries < 3) {
+        resumeTries++
+        history.forward()
+        return
+      }
+      resumeVisit = false
+      resumeTries = 0
+    }
     if (sameVisit(next, route)) viewerChanged?.()
-    else activate(next)
+    else if (holdBack?.()) {
+      resumeVisit = true
+      resumeTries = 1
+      history.forward()
+    } else activate(next)
   }
 
   function navigate(path: AppPath) {
@@ -55,5 +87,5 @@ function createNavigation() {
     }
   })
 
-  return { get route() { return route }, navigate, beforeNavigate, viewerHistory }
+  return { get route() { return route }, navigate, beforeNavigate, viewerHistory, holdLayerBack }
 }

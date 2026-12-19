@@ -3,6 +3,7 @@
   import ImageOff from '~icons/mdi/image-off-outline'
   import CloudOff from '~icons/mdi/cloud-off-outline'
   import { useNavigation } from '@utils/navigation.svelte'
+  import { feedPath } from '@utils/routes'
   import { savedSort } from '@store/ordering.svelte'
   import { feedControls } from '@store/feed.svelte'
   import { createListing, type FeedSource } from '@store/listing.svelte'
@@ -130,6 +131,7 @@
 
   onMount(() => feed.attachPage({
     get hasPosts() { return !empty },
+    get refreshing() { return busy === 'refresh' },
     refresh: () => void loadPage('refresh')
   }))
 
@@ -154,7 +156,7 @@
 
 <div class="feed">
   {#if offset}
-    <div class="foot note">为节省内存，已释放最早的 {offset} 张图片。重新选择当前排序可从头浏览。</div>
+    <div class="foot note" role="status">为节省内存，已释放最早的 {offset} 张图片。刷新后可从头浏览。</div>
   {/if}
   {#key revision}
     <Grid bind:this={grid} media={list.posts} {offset} postOffset={list.postOffset ?? 0} phase={list.phase} {position} {busy}
@@ -166,17 +168,21 @@
 </div>
 
 {#if empty && feedDone}
-  <div class="state">
+  <div class="state" role="status">
     <span class="icon"><ImageOff /></span>
     <h2>{navigation.route.q ? '没有搜到图片' : '这里没有可以显示的图片'}</h2>
     <p>{navigation.route.q ? '换个关键词试试。' : '这个版块可能不存在，或者只有文字帖。'}</p>
+    {#if navigation.route.q}
+      <button type="button" onclick={() => navigation.navigate(feedPath(navigation.route.subreddit))}>清除搜索</button>
+    {/if}
     <button type="button" onclick={() => navigation.navigate('/')}>回到首页</button>
   </div>
 {:else if empty && failed}
-  <div class="state">
+  <div class="state" role="status">
     <span class="icon"><CloudOff /></span>
     <h2>没有读到列表</h2>
-    <p>版块可能不存在，或列表暂时不可用。滑动一下重试。</p>
+    <p>列表暂时不可用。可以重新加载，或点右下角刷新、滑动屏幕重试。</p>
+    <button type="button" disabled={!!busy} onclick={() => loadPage('gesture')}>重新加载</button>
   </div>
 {:else if empty}
   <div class="skeleton" aria-busy="true" aria-label="正在加载">
@@ -187,11 +193,11 @@
 {:else if busy === 'next' && !feedDone}
   <div class="foot"><span class="rm-spinner"></span></div>
 {:else if failed}
-  <div class="foot note">加载失败，继续滑动重试</div>
+  <div class="foot note" role="status">加载失败，继续滑动重试</div>
 {:else if repeated}
-  <div class="foot note">这一页没有新图片，继续滑动查看更多</div>
+  <div class="foot note" role="status">这一页没有新图片，继续滑动查看更多</div>
 {:else if feedDone}
-  <div class="foot note">已经到底了 · 共 {offset + list.posts.length} 张</div>
+  <div class="foot note" role="status">已经到底了 · 共 {offset + list.posts.length} 张</div>
 {/if}
 
 <style lang="scss">
@@ -215,7 +221,9 @@
     padding: 1.5rem 0 calc(2.5rem + env(safe-area-inset-bottom));
   }
   .note {
-    color: var(--faint-color);
+    color: var(--muted-color);
+    text-align: center;
+    text-wrap: balance;
     font-size: 0.85rem;
     letter-spacing: 0.02em;
   }
@@ -246,11 +254,14 @@
     p {
       margin: 0 0 0.75rem;
       max-width: 22rem;
+      text-wrap: balance;
       color: var(--muted-color);
       font-size: 0.92rem;
       line-height: 1.5;
     }
     button {
+      margin: 0.2rem;
+      min-height: 44px;
       border: 0;
       border-radius: 999px;
       padding: 0.65rem 1.3rem;

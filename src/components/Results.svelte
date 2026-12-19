@@ -1,22 +1,54 @@
 <script lang="ts">
-  import { forgetSearch, recent } from '@store/user'
+  import { clearSearches, forgetSearch, recent, restoreSearches } from '@store/user'
+  import { showToast } from '@store/toast.svelte'
   import { matchHistory } from '@utils/search'
   import CList from './CancellableList.svelte'
 
   let { input, onpick }: { input: string; onpick: (item: string) => void } = $props()
   const items = $derived(matchHistory(recent.searches, input))
+
+  function clearAll() {
+    const previous = clearSearches()
+    if (!previous.length) return
+    showToast('已清除搜索记录', {
+      label: '撤销',
+      run: () => restoreSearches(previous)
+    }, 4000)
+  }
 </script>
 
+{#if recent.searches.length}
+  <div class="tools">
+    <button type="button" onclick={clearAll}>清除全部</button>
+  </div>
+{/if}
 <CList {items} removeItem={forgetSearch} {onpick}>
   {#snippet children(item)}
     <span class="item">{item}</span>
   {/snippet}
 </CList>
 {#if !items.length}
-  <p class="empty">{input.trim() ? '回车搜索' : '还没有搜索记录'}</p>
+  <p class="empty" role="status">{input.trim() ? '按回车或点搜索' : '还没有搜索记录'}</p>
 {/if}
 
 <style>
+  .tools {
+    display: flex;
+    justify-content: flex-end;
+    max-width: 44rem;
+    margin: 0.35rem auto 0;
+    padding: 0 0.75rem;
+  }
+  .tools button {
+    min-height: 44px;
+    border: 0;
+    background: transparent;
+    color: var(--muted-color);
+    font: inherit;
+    font-size: 0.88rem;
+    font-weight: 600;
+    cursor: pointer;
+  }
   .item {
     overflow: hidden;
     text-overflow: ellipsis;
@@ -25,6 +57,6 @@
   .empty {
     margin: 2rem 1rem;
     text-align: center;
-    color: var(--faint-color);
+    color: var(--muted-color);
   }
 </style>

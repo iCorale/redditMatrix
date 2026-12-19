@@ -39,6 +39,7 @@ test('home fits narrow screens, disables edge arrows and resets the rail on filt
   await page.goto(homeUrl())
   await page.waitForSelector(homeInput)
   await page.waitForSelector('.arrow')
+  await page.waitForFunction(() => !document.querySelector('#discover[aria-busy="true"]'))
   assert.equal(await page.locator('.arrow').first().isDisabled(), true)
   assert.equal(await page.evaluate(() => document.documentElement.scrollHeight), 650)
   await page.locator('.arrow').last().click()
@@ -70,4 +71,57 @@ test('touch navigation preserves expanded discovery and a new filter resets it',
   assert.equal(await page.locator('#discover .chip').count(), 1)
   await page.locator('.clear').tap()
   await page.waitForSelector('.more[aria-expanded="false"]')
+})
+
+test('home shows a discover placeholder until the directory arrives or fails', async t => {
+  const { page } = await fixture(t)
+  let release
+  const held = new Promise(resolve => { release = resolve })
+  await page.route(url => url.host === 'theporndude.com', async route => {
+    await held
+    await route.fulfill({ json: { names: ['cats', 'space', 'pics'] } })
+  })
+  await page.goto(homeUrl())
+  await page.waitForSelector('#discover[aria-busy="true"]')
+  assert.equal(await page.locator('#discover .chip').count(), 0)
+  assert.equal(await page.locator('#discover .ghost').count(), 6)
+  assert.equal(await page.getByRole('status').innerText(), '正在读取列表')
+  await page.fill(homeInput, 'cats')
+  release()
+  await page.waitForSelector('#discover[aria-busy="false"]')
+  assert.equal(await page.locator('#discover .ghost').count(), 0)
+  assert.deepEqual(await page.locator('#discover .chip').allTextContents(), ['r/cats'])
+  await page.locator('.clear').click()
+  await page.waitForFunction(() => document.querySelectorAll('#discover .chip').length === 3)
+})
+
+test('a failed discover directory replaces the placeholder with an error', async t => {
+  const { page } = await fixture(t)
+  await page.route(url => url.host === 'theporndude.com', route => route.fulfill({ status: 502 }))
+  await page.goto(homeUrl())
+  await page.getByText('暂时无法读取列表。').waitFor()
+  assert.equal(await page.locator('#discover[aria-busy="true"]').count(), 0)
+  assert.equal(await page.locator('#discover .ghost').count(), 0)
+})
+
+test('touch home rail shows edge cues while more recent items remain', async t => {
+  const { page } = await fixture(t, undefined, true)
+  await page.addInitScript(() => {
+    const names = Array.from({ length: 24 }, (_, i) => 'space' + i)
+    localStorage.setItem('CapacitorStorage.subreddits', JSON.stringify(names))
+  })
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto(homeUrl())
+  await page.waitForSelector('.frame.forward')
+  assert.equal(await page.locator('.arrow').first().evaluate(el => getComputedStyle(el).display), 'none')
+  assert.equal(await page.locator('.frame.back').count(), 0)
+  await page.locator('.rail').evaluate(el => { el.scrollLeft = el.scrollWidth })
+  await page.waitForSelector('.frame.back:not(.forward)')
+  await page.locator('.rail').evaluate(el => { el.scrollLeft = 0 })
+  await page.waitForSelector('.frame.forward:not(.back)')
+  await page.fill(homeInput, 'space0')
+  await page.waitForFunction(() => {
+    const frame = document.querySelector('.frame')
+    return frame && !frame.classList.contains('back') && !frame.classList.contains('forward')
+  })
 })

@@ -2,7 +2,8 @@ import { onDestroy, untrack } from 'svelte'
 import type { viewerEdge } from '@utils/feed/paging'
 
 export function createViewerHints(readEdge: () => ReturnType<typeof viewerEdge> | undefined) {
-  let text = $state('')
+  type Message = string | (() => string)
+  let text = $state<Message>('')
   let edgeHint = $state(false)
   let timer: ReturnType<typeof setTimeout> | undefined
   const edge = $derived(readEdge())
@@ -11,7 +12,7 @@ export function createViewerHints(readEdge: () => ReturnType<typeof viewerEdge> 
     : edge === 'repeated' ? '本页没有新增图片，再上滑或按 ↓ 继续'
     : '')
 
-  function flash(message: string, ms = 1400, atEdge = false) {
+  function flash(message: Message, ms = 1400, atEdge = false) {
     edgeHint = atEdge
     text = message
     clearTimeout(timer)
@@ -36,7 +37,7 @@ export function createViewerHints(readEdge: () => ReturnType<typeof viewerEdge> 
   onDestroy(() => clearTimeout(timer))
 
   return {
-    get text() { return text },
+    get text() { return typeof text === 'function' ? text() : text },
     get edgeHint() { return edgeHint },
     get notice() { return notice },
     flash, repeat: () => showNotice(notice)

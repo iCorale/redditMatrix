@@ -79,21 +79,55 @@ test('UX refresh keeps the old feed until a successful response', async t => {
   await page.waitForSelector('#card-8 .shown')
   await page.evaluate(() => window.scrollTo(0, 1500))
   await page.waitForSelector('header.hidden')
-  const active = page.locator('.sort.active')
-  await active.press('Enter')
+  const refresh = page.locator('.refresh-seg')
+  await page.locator('.sort.active').press('Enter')
+  assert.equal(calls.length, 1)
+  await refresh.press('Enter')
   await page.waitForSelector('.refresh')
-  await active.press('Enter')
+  await refresh.press('Enter')
   assert.equal(await page.locator('#card-8 [aria-label="sky8"] .shown').count(), 1)
   resolve(502)
   await page.getByText('刷新失败，已保留原列表').waitFor()
   assert.equal(await page.evaluate(() => scrollY), 1500)
   assert.equal(await page.locator('#card-8 [aria-label="sky8"] .shown').count(), 1)
   assert.equal(calls.length, 2)
-  await active.press('Enter')
+  await refresh.press('Enter')
   await page.getByText('已刷新', { exact: true }).waitFor()
   await page.waitForSelector('#card-0 [aria-label="new0"] .shown')
   assert.equal(await page.evaluate(() => scrollY), 0)
   assert.equal(calls.length, 3)
+})
+
+test('UX the feed dock keeps refresh between related communities and jump', async t => {
+  const { page, open } = await fixture(t)
+  await page.route('**/related.json*', route => route.fulfill({ json: { names: ['pics', 'EarthPorn'] } }))
+  await page.setViewportSize({ width: 390, height: 844 })
+  await open()
+  await page.waitForSelector('#card-0 .shown')
+  await page.waitForSelector('.related-seg')
+  const order = await page.locator('.dock .seg').evaluateAll(nodes => nodes.map(node => node.className))
+  assert.deepEqual(order.map(name => name.split(' ').find(part => part.endsWith('-seg') || part === 'scroll-btn')),
+    ['related-seg', 'refresh-seg', 'scroll-btn'])
+  const boxes = await page.locator('.dock .seg').evaluateAll(nodes => nodes.map(node => {
+    const box = node.getBoundingClientRect()
+    return { width: box.width, height: box.height, top: box.top, right: innerWidth - box.right }
+  }))
+  assert.ok(boxes.every(box => box.width >= 44 && box.height >= 44))
+  const glass = await page.locator('.dock').evaluate(node => {
+    const box = node.getBoundingClientRect()
+    const style = getComputedStyle(node, '::before')
+    return { width: parseFloat(style.width) + parseFloat(style.borderLeftWidth) + parseFloat(style.borderRightWidth), tap: box.width }
+  })
+  assert.ok(glass.width >= 40 && glass.width <= 42)
+  assert.ok(glass.tap >= 44)
+  assert.ok(boxes[0].top < boxes[1].top && boxes[1].top < boxes[2].top)
+  assert.ok(boxes.every(box => Math.abs(box.right - boxes[0].right) < 1))
+  await page.locator('.related-seg').click()
+  const row = await page.locator('.related-row').boundingBox()
+  const dock = await page.locator('.dock').boundingBox()
+  assert.ok(row && dock && row.y + row.height <= dock.y)
+  await page.locator('.refresh-seg').waitFor()
+  assert.equal(await page.locator('.sort .refresh-mark').count(), 0)
 })
 
 test('UX keyboard reveals the bar and closing the viewer focuses the last viewed card', async t => {
@@ -299,20 +333,20 @@ test('UX history restores sort and range even after changing the search sort', a
   await open()
   await page.waitForSelector('#card-0 .shown')
   await page.getByRole('tab', { name: '最受欢迎' }).click()
-  await page.getByRole('button', { name: '本周' }).click()
+  await page.getByRole('radio', { name: '本周' }).click()
   await page.waitForSelector('#card-8 .shown')
   await page.evaluate(() => window.scrollTo(0, 1200))
   await searchFor(page, 'moon')
-  await page.getByRole('tab', { name: '新', exact: true }).click()
+  await page.getByRole('tab', { name: '最新', exact: true }).click()
   await page.waitForSelector('#card-0 .shown')
   const requested = calls.length
   await page.goBack()
   await page.waitForFunction(() => scrollY === 1200)
   assert.equal((await page.innerText('.sort.active')).trim(), '最受欢迎')
-  assert.equal((await page.innerText('.range.active')).trim(), '本周')
+  assert.equal(await page.getByRole('radio', { name: '本周', checked: true }).count(), 1)
   await page.goForward()
   await page.waitForSelector('.query')
-  assert.equal((await page.innerText('.sort.active')).trim(), '新')
+  assert.equal((await page.innerText('.sort.active')).trim(), '最新')
   assert.equal(calls.length, requested)
 })
 
@@ -399,7 +433,7 @@ test('the viewer can request the next page at the edge after a failed refresh', 
   const { page, open, calls } = await fixture(t, n => n === 1 ? rows(40) : n === 2 ? pending : [])
   await open()
   await page.waitForSelector('#card-0 .shown')
-  await page.locator('.sort.active').click()
+  await page.locator('.refresh-seg').click()
   await page.waitForSelector('.refresh')
   await page.locator('#card-0 .img').click()
   await page.waitForSelector('[data-photo].visible')
@@ -484,4 +518,52 @@ test('an animated photo swipe settles on the new picture and restores its own hi
   await page.goForward()
   await page.waitForSelector('[data-photo][alt="sky1"].visible')
   assert.equal(calls.length, 1)
+})
+
+test('UX long unbroken captions wrap within the viewport after rotation', async t => {
+  const items = rows(40)
+  items[0].data.title = 'NorthernLightsFromTheArcticCircle'.repeat(5)
+  const { page, open } = await fixture(t, () => items, true)
+  await page.setViewportSize({ width: 320, height: 568 })
+  await open()
+  await page.locator('#card-0 .img').tap()
+  const title = page.locator('.caption .title')
+  await title.waitFor()
+  for (const [width, height] of [[320, 568], [667, 320], [390, 844]]) {
+    await page.setViewportSize({ width, height })
+    const { left, right, lines } = await title.evaluate(node => {
+      const rect = node.getBoundingClientRect()
+      return { left: rect.left, right: rect.right, lines: rect.height / parseFloat(getComputedStyle(node).lineHeight) }
+    })
+    assert.ok(left >= 0 && right <= width, JSON.stringify({ left, right, width }))
+    assert.equal(Math.round(lines), 2)
+  }
+})
+
+test('UX narrow headers keep the page name and query legible without clipping', async t => {
+  const { page } = await fixture(t, undefined, true)
+  await page.setViewportSize({ width: 320, height: 568 })
+  await page.goto(homeUrl() + 'r/EarthPhotography?q=northern%20lights')
+  await page.waitForSelector('#card-0 .shown')
+  for (const width of [320, 390, 900, 320]) {
+    await page.setViewportSize({ width, height: 568 })
+    for (const selector of ['header .name', 'header .query span']) {
+      const label = page.locator(selector)
+      await label.waitFor()
+      assert.equal(await label.evaluate(el => el.scrollWidth <= el.clientWidth), true, selector)
+    }
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width)
+  }
+})
+
+test('UX first page errors expose an accessible status on a narrow screen', async t => {
+  const { page, open } = await fixture(t, () => 502)
+  await page.setViewportSize({ width: 320, height: 568 })
+  await open()
+  await page.getByText('没有读到列表').waitFor()
+  assert.equal(await page.locator('.state[role="status"]').count(), 1)
+  const tabs = page.getByRole('tab')
+  assert.equal(await tabs.count(), 5)
+  assert.ok(await tabs.evaluateAll(nodes => nodes.every(node => node.getBoundingClientRect().height >= 44)))
+  await page.getByRole('button', { name: '重新加载' }).waitFor()
 })

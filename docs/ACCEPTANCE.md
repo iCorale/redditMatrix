@@ -4,14 +4,14 @@
 
 | 场景 | 连续操作与通过条件 | 中断或反例 | 自动化入口 |
 | --- | --- | --- | --- |
-| A1 首页到版块 | 手机输入 space，进入网格，看首图，再返回。保留输入和有效最近记录 | 请求慢时切排序，再模拟刷新失败。旧结果不覆盖新选择，原列表仍可用 | [首页](../tests/browser/feed.test.mjs)、[列表](../tests/browser/listing.test.mjs)、[刷新](../tests/browser/interactions.test.mjs) |
+| A1 首页到版块 | 手机输入 space，进入网格，看首图，再返回。保留输入和有效最近记录 | 请求慢时切排序，再点右下角刷新并模拟失败。旧结果不覆盖新选择，原列表仍可用。再点当前排序不刷新。发现列表延迟返回时先看到占位，返回后换成结果；失败显示无法读取。最近浏览滑到尽头后，对应方向的渐隐提示消失 | [首页](../tests/browser/feed.test.mjs)、[列表](../tests/browser/listing.test.mjs)、[刷新](../tests/browser/interactions.test.mjs) |
 | A2 快速浏览 | 连续滚动、急停、反向、点图。落点可见，资源峰值有界 | 待下一页时点跳跃。既不多拉一页，也不因数据迟到而补跳 | [长滚动与跳跃](../tests/browser/portable.test.mjs)、[规模](../tests/feed-scale.test.mjs) |
 | A3 灯箱进出 | 开图、换帖、关闭。当前卡片可见、获得焦点并高亮，观察闪动 | 延迟邻图高度。手不动时稳定落点，已主动滚动时不拉回。打开过程中取消不能晚弹出 | [网格](../tests/browser/grid.test.mjs)、[导航](../tests/browser/navigation.test.mjs) |
 | A4 连续图集 | 换到第二张，换帖再回，关闭重开。折叠回封面，展开回当前图 | 末帖翻页失败后反复横滑，不增加列表请求。复制两张图时让下一页补入第三张。旧复制完成后保留选择，再复制得到有序的三条链接 | [图集与手势](../tests/browser/portable.test.mjs)、[帖子索引](../tests/viewer.test.mjs) |
 | A5 大图细节 | 横竖屏看大图，双指缩放、1:1、平移、缩回、换图重复。检查单像素细节和资源释放 | 轻点后第二次按住下拖。松手保持放大，取消后上滑能换帖。另测切后台再回有无黑屏和重载 | [单指缩放](../tests/browser/portable.test.mjs)、[大图](../tests/browser/resilience.test.mjs)、[回退](../tests/photo-fallback.test.mjs) |
-| A6 视频播放 | 使用本地测试片段，拖动、切换、清屏、长按倍速。核对画面、时间、比例和声音选择 | 连拖两次，让旧帧晚到。循环片尾松手应停住，取消拖动应回到起点。拒绝有声自动播放后再换视频，检查临时回退范围 | [帧时序](../tests/seek-frame.test.mjs)、[拖动](../tests/video-scrub.test.mjs)、[浏览器](../tests/browser/portable.test.mjs) |
+| A6 视频播放 | 使用本地测试片段，拖动、切换、清屏、长按倍速。核对画面、时间、比例和声音选择。从图集或单图滑到视频再滑回，标题、互动信息和帖子序号保持同一套排版，序号与互动信息在同一行 | 连拖两次，让旧帧晚到。循环片尾松手应停住，取消拖动应回到起点。拒绝有声自动播放后再换视频，检查临时回退范围。拖动进度时帖子信息先让开，松手后恢复 | [帧时序](../tests/seek-frame.test.mjs)、[拖动](../tests/video-scrub.test.mjs)、[浏览器](../tests/browser/portable.test.mjs) |
 | A7 弱网 | 依次模拟失败、重复页、空页，记录请求数、游标和等待提示 | 重排、跳跃、横滑均不重试。上滑重试一次。离开或超时后无残留等待 | [翻页](../tests/browser/portable.test.mjs)、[离线](../tests/browser/resilience.test.mjs)、[超时](../tests/browser/web.test.mjs) |
-| A8 返回与恢复 | 首页 → 网格 → 图集第二张 → 两次后退 → 两次前进 → 下一帖 → 关闭。恢复原图和新落点，全程列表请求一次 | 动画未完立刻反向导航。切排序后旧灯箱不重开。另测存储失败和双标签编辑 | [连续路径](../tests/browser/portable.test.mjs)、[历史](../tests/browser/navigation.test.mjs)、[存储](../tests/browser/web.test.mjs) |
+| A8 返回与恢复 | 首页 → 网格 → 图集第二张 → 两次后退 → 两次前进 → 下一帖 → 关闭。恢复原图和新落点，全程列表请求一次 | 动画未完立刻反向导航。切排序后旧灯箱不重开。搜索或多选打开时后退先关这一层。关掉灯箱后打开搜索，后退关搜索，前进仍回到原图。另测存储失败和双标签编辑 | [连续路径](../tests/browser/portable.test.mjs)、[历史](../tests/browser/navigation.test.mjs)、[存储](../tests/browser/web.test.mjs) |
 
 ## 选择验证范围
 

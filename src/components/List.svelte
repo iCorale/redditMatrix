@@ -70,7 +70,6 @@
   <section id="list" aria-label="最近">
     <div class="heading">
       <h2>最近</h2>
-      <span class="count">{shown.length}</span>
       <div class="tools">
         {#if canBack || canForward}
           <button type="button" class="arrow" aria-label="向左" disabled={!canBack} onclick={() => page(-1)}><ChevronLeft /></button>
@@ -81,30 +80,32 @@
         </button>
       </div>
     </div>
-    <div class="rail" bind:this={rail} use:observe onscroll={measure}>
-      <div class="track">
-        {#each shown as name (name)}
-          {@const image = recent.covers[name]}
-          <div class="tile">
-            <button type="button" class="cover" title="r/{name}" disabled={editing}
-              style="--hue: {hueFor(name)}"
-              onclick={() => onopen(name)}>
-              <span class="letter" aria-hidden="true">{name.charAt(0).toUpperCase()}</span>
-              {#if image}
-                {#key image}
-                  <img use:nearRail={image} alt="" decoding="async" referrerpolicy="no-referrer"
-                    onerror={e => e.currentTarget.setAttribute('hidden', '')} />
-                {/key}
-              {/if}
-              <span class="label"><span class="prefix">r/</span>{name}</span>
-            </button>
-            {#if editing}
-              <button type="button" class="remove" aria-label={`移除 r/${name}`} onclick={() => remove(name)}>
-                <Close />
+    <div class="frame" class:back={canBack} class:forward={canForward}>
+      <div class="rail" bind:this={rail} use:observe onscroll={measure}>
+        <div class="track">
+          {#each shown as name (name)}
+            {@const image = recent.covers[name]}
+            <div class="tile">
+              <button type="button" class="cover" title="r/{name}" disabled={editing}
+                style="--hue: {hueFor(name)}"
+                onclick={() => onopen(name)}>
+                <span class="letter" aria-hidden="true">{name.charAt(0).toUpperCase()}</span>
+                {#if image}
+                  {#key image}
+                    <img use:nearRail={image} alt="" decoding="async" referrerpolicy="no-referrer"
+                      onerror={e => e.currentTarget.setAttribute('hidden', '')} />
+                  {/key}
+                {/if}
+                <span class="label"><span class="prefix">r/</span>{name}</span>
               </button>
-            {/if}
-          </div>
-        {/each}
+              {#if editing}
+                <button type="button" class="remove" aria-label={`移除 r/${name}`} onclick={() => remove(name)}>
+                  <Close />
+                </button>
+              {/if}
+            </div>
+          {/each}
+        </div>
       </div>
     </div>
   </section>
@@ -123,11 +124,6 @@
     font-size: 1.2rem;
     font-weight: 750;
     letter-spacing: -0.01em;
-  }
-  .count {
-    color: var(--home-secondary);
-    font-size: 0.9rem;
-    font-weight: 600;
   }
   .tools {
     margin-left: auto;
@@ -172,6 +168,28 @@
       background: var(--accent-soft);
       color: var(--accent-color);
     }
+  }
+  .frame {
+    position: relative;
+    &::before, &::after {
+      content: '';
+      position: absolute;
+      top: 0;
+      bottom: 0;
+      width: 2.4rem;
+      z-index: 1;
+      pointer-events: none;
+      opacity: 0;
+    }
+    &::before {
+      left: 0;
+      background: linear-gradient(to right, var(--background-color), transparent);
+    }
+    &::after {
+      right: 0;
+      background: linear-gradient(to left, var(--background-color), transparent);
+    }
+    &.back::before, &.forward::after { opacity: 1; }
   }
   .rail {
     overflow-x: auto;

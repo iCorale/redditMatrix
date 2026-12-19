@@ -68,7 +68,7 @@ $accents: (
   --surface-1: color-mix(in srgb, var(--foreground-color) 5%, var(--background-color));
   --surface-2: color-mix(in srgb, var(--foreground-color) 9%, var(--background-color));
   --surface-3: color-mix(in srgb, var(--foreground-color) 15%, var(--background-color));
-  --muted-color: color-mix(in srgb, var(--foreground-color) 56%, transparent);
+  --muted-color: color-mix(in srgb, var(--foreground-color) 68%, var(--background-color));
   --faint-color: color-mix(in srgb, var(--foreground-color) 34%, transparent);
   --line-color: color-mix(in srgb, var(--foreground-color) 11%, transparent);
   --glass-color: color-mix(in srgb, var(--glass-tint) 70%, transparent);

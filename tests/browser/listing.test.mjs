@@ -77,7 +77,7 @@ test('community sorts follow Reddit and only Top has a time filter', async t => 
   const empty = page.getByText('这里没有可以显示的图片')
   await empty.waitFor()
   const labels = selector => page.locator(selector).evaluateAll(items => items.map(el => el.innerText.trim()))
-  assert.deepEqual(await labels('.sort'), ['最佳', '热门', '新', '最受欢迎', '热度增加'])
+  assert.deepEqual(await labels('.sort'), ['最佳', '热门', '最新', '最受欢迎', '上升中'])
   assert.deepEqual(await labels('.sort.active'), ['最佳'])
   assert.equal(calls[0].pathname, '/r/space/best.json')
   assert.equal(calls[0].searchParams.has('t'), false)
@@ -85,8 +85,10 @@ test('community sorts follow Reddit and only Top has a time filter', async t => 
 
   await page.getByRole('tab', { name: '最受欢迎' }).click()
   await empty.waitFor()
-  assert.deepEqual(await labels('.range'), ['现在', '今天', '本周', '本月', '今年', '所有时间'])
-  assert.deepEqual(await labels('.range.active'), ['今天'])
+  const range = page.getByRole('radiogroup', { name: '时间范围' })
+  assert.deepEqual(await range.getByRole('radio').evaluateAll(items => items.map(el => el.textContent.trim())),
+    ['现在', '今天', '本周', '本月', '今年', '全部'])
+  assert.equal(await range.getByRole('radio', { name: '今天', checked: true }).count(), 1)
   assert.equal(calls[1].pathname, '/r/space/top.json')
   assert.equal(calls[1].searchParams.get('t'), 'day')
   for (const width of [320, 360, 375, 390, 414]) {
@@ -94,15 +96,21 @@ test('community sorts follow Reddit and only Top has a time filter', async t => 
     const overflow = await page.locator('.sorts, .ranges').evaluateAll(rows =>
       rows.map(row => row.scrollWidth - row.clientWidth))
     assert.deepEqual(overflow, [0, 0], 'overflow at ' + width + 'px')
+    const heights = await range.getByRole('radio').evaluateAll(items => items.map(el => el.getBoundingClientRect().height))
+    assert.ok(heights.every(height => height >= 44), 'range tap at ' + width + 'px')
   }
 
-  const ranges = { 现在: 'hour', 本周: 'week', 本月: 'month', 今年: 'year', 所有时间: 'all' }
-  for (const [name, range] of Object.entries(ranges)) {
-    await page.getByRole('button', { name, exact: true }).click()
+  const ranges = { 现在: 'hour', 本周: 'week', 本月: 'month', 今年: 'year', 全部: 'all' }
+  for (const [name, value] of Object.entries(ranges)) {
+    await range.getByRole('radio', { name }).click()
     await empty.waitFor()
-    assert.equal(calls.at(-1).searchParams.get('t'), range)
+    assert.equal(calls.at(-1).searchParams.get('t'), value)
+    assert.equal(await range.getByRole('radio', { name, checked: true }).count(), 1)
   }
-  const sorts = { 热度增加: 'rising', 热门: 'hot', 新: 'new', 最佳: 'best' }
+  const requested = calls.length
+  await range.getByRole('radio', { name: '全部' }).click()
+  assert.equal(calls.length, requested)
+  const sorts = { 上升中: 'rising', 热门: 'hot', 最新: 'new', 最佳: 'best' }
   for (const [name, sort] of Object.entries(sorts)) {
     await page.getByRole('tab', { name, exact: true }).click()
     await empty.waitFor()
@@ -126,7 +134,7 @@ test('old automatic defaults give way to Best and Today while manual choices sur
   await page.getByRole('tab', { name: '最受欢迎' }).click()
   await empty.waitFor()
   assert.equal(calls.at(-1).searchParams.get('t'), 'day')
-  await page.getByRole('button', { name: '本周' }).click()
+  await page.getByRole('radio', { name: '本周' }).click()
   await empty.waitFor()
   await page.reload()
   await empty.waitFor()
@@ -160,7 +168,7 @@ test('switching sort starts a new page even if an interceptor ignores cancellati
   await open()
   await initial
   try {
-    await page.getByRole('tab', { name: '新', exact: true }).click()
+    await page.getByRole('tab', { name: '最新', exact: true }).click()
     await page.waitForSelector('#card-0 img[alt="new0"]')
   } finally {
     finish(rows(60, 'old'))
@@ -181,7 +189,7 @@ test('blocked storage does not cause a blank page or prevent changing sort', asy
   })
   await open()
   await page.waitForSelector('#card-0 .shown')
-  await page.getByRole('tab', { name: '新', exact: true }).click()
+  await page.getByRole('tab', { name: '最新', exact: true }).click()
   await page.waitForSelector('#card-0 img.shown[alt="new0"]')
   assert.equal(calls.at(-1).pathname, '/r/space/new.json')
 })
@@ -284,10 +292,12 @@ test('failed or empty visits do not create history and a successful retry record
   await open()
   await page.getByText('这里没有可以显示的图片').waitFor()
   assert.equal(await page.locator('.scroll-btn').count(), 0)
+  assert.equal(await page.locator('.refresh-seg').count(), 1)
   assert.deepEqual(await recent(page), [])
   await page.reload()
   await page.getByText('没有读到列表').waitFor()
   assert.equal(await page.locator('.scroll-btn').count(), 0)
+  assert.equal(await page.locator('.refresh-seg').count(), 1)
   assert.deepEqual(await recent(page), [])
   await page.mouse.wheel(0, 120)
   await page.waitForSelector('#card-0 .shown')
@@ -322,4 +332,28 @@ test('recent covers use the first post picture and stay when history is removed'
   await page.getByText('撤销').click()
   await cover.waitFor()
   assert.deepEqual(await recent(page), ['space', 'cats'])
+})
+
+test('a failed first page can reload from the retry button without treating failure as the end', async t => {
+  const { page, open, calls } = await fixture(t, n => n === 1 ? 502 : rows(60))
+  await open()
+  await page.getByText('没有读到列表').waitFor()
+  await page.getByRole('button', { name: '重新加载' }).click()
+  await page.waitForSelector('#card-0 .shown')
+  assert.equal(calls.length, 2)
+  assert.equal(await page.getByText('已经到底了').count(), 0)
+})
+
+test('an empty search can clear the query and return to the community feed', async t => {
+  const { page, open, calls } = await fixture(t, (_, url) => url.searchParams.has('q') ? [] : rows(60))
+  await open()
+  await page.waitForSelector('#card-0 .shown')
+  await page.keyboard.press('/')
+  await page.fill('#searchbar', 'missing')
+  await page.getByRole('button', { name: '搜索', exact: true }).click()
+  await page.getByText('没有搜到图片').waitFor()
+  await page.getByRole('button', { name: '清除搜索', exact: true }).click()
+  await page.waitForSelector('#card-0 .shown')
+  assert.equal(await page.locator('.query').count(), 0)
+  assert.equal(calls.length, 2)
 })

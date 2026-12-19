@@ -45,7 +45,7 @@
     </button>
   {/snippet}
   {#snippet title()}
-    <span>已选 <b>{feed.selectedCount}</b> 项</span>
+    <span>已选 <b>{feed.selectedCount}</b> 项{#if feed.selectedImages !== feed.selectedCount}{' · 共 '}{feed.selectedImages} 张{/if}</span>
   {/snippet}
   {#snippet actions()}
     <button type="button" class="copy" disabled={!feed.selectedCount} onclick={copy}>

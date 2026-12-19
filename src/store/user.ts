@@ -64,3 +64,13 @@ export function rememberSearch(text: string) {
 export function forgetSearch(key: string) {
   searches.update(items => items.filter(item => item !== key))
 }
+
+export function clearSearches() {
+  const previous = [...searches.current]
+  if (previous.length) searches.update(() => [])
+  return previous
+}
+
+export function restoreSearches(items: readonly string[]) {
+  searches.update(() => [...items])
+}

@@ -8,10 +8,19 @@
 
   let { children }: { children: Snippet } = $props()
   const feed = provideFeedControls()
+  const navigation = useNavigation()
+  const searching = $derived(feed.mode === 'search')
   // The toolbar is interactive even before the first page module arrives.
-  useNavigation().beforeNavigate(feed.dismiss)
+  navigation.beforeNavigate(feed.dismiss)
+  navigation.holdLayerBack(() => {
+    if (feed.mode !== 'search' && feed.mode !== 'selection') return false
+    feed.dismiss()
+    return true
+  })
 </script>
 
 <Navbar {children} />
 <ScrollButton />
-<Toast />
+{#if !searching}
+  <Toast />
+{/if}

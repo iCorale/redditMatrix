@@ -204,12 +204,17 @@
     overflow: hidden;
     isolation: isolate;
     cursor: pointer;
-    transition: box-shadow 0.2s;
+    transition:
+      box-shadow 0.2s,
+      transform 0.15s var(--ease-spring);
     * {
       grid-area: 1 / -1;
     }
     &.checked {
       box-shadow: inset 0 0 0 3px var(--accent-color);
+    }
+    &:active {
+      transform: scale(0.985);
     }
   }
   div.check {
@@ -236,10 +241,11 @@
     display: flex;
     align-items: center;
     gap: 0.3rem;
-    margin: 0.6rem;
+    margin: 0.55rem;
     padding: 0.28rem 0.5rem;
     border-radius: 0.6rem;
     background: rgb(0 0 0 / 58%);
+    backdrop-filter: blur(4px);
     color: white;
     font: 600 0.82rem/1 var(--font-sans);
     font-variant-numeric: tabular-nums;
@@ -250,11 +256,11 @@
     justify-self: start;
     align-self: end;
     z-index: 3;
-    margin: 0.5rem;
-    width: 1.75rem;
-    height: 1.75rem;
+    margin: 0.55rem;
+    width: 1.85rem;
+    height: 1.85rem;
     border-radius: 50%;
-    background: rgba(0, 0, 0, 0.52);
+    background: rgb(0 0 0 / 58%);
     backdrop-filter: blur(4px);
     display: flex;
     align-items: center;

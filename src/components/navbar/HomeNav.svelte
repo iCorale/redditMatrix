@@ -1,7 +1,7 @@
 <script lang="ts">
   import { useNavigation } from '@utils/navigation.svelte'
 
-  import Palette from '~icons/mdi/palette-outline'
+  import Settings from '~icons/mdi/cog-outline'
 
   import AppBar from './AppBar.svelte'
 
@@ -16,11 +16,11 @@
     <button
       type="button"
       class="bar-btn"
-      aria-label="外观设置"
-      title="外观设置"
+      aria-label="外观与浏览设置"
+      title="外观与浏览设置"
       onclick={() => navigate('/settings')}
     >
-      <Palette />
+      <Settings />
     </button>
   {/snippet}
 </AppBar>

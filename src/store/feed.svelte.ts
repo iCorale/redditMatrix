@@ -5,7 +5,7 @@ import { createSelection, type Choice } from './selection'
 import { createJumpControls } from './jump.svelte'
 
 type Mode = 'idle' | 'selection' | 'search' | 'viewer'
-type FeedPage = { readonly hasPosts: boolean; refresh(): void }
+type FeedPage = { readonly hasPosts: boolean; readonly refreshing: boolean; refresh(): void }
 
 const [feedControls, setFeedControls] = createContext<ReturnType<typeof createFeedControls>>()
 export { feedControls }
@@ -58,6 +58,8 @@ function createFeedControls() {
     jump: createJumpControls(),
     attachPage,
     get hasPosts() { return page?.hasPosts ?? false },
+    get canRefresh() { return !!page },
+    get refreshing() { return page?.refreshing ?? false },
     requestRefresh: () => page?.refresh(),
     get mode() { return mode },
     get selecting() { return selecting },
@@ -69,6 +71,7 @@ function createFeedControls() {
     isSelected: selection.has,
     syncGalleries: selection.syncGalleries,
     get selectedCount() { return selection.size },
+    get selectedImages() { return selection.imageCount },
     toggleSelection,
     copySelection
   }

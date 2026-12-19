@@ -8,6 +8,7 @@
   import SelectionNav from './navbar/SelectionNav.svelte'
   import SubredditNav from './navbar/SubredditNav.svelte'
   import Results from './Results.svelte'
+  import Toast from './Toast.svelte'
 
   import { feedControls } from '@store/feed.svelte'
   import { useNavigation } from '@utils/navigation.svelte'
@@ -19,6 +20,7 @@
 
   let { children }: { children: Snippet } = $props()
   let query = $state('')
+  let scrollRestore = 0
   const onSubreddit = $derived(navigation.route.kind === 'feed')
 
   function handleSearch() {
@@ -28,9 +30,12 @@
 
   function submitSearch(input: string) {
     const text = input.trim()
+    if (!text) return
     rememberSearch(text)
-    navigation.navigate(feedPath(navigation.route.subreddit, text))
+    // Close first so the feed scroll is restored before the new list jumps to the top.
     feed.dismiss()
+    scrollRestore++
+    navigation.navigate(feedPath(navigation.route.subreddit, text))
   }
 
   function shortcut(event: KeyboardEvent) {
@@ -45,6 +50,7 @@
   function showSearch(dialog: HTMLDialogElement) {
     const root = document.documentElement
     const overflow = root.style.overflow
+    const y = window.scrollY
     root.style.overflow = 'hidden'
     dialog.showModal()
     const field = dialog.querySelector('input')
@@ -53,6 +59,19 @@
     return () => {
       dialog.close()
       root.style.overflow = overflow
+      // WebKit can jump the locked feed when the dialog releases overflow.
+      // Only correct that jump. A small movement is the user's next scroll.
+      const id = ++scrollRestore
+      const restore = () => {
+        if (id !== scrollRestore) return
+        if (Math.abs(window.scrollY - y) > 2000) window.scrollTo(0, y)
+      }
+      restore()
+      queueMicrotask(restore)
+      requestAnimationFrame(() => {
+        restore()
+        requestAnimationFrame(restore)
+      })
     }
   }
 </script>
@@ -66,7 +85,7 @@
 {:else if onSubreddit}
   <SubredditNav onsearch={handleSearch} />
 {:else}
-  <PageNav title={navigation.route.kind === 'settings' ? '外观' : ''} />
+  <PageNav title={navigation.route.kind === 'settings' ? '外观与浏览' : ''} />
 {/if}
 {@render children()}
 <!-- Keep the feed mounted so cancelling search preserves its scroll and pending page. -->
@@ -74,6 +93,7 @@
   <dialog {@attach showSearch} aria-label="版块内搜索" oncancel={feed.dismiss}>
     <InputNav bind:query subreddit={navigation.route.subreddit} onsubmit={submitSearch} oncancel={feed.dismiss} />
     <Results input={query} onpick={submitSearch} />
+    <Toast />
   </dialog>
 {/if}
 

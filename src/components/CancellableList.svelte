@@ -14,6 +14,23 @@
   }
 
   let { items, onpick, removeItem, children }: Props = $props()
+  const controls = new Map<string, HTMLButtonElement>()
+
+  function register(node: HTMLButtonElement, item: string) {
+    controls.set(item, node)
+    return { destroy: () => { controls.delete(item) } }
+  }
+
+  function remove(button: HTMLButtonElement, item: string) {
+    // Move focus before the outgoing row becomes inert during its fade.
+    if (document.activeElement === button) {
+      const index = items.indexOf(item)
+      const next = items[index + 1] ?? items[index - 1]
+      const target = next === undefined ? button.closest('dialog')?.querySelector('input') : controls.get(next)
+      target?.focus()
+    }
+    removeItem(item)
+  }
 </script>
 
 <ul>
@@ -31,11 +48,12 @@
       <button
         type="button"
         class="remove"
-        aria-label="删除这条记录"
+        use:register={item}
+        aria-label={`删除这条记录：${item}`}
         onmousedown={event => event.preventDefault()}
         onclick={event => {
           event.stopPropagation()
-          removeItem(item)
+          remove(event.currentTarget, item)
         }}
       >
         <Close />
@@ -76,7 +94,7 @@
     text-align: left;
     :global(svg) {
       flex: none;
-      color: var(--faint-color);
+      color: var(--muted-color);
       font-size: 1.15rem;
     }
   }
@@ -86,7 +104,7 @@
     width: 2.75rem;
     height: 2.75rem;
     border-radius: 50%;
-    color: var(--faint-color);
+    color: var(--muted-color);
     font-size: 1.05rem;
     &:hover {
       color: var(--foreground-color);

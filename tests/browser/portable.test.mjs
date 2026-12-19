@@ -299,7 +299,7 @@ test('switching sort while preparing a jump leaves the new grid in control', asy
   const jump = page.locator('.scroll-btn')
   await jump.waitFor()
   // Switch within the same task, before the landing frame of the old grid.
-  await page.getByRole('tab', { name: '新', exact: true }).evaluate(tab => {
+  await page.getByRole('tab', { name: '最新', exact: true }).evaluate(tab => {
     document.querySelector('.scroll-btn').click()
     tab.click()
   })
@@ -839,7 +839,7 @@ test('gallery settings persist and multi-select copies the group or a single ori
   }
   assert.equal(await select(1, 0), 'https://i.redd.it/red.png\nhttps://i.redd.it/lime.png\nhttps://images.example/sky0.svg')
   await page.locator('[aria-label="回到首页"]').click()
-  await page.locator('[aria-label="外观设置"]').click()
+  await page.locator('[aria-label="外观与浏览设置"]').click()
   const expanded = page.getByRole('radio', { name: '展开图集' })
   await expanded.click()
   await page.reload()
@@ -980,6 +980,7 @@ test('a late gallery member joins the original card and an existing selection ac
   await page.getByRole('button', { name: '多选' }).click()
   await page.locator('#card-0 .img').click()
   await page.getByText('整组 2 张').waitFor()
+  await page.getByText('已选 1 项 · 共 2 张').waitFor()
   // The cover and selection count stay the same while the pending copy becomes stale.
   const copy = page.getByRole('button', { name: '复制链接' })
   await copy.click()
@@ -1974,4 +1975,259 @@ test('late frames cannot clear a newer cover or block a healthy prediction', asy
   await afterPaint(page)
   assert.equal(await page.locator('.loading-poster').count(), 1)
   await page.waitForSelector('.clip-spinner')
+})
+
+test('photo hint never describes a gallery on a single image or leaks across posts', async t => {
+  const { page, open } = await albumFixture(t, true)
+  await page.setViewportSize({ width: 320, height: 568 })
+  await open()
+  await page.locator('#card-0 .img').tap()
+  await page.locator('.hint').filter({ hasText: '图集' }).waitFor()
+  await dragViewer(page, [160, 420], [160, 120])
+  await page.waitForSelector('[data-photo][alt="sky0"].visible')
+  assert.equal(await page.locator('.hint').filter({ hasText: '图集' }).count(), 0)
+  await page.goBack()
+  await page.waitForSelector('#card-1 .img:focus')
+})
+
+test('single photos omit gallery instructions on touch and desktop', async t => {
+  for (const touch of [true, false]) {
+    const { page, open } = await fixture(t, undefined, touch)
+    await open()
+    await page.locator('#card-0 .img').click()
+    await page.waitForSelector('[data-photo].visible')
+    assert.doesNotMatch(await page.locator('.hint').innerText(), /图集/)
+  }
+})
+
+test('video hints describe playback instead of gallery swipes', async t => {
+  const { page, open } = await fixture(t, () => [phoneClip('first'), ...rows(40)], true)
+  await page.route('**/*.mp4', () => {})
+  await open()
+  await page.locator('#card-0 .img').tap()
+  await page.locator('.hint').filter({ hasText: '轻点播放或暂停' }).waitFor()
+  assert.doesNotMatch(await page.locator('.hint').innerText(), /图集/)
+})
+
+test('lightbox more menu keeps copy and the original post reachable', async t => {
+  const { page, open } = await fixture(t)
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: value => { window.copied = value } } })
+  })
+  await open()
+  await page.locator('#card-0 .img').click()
+  await page.waitForSelector('[data-photo].visible')
+  await page.getByRole('button', { name: '更多' }).click()
+  await page.getByRole('menuitem', { name: '复制链接' }).click()
+  await page.getByText('已复制链接').waitFor()
+  assert.equal(await page.evaluate(() => window.copied), 'https://images.example/sky0.svg')
+  await page.keyboard.press('c')
+  await page.getByRole('button', { name: '更多' }).click()
+  const post = page.getByRole('menuitem', { name: '在 Reddit 打开原帖' })
+  assert.match(await post.getAttribute('href'), /^https:\/\/www\.reddit\.com\//)
+  await page.keyboard.press('Escape')
+  assert.equal(await page.locator('.more-menu').count(), 0)
+  await page.waitForSelector('[data-photo].visible')
+})
+
+test('a second touch on More closes the lightbox menu', async t => {
+  const { page, open } = await fixture(t, undefined, true)
+  await open()
+  await page.locator('#card-0 .img').tap()
+  await page.waitForSelector('[data-photo].visible')
+  const more = page.getByRole('button', { name: '更多' })
+  await more.tap()
+  await page.locator('.more-menu').waitFor()
+  assert.equal(await more.getAttribute('aria-expanded'), 'true')
+  await more.tap()
+  await page.locator('.more-menu').waitFor({ state: 'detached' })
+  assert.equal(await more.getAttribute('aria-expanded'), 'false')
+  await more.tap()
+  await page.locator('.more-menu').waitFor()
+  await page.locator('[data-photo].visible').tap()
+  await page.locator('.more-menu').waitFor({ state: 'detached' })
+  if (await page.locator('.overlay.chrome-off').count()) await page.locator('[data-photo].visible').tap()
+  await more.tap()
+  await page.locator('.more-menu').waitFor()
+  assert.equal(await more.getAttribute('aria-expanded'), 'true')
+})
+
+test('long album captions show a numeric position without duplicate dots', async t => {
+  const { page, open } = await albumFixture(t, true, () => [
+    colorsAlbum(['red', 'lime', 'blue', 'pink', 'green', 'orange']), ...rows(40)
+  ])
+  await page.setViewportSize({ width: 390, height: 844 })
+  await open()
+  await page.locator('#card-0 .img').tap()
+  await page.getByText('图集 1/6').waitFor()
+  assert.equal(await page.locator('.caption .dots').count(), 0)
+  assert.equal(await page.locator('.caption .counter').innerText(), '帖子 1 / 41+')
+})
+
+test('photo caption anchors survive different titles, metadata, album sizes and reversal', async t => {
+  const album = (name, colors) => {
+    const { data } = colorsAlbum(colors)
+    return { data: { ...data, name: 't3_' + name, url: 'https://www.reddit.com/gallery/' + name } }
+  }
+  const wide = album('lake', ['blue', 'cyan', 'teal'])
+  Object.assign(wide.data, {
+    title: 'NorthernLights'.repeat(16), author: 'mountains'.repeat(8),
+    score: 34567, num_comments: 128, created_utc: 1700000000
+  })
+  const items = [colorsAlbum(), ...rows(1), wide,
+    album('sun', ['red', 'orange', 'gold', 'pink', 'coral', 'brown']), ...rows(40, 'hill')]
+  const { page, open } = await albumFixture(t, true, () => items)
+  await page.setViewportSize({ width: 320, height: 568 })
+  await open()
+  await page.locator('#card-0 .img').tap()
+  const measure = async n => {
+    await page.locator('.caption .counter').filter({ hasText: '帖子 ' + n + ' /' }).waitFor()
+    return page.locator('.overlay .caption').evaluate(el => {
+      const rect = selector => el.querySelector(selector)?.getBoundingClientRect()
+      const album = rect('.album'), counter = rect('.counter'), dots = rect('.dots')
+      const meta = rect('.meta')
+      const sameRow = box => !box || (box.top < counter.bottom && box.bottom > counter.top && box.right <= counter.left)
+      return {
+        post: [counter.right, counter.bottom],
+        album: album && [album.left, album.bottom],
+        dots: dots && [dots.x + dots.width / 2, dots.y + dots.height / 2],
+        titleAbove: !rect('.title') || rect('.title').bottom <= counter.top + 1,
+        metadataFits: sameRow(meta) && sameRow(album),
+        dotsAbove: !dots || dots.bottom <= rect('.title').top + 1,
+        overflow: el.scrollWidth > el.clientWidth
+      }
+    })
+  }
+  for (const [width, height] of [[320, 568], [667, 320], [900, 650]]) {
+    await page.setViewportSize({ width, height })
+    const first = await measure(1)
+    await page.keyboard.press('ArrowRight')
+    await page.getByText('图集 2/2').waitFor()
+    assert.deepEqual(await measure(1), first)
+    await page.keyboard.press('ArrowLeft')
+    await page.getByText('图集 1/2').waitFor()
+    const samples = []
+    for (const n of [2, 3, 4, 3, 2, 1]) {
+      await page.keyboard.press(samples.length >= 3 ? 'ArrowUp' : 'ArrowDown')
+      samples.push(await measure(n))
+    }
+    for (const sample of samples) {
+      assert.deepEqual(sample.post, first.post)
+      assert.equal(sample.overflow, false)
+      assert.equal(sample.titleAbove, true)
+      if (sample.album) assert.deepEqual(sample.album, first.album)
+      if (sample.dots) {
+        assert.ok(Math.abs(sample.dots[0] - width / 2) < 2, String(sample.dots[0]))
+        assert.equal(sample.dotsAbove, true)
+      }
+      assert.ok(sample.metadataFits)
+    }
+    assert.equal(samples[0].album, undefined)
+    assert.equal(samples[1].dots[0], width / 2)
+    assert.equal(samples[2].dots, undefined)
+  }
+  const before = await measure(1)
+  await page.touchscreen.tap(450, 325)
+  await page.waitForSelector('.overlay.chrome-off .caption.concealed')
+  assert.equal(await page.locator('.overlay .caption').evaluate(el => getComputedStyle(el).opacity), '0')
+  await page.touchscreen.tap(450, 325)
+  await page.waitForSelector('.overlay:not(.chrome-off) .caption:not(.concealed)')
+  assert.deepEqual(await measure(1), before)
+})
+
+test('photo and video lightboxes keep the same post information layout', async t => {
+  const photo = rows(1)[0]
+  Object.assign(photo.data, {
+    title: 'NorthernLightsFromTheArcticCircle'.repeat(4),
+    author: 'ada', score: 1200, num_comments: 34, created_utc: 1700000000
+  })
+  const clip = { data: { ...photo.data, name: 't3_clip', title: photo.data.title, url: 'https://images.example/clip.mp4' } }
+  const { page, open } = await fixture(t, () => [photo, clip, ...rows(20)], true)
+  await page.route('**/clip.mp4', route => route.fulfill({ path: 'tests/browser/green.mp4', contentType: 'video/mp4' }))
+  await page.setViewportSize({ width: 390, height: 844 })
+  await open()
+  await page.locator('#card-0 .img').tap()
+  await page.locator('.caption .counter').filter({ hasText: '帖子 1 /' }).waitFor()
+  const photoInfo = await page.locator('.overlay .caption').evaluate(el => {
+    const title = el.querySelector('.title').getBoundingClientRect()
+    const counter = el.querySelector('.counter').getBoundingClientRect()
+    const meta = el.querySelector('.meta').getBoundingClientRect()
+    return {
+      title: el.querySelector('.title').textContent,
+      meta: el.querySelector('.meta').textContent.replace(/\s+/g, ' ').trim(),
+      counter: el.querySelector('.counter').textContent,
+      lines: getComputedStyle(el.querySelector('.title')).webkitLineClamp,
+      left: title.left, right: counter.right,
+      stacked: meta.bottom <= counter.top,
+      height: el.getBoundingClientRect().height
+    }
+  })
+  assert.equal(photoInfo.lines, '2')
+  assert.match(photoInfo.meta, /u\/ada/)
+  assert.match(photoInfo.meta, /1200/)
+  assert.match(photoInfo.meta, /34/)
+  await page.keyboard.press('ArrowDown')
+  await page.locator('.dock .counter').filter({ hasText: '帖子 2 /' }).waitFor()
+  await page.waitForFunction(() => document.querySelector('video')?.duration > 0)
+  assert.equal(await page.locator('.overlay .caption').count(), 0)
+  const videoInfo = await page.locator('.dock .story').evaluate(el => {
+    const title = el.querySelector('.title').getBoundingClientRect()
+    const counter = el.querySelector('.counter').getBoundingClientRect()
+    const meta = el.querySelector('.meta').getBoundingClientRect()
+    return {
+      title: el.querySelector('.title').textContent,
+      meta: el.querySelector('.meta').textContent.replace(/\s+/g, ' ').trim(),
+      counter: el.querySelector('.counter').textContent,
+      lines: getComputedStyle(el.querySelector('.title')).webkitLineClamp,
+      left: title.left, right: counter.right,
+      stacked: meta.bottom <= counter.top,
+      height: el.getBoundingClientRect().height,
+      overflow: el.scrollWidth > el.clientWidth + 1
+    }
+  })
+  assert.equal(videoInfo.title, photoInfo.title)
+  assert.equal(videoInfo.meta, photoInfo.meta)
+  assert.equal(videoInfo.counter, photoInfo.counter.replace('帖子 1 /', '帖子 2 /'))
+  assert.equal(videoInfo.lines, '2')
+  assert.equal(photoInfo.stacked, false)
+  assert.equal(videoInfo.stacked, false)
+  assert.ok(photoInfo.height < 120, String(photoInfo.height))
+  assert.ok(videoInfo.height < 80, String(videoInfo.height))
+  assert.equal(videoInfo.overflow, false)
+  assert.ok(Math.abs(videoInfo.left - photoInfo.left) < 2, videoInfo.left + ' vs ' + photoInfo.left)
+  assert.ok(Math.abs(videoInfo.right - photoInfo.right) < 2, videoInfo.right + ' vs ' + photoInfo.right)
+  await page.setViewportSize({ width: 1280, height: 800 })
+  await page.locator('.dock .counter').filter({ hasText: '帖子 2 /' }).waitFor()
+  const wide = await page.evaluate(() => {
+    const photo = document.querySelector('.overlay .caption .counter')
+    const video = [...document.querySelectorAll('.overlay .story')].find(node => node.getBoundingClientRect().height > 0)
+    return {
+      photo: photo?.getBoundingClientRect().right,
+      video: video.querySelector('.counter').getBoundingClientRect().right,
+      left: video.querySelector('.title').getBoundingClientRect().left
+    }
+  })
+  assert.equal(wide.photo, undefined)
+  assert.ok(Math.abs(wide.video - (1280 - 16)) < 2, String(wide.video))
+  assert.ok(Math.abs(wide.left - 16) < 2, String(wide.left))
+  await page.setViewportSize({ width: 844, height: 390 })
+  await page.locator('.dock .counter').filter({ hasText: '帖子 2 /' }).waitFor()
+  const land = await page.locator('.dock .story').evaluate(el => ({
+    left: el.querySelector('.title').getBoundingClientRect().left,
+    right: el.querySelector('.counter').getBoundingClientRect().right
+  }))
+  assert.ok(Math.abs(land.left - 16) < 2, String(land.left))
+  assert.ok(Math.abs(land.right - (844 - 16)) < 2, String(land.right))
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.locator('.dock .counter').filter({ hasText: '帖子 2 /' }).waitFor()
+  const rail = await page.locator('.dock .scrub').boundingBox()
+  await page.mouse.move(rail.x + 40, rail.y + rail.height / 2)
+  await page.mouse.down()
+  await page.waitForFunction(() => getComputedStyle(document.querySelector('.dock .story')).opacity === '0')
+  await page.mouse.up()
+  await page.waitForFunction(() => getComputedStyle(document.querySelector('.dock .story')).opacity === '1')
+  await page.locator('.overlay').focus()
+  await page.keyboard.press('ArrowUp')
+  await page.locator('.caption .counter').filter({ hasText: '帖子 1 /' }).waitFor()
+  assert.equal(await page.locator('.caption .counter').innerText(), photoInfo.counter)
 })

@@ -2,12 +2,13 @@
   import type { Snippet } from 'svelte'
   import Play from '~icons/mdi/play'
   import Pause from '~icons/mdi/pause'
+  import PostInfo from './lightbox/PostInfo.svelte'
   import { beginDrag, moveDrag } from '@utils/videoScrub'
+  import type { Post } from '@utils/feed/model'
 
   interface Props {
     controls?: Snippet
-    title: string
-    author?: string
+    current: Post
     index: number
     count: number
     done: boolean
@@ -27,7 +28,7 @@
   }
 
   let {
-    controls, title, author, index, count, done, time, duration, paused, hidden, clean, seeking, waiting,
+    controls, current, index, count, done, time, duration, paused, hidden, clean, seeking, waiting,
     onbegin, onend, onfollow, onseek, ontoggle, onwake
   }: Props = $props()
 
@@ -135,20 +136,20 @@
 
 <div class="dock" inert={clean} class:quiet class:pointer-focus={pointerFocus} class:active={preview !== null}
     style:--position={position * 100 + '%'} onfocusin={onwake}>
-  <div class="details" class:compact={!!controls} class:off={preview !== null}>
-    <button type="button" aria-label={paused ? '播放' : '暂停'} onclick={ontoggle}>
-      {#if paused}<Play />{:else}<Pause />{/if}
-    </button>
-    <div class="credit">
-      <strong>{title}</strong>
-      <span>{author ? author + ' · ' : ''}{index + 1}/{count}{done ? '' : '+'}</span>
-    </div>
-    <span class="time">{clock(time)} <span>/ {ready ? clock(Math.round(duration)) : '--:--'}</span></span>
-    {#if controls}
-      <div class="playback-tools">{@render controls()}</div>
-    {/if}
+  <div class="story" class:off={preview !== null}>
+    <PostInfo {current} gallery={null} number={index + 1} {count} {done} />
   </div>
-  <div class="scrub" bind:this={rail}
+  <div class="tools">
+    <div class="details" class:compact={!!controls} class:off={preview !== null}>
+      <button type="button" aria-label={paused ? '播放' : '暂停'} onclick={ontoggle}>
+        {#if paused}<Play />{:else}<Pause />{/if}
+      </button>
+      <span class="time">{clock(time)} <span>/ {ready ? clock(Math.round(duration)) : '--:--'}</span></span>
+      {#if controls}
+        <div class="playback-tools">{@render controls()}</div>
+      {/if}
+    </div>
+    <div class="scrub" bind:this={rail}
     role="slider" tabindex={ready ? 0 : -1} aria-label="播放进度"
     aria-valuemin="0" aria-valuemax={ready ? duration : 0}
     aria-valuenow={ready ? position * duration : 0}
@@ -175,6 +176,7 @@
         {/if}
       </div>
     {/if}
+    </div>
   </div>
 </div>
 
@@ -183,10 +185,8 @@
     --bottom: env(safe-area-inset-bottom, 0px);
     position: absolute;
     bottom: var(--bottom);
-    left: calc(18px + env(safe-area-inset-left, 0px));
-    right: calc(18px + env(safe-area-inset-right, 0px));
-    max-width: 900px;
-    margin: auto;
+    left: 0;
+    right: 0;
     color: white;
     line-height: 1.25;
     user-select: none;
@@ -199,9 +199,24 @@
       content: '';
       position: absolute;
       inset: -70px -100vw calc(-1 * var(--bottom));
-      background: linear-gradient(transparent, rgb(0 0 0 / 76%));
+      background: linear-gradient(transparent, rgb(0 0 0 / 62%) 70px, rgb(0 0 0 / 76%));
     }
     &.quiet:is(:not(:focus-within), .pointer-focus)::before { opacity: 0; }
+  }
+  .story {
+    position: relative;
+    box-sizing: border-box;
+    margin: 0 0 0.35rem;
+    padding: 0 calc(1rem + max(env(safe-area-inset-left), env(safe-area-inset-right)));
+    color: #fff;
+    text-shadow: 0 1px 3px rgb(0 0 0 / 75%);
+    transition: opacity 120ms;
+    &.off, .quiet:is(:not(:focus-within), .pointer-focus) & { opacity: 0; }
+  }
+  .tools {
+    position: relative;
+    width: min(900px, calc(100% - 36px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px)));
+    margin: 0 auto;
   }
   .details {
     position: relative;
@@ -210,6 +225,7 @@
     align-items: center;
     margin: 0 0 -6px -9px;
     transition: opacity 120ms;
+    .time { margin-left: auto; }
     &.off, .quiet:is(:not(:focus-within), .pointer-focus) & {
       opacity: 0;
       button { pointer-events: none; }
@@ -219,8 +235,7 @@
     display: grid;
     grid-template-columns: 44px minmax(0, 1fr) auto;
     gap: 0 4px;
-    .credit { grid-area: 1 / 1 / 2 / -1; margin: 0 0 4px 9px; }
-    .time { font-variant-numeric: tabular-nums; }
+    .time { margin-left: 0; font-variant-numeric: tabular-nums; }
     &.off .playback-tools,
     .quiet:is(:not(:focus-within), .pointer-focus) & .playback-tools { visibility: hidden; }
   }
@@ -244,20 +259,8 @@
     pointer-events: auto;
     &:hover { background: rgb(255 255 255 / 14%); }
   }
-  .credit {
-    flex: 1;
-    min-width: 0;
-    font-size: 15px;
-    strong, span {
-      display: block;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
-    }
-    span { margin-top: 3px; color: #ccc; font-size: 12px; }
-  }
   .time { font-size: 13px; white-space: nowrap; }
-  .time span, .preview strong span { color: #bbb; }
+  .time span, .preview strong span { color: #eee; }
   .scrub {
     position: relative;
     display: flex;

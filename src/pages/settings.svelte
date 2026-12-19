@@ -10,6 +10,29 @@
     writePreference(GALLERY_MODE, value ? 'expanded' : 'collapsed')
   }
 
+  let schemeGroup: HTMLDivElement
+
+  function moveChoice(event: KeyboardEvent & { currentTarget: HTMLButtonElement }) {
+    if (event.altKey || event.ctrlKey || event.metaKey || event.isComposing) return
+    const keys = ['ArrowLeft', 'ArrowUp', 'ArrowRight', 'ArrowDown', 'Home', 'End']
+    if (!keys.includes(event.key)) return
+    const group = event.currentTarget.parentElement
+    if (!group) return
+    const choices = Array.from(group.querySelectorAll<HTMLButtonElement>('[role="radio"]'))
+    const step = event.key === 'ArrowLeft' || event.key === 'ArrowUp' ? -1 : 1
+    const index = (choices.indexOf(event.currentTarget) + step + choices.length) % choices.length
+    const next = event.key === 'Home' ? choices[0] : event.key === 'End' ? choices.at(-1) : choices[index]
+    event.preventDefault()
+    next?.focus()
+    if (next !== event.currentTarget) next?.click()
+  }
+
+  function reset() {
+    theme.reset()
+    setGallery(false)
+    schemeGroup.querySelector('button')?.focus()
+  }
+
   const schemes: { value: Scheme; label: string }[] = [
     { value: 'system', label: '跟随系统' },
     { value: 'dark', label: '深色' },
@@ -28,16 +51,18 @@
   const isDefault = $derived(scheme === 'system' && selected === 'rose' && !customAccent && !expanded)
 </script>
 
-<svelte:head><title>外观 · RMatrix</title></svelte:head>
+<svelte:head><title>外观与浏览 · RMatrix</title></svelte:head>
 
 <main>
   <section>
     <h2>配色模式</h2>
-    <div class="segmented" role="radiogroup">
+    <div class="segmented" role="radiogroup" aria-label="配色模式" bind:this={schemeGroup}>
       {#each schemes as option (option.value)}
         <button
           type="button"
           role="radio"
+          onkeydown={moveChoice}
+          tabindex={scheme === option.value ? 0 : -1}
           aria-checked={scheme === option.value}
           class:active={scheme === option.value}
           onclick={() => theme.setScheme(option.value)}>{option.label}</button
@@ -55,6 +80,7 @@
           type="button"
           class="swatch"
           data-accent={accent}
+          aria-pressed={!customAccent && selected === accent}
           class:active={!customAccent && selected === accent}
           onclick={() => theme.setAccent(accent)}
         >
@@ -83,24 +109,28 @@
     <p class="hint">{expanded ? '每张图片单独展示，可以逐张多选。' : '只显示首图，多选时选中整组。'}</p>
     <div class="segmented gallery" role="radiogroup" aria-label="图集展示">
       <button type="button" role="radio" aria-checked={!expanded} class:active={!expanded}
+        tabindex={expanded ? -1 : 0} onkeydown={moveChoice}
         onclick={() => setGallery(false)}>折叠图集</button>
       <button type="button" role="radio" aria-checked={expanded} class:active={expanded}
+        tabindex={expanded ? 0 : -1} onkeydown={moveChoice}
         onclick={() => setGallery(true)}>展开图集</button>
     </div>
   </section>
 
   <section class="preview">
-    <h2>预览</h2>
-    <div class="sample">
-      <span class="pill on">最佳</span>
-      <span class="pill">热门</span>
-      <span class="pill">新</span>
-      <span class="spinner rm-spinner"></span>
+    <h2>外观预览</h2>
+    <div class="sample" aria-hidden="true">
+      <div class="tiles" class:expanded>
+        {#each [1, 2, 3] as index}
+          <span class="tile">{index}</span>
+        {/each}
+      </div>
+      <span>{expanded ? '3 张独立图片' : '1 组 · 3 张图片'}</span>
     </div>
   </section>
 
   {#if !isDefault}
-    <button type="button" class="reset" onclick={() => { theme.reset(); setGallery(false) }}>恢复默认</button>
+    <button type="button" class="reset" onclick={reset}>恢复默认</button>
   {/if}
 </main>
 
@@ -133,7 +163,7 @@
     border-radius: 999px;
     background: var(--surface-2);
     button {
-      height: 2.5rem;
+      min-height: 2.75rem;
       border: 0;
       border-radius: 999px;
       background: transparent;
@@ -210,31 +240,43 @@
 
   .sample {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: 0.4rem;
+    gap: 1rem;
     padding: 1rem;
     border-radius: var(--radius-m);
     background: var(--surface-1);
-  }
-  .pill {
-    height: 2.1rem;
-    display: inline-flex;
-    align-items: center;
-    padding: 0 0.95rem;
-    border-radius: 999px;
-    background: var(--surface-2);
-    color: var(--muted-color);
     font-size: 0.88rem;
     font-weight: 600;
-    &.on {
-      background: var(--accent-gradient);
-      color: var(--on-accent);
+  }
+  .tiles {
+    display: grid;
+    gap: 4px;
+    grid-auto-flow: column;
+    &:not(.expanded) {
+      padding-right: 16px;
+      .tile {
+        grid-area: 1 / 1;
+        &:first-child { z-index: 2; }
+        &:nth-child(2) { z-index: 1; transform: translateX(8px) scale(0.9); }
+        &:last-child { transform: translateX(16px) scale(0.8); }
+      }
     }
   }
-  .spinner {
-    margin-left: auto;
+  .tile {
+    display: grid;
+    place-items: center;
+    width: 2.25rem;
+    height: 2.75rem;
+    border-radius: 6px;
+    border: 1px solid var(--surface-1);
+    background: var(--accent-color);
+    color: var(--on-solid-accent);
+    &:nth-child(2) { background: color-mix(in srgb, var(--accent-color) 78%, var(--foreground-color)); }
+    &:last-child { background: var(--foreground-color); color: var(--background-color); }
   }
   .reset {
+    min-height: 2.75rem;
     align-self: center;
     border: 0;
     border-radius: 999px;

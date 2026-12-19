@@ -2,6 +2,7 @@
   // icons
   import ArrowBack from '~icons/mdi/arrow-left'
   import Search from '~icons/mdi/magnify'
+  import Close from '~icons/mdi/close'
 
   // components
   import AppBar from './AppBar.svelte'
@@ -14,11 +15,17 @@
   }
 
   let { query = $bindable(), subreddit, onsubmit, oncancel }: Props = $props()
+  let field: HTMLInputElement
 
   function handleSearch(e: KeyboardEvent) {
     if (e.isComposing || e.keyCode === 229) return
     if (e.key === 'Escape') oncancel()
     else if (e.key === 'Enter') onsubmit(query)
+  }
+
+  function clearQuery() {
+    query = ''
+    field.focus()
   }
 </script>
 
@@ -39,6 +46,8 @@
       <Search />
       <input
         id="searchbar"
+        bind:this={field}
+        aria-label={`在 r/${subreddit} 中搜索`}
         type="search"
         enterkeyhint="search"
         autocomplete="off"
@@ -46,7 +55,15 @@
         bind:value={query}
         placeholder={`在 r/${subreddit} 中搜索`}
       />
+      {#if query}
+        <button type="button" class="clear" aria-label="清除搜索词" onclick={clearQuery}>
+          <Close />
+        </button>
+      {/if}
     </label>
+  {/snippet}
+  {#snippet actions()}
+    <button type="button" class="go" disabled={!query.trim()} onclick={() => onsubmit(query)}>搜索</button>
   {/snippet}
 </AppBar>
 
@@ -56,9 +73,9 @@
     display: flex;
     align-items: center;
     gap: 0.5rem;
-    height: 2.5rem;
-    margin-right: 0.5rem;
-    padding: 0 0.9rem;
+    height: 2.75rem;
+    margin-right: 0.35rem;
+    padding: 0 0.15rem 0 0.9rem;
     border-radius: 999px;
     background: var(--surface-2);
     color: var(--muted-color);
@@ -78,6 +95,32 @@
     font-weight: 500;
     &::-webkit-search-cancel-button {
       -webkit-appearance: none;
+    }
+  }
+  .clear {
+    display: grid;
+    place-items: center;
+    width: 2.75rem;
+    height: 2.75rem;
+    border: 0;
+    border-radius: 50%;
+    background: transparent;
+    color: var(--muted-color);
+    cursor: pointer;
+  }
+  .go {
+    min-height: 44px;
+    border: 0;
+    border-radius: 999px;
+    padding: 0 0.9rem;
+    background: var(--accent-gradient);
+    color: var(--on-accent);
+    font-size: 0.9rem;
+    font-weight: 600;
+    cursor: pointer;
+    &:disabled {
+      opacity: 0.45;
+      cursor: default;
     }
   }
 </style>

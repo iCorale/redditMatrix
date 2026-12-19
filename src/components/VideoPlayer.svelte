@@ -454,7 +454,7 @@
   </div>
 {:else if videoUrl}
   {#key current.id}
-    <VideoTimeline {controls} {clean} bind:this={timeline} title={current.title} author={current.author}
+    <VideoTimeline {controls} {clean} bind:this={timeline} {current}
       index={currentIndex} {count} {done} time={displayTime} {duration} {paused}
       {hidden} seeking={seekTarget !== null} waiting={seekDelayed}
       onbegin={beginTimelineDrag} onfollow={followFrame}

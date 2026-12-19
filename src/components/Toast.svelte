@@ -1,11 +1,9 @@
 <script lang="ts">
   import { reducedMotion } from '@utils/motion'
-  import { onDestroy } from 'svelte'
   import { fly } from 'svelte/transition'
-  import { currentToast, dismissToast, runToastAction } from '@store/toast.svelte'
+  import { currentToast, runToastAction } from '@store/toast.svelte'
 
   const toast = $derived(currentToast())
-  onDestroy(dismissToast)
 </script>
 
 {#each toast ? [toast] : [] as item (item.id)}
@@ -27,9 +25,11 @@
     display: flex;
     align-items: center;
     gap: 0.9rem;
+    box-sizing: border-box;
+    width: max-content;
     max-width: calc(100vw - 2rem);
     padding: 0.7rem 0.7rem 0.7rem 1.1rem;
-    border-radius: 999px;
+    border-radius: 20px;
     background: color-mix(in srgb, var(--glass-tint) 82%, transparent);
     border: 1px solid var(--glass-line);
     box-shadow: 0 12px 36px rgb(var(--shadow-color) / 0.35);
@@ -37,14 +37,15 @@
     -webkit-backdrop-filter: blur(24px) saturate(1.8);
     color: var(--foreground-color);
     font-size: 0.9rem;
-    white-space: nowrap;
+    overflow-wrap: anywhere;
+    line-height: 1.45;
   }
   span {
-    overflow: hidden;
-    text-overflow: ellipsis;
+    min-width: 0;
     padding-right: 0.4rem;
   }
   button {
+    min-height: 44px;
     flex: none;
     border: 0;
     border-radius: 999px;
