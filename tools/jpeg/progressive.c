@@ -129,6 +129,7 @@ static boolean output_mcu(j_decompress_ptr out, JBLOCKROW *blocks) {
       if (c->resume) {
         for (unsigned i = 0; i < p->count; i++)
           p->scans[i]->restart = resume_scan(&p->scans[i]->jpeg, c->y - 1, i);
+        c->resumed_rows = c->y;
         c->resume = FALSE;
       }
       read_row(out, p);
@@ -149,7 +150,7 @@ static boolean output_mcu(j_decompress_ptr out, JBLOCKROW *blocks) {
   return TRUE;
 }
 
-void start_progressive(j_decompress_ptr j, const unsigned char *file) {
+Cursor *start_progressive(j_decompress_ptr j, const unsigned char *file) {
   if (!j->progressive_mode || j->arith_code || j->num_components > 3 ||
       (j->num_components == 1 && (j->max_h_samp_factor != 1 || j->max_v_samp_factor != 1)))
     abort();
@@ -183,7 +184,9 @@ void start_progressive(j_decompress_ptr j, const unsigned char *file) {
   p->row = calloc(j->MCUs_per_row * stride, sizeof(JBLOCK));
   if (!p->row) abort();
   p->indexed = prepare_index(file, j->MCU_rows_in_scan, p->count);
+  p->cursor.available = index_rows.ready;
   j->entropy->decode_mcu = output_mcu;
+  return p->indexed ? &p->cursor : NULL;
 }
 
 void finish_progressive(j_decompress_ptr j) {

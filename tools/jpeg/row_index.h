@@ -10,7 +10,7 @@ typedef struct {
 } Checkpoint;
 
 typedef struct {
-  unsigned x, y;
+  unsigned x, y, resumed_rows, available;
   boolean resume;
 } Cursor;
 

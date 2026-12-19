@@ -6,12 +6,12 @@ import { WASI } from 'node:wasi'
 // 37 x 31 greyscale gradient. Odd edges exercise MCU alignment and rounding.
 const source = Buffer.from('/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAQDAwMDAgQDAwMEBAQFBgoGBgUFBgwICQcKDgwPDg4MDQ0PERYTDxAVEQ0NExoTFRcYGRkZDxIbHRsYHRYYGRj/wAALCAAfACUBAREA/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/9oACAEBAAA/APn34eeFP9V+79O1fWHw88Kf6r936dqs/tL/ABYm+E/wvtfBXhW7uLXxj4kiPlXlnOiS6Zaq6iSYjl1aQb442AXkSMrq0QB+WPh54U/1X7v07V9QeF/Cn/EmH7v07V578PPCn+q/d+navpC1uND+Hnw41Xxt4kfydM0i0a6mwyK8m0fLHHvZVMjttRFJG5mUd6+CdZ8TeIvjD8XNR8c+IpLhmupStnZyyiRbC1DExWyEKo2oGxkKNzFnI3MxPvHw88Kf6r936dq+oPC/hT/iTD936dq89+HnhT/Vfu/TtXgH7XXxKt/GHjuy+D3h4b9M8NXf2jU7lXikjub4xhVRCoLL5CvKjfMMu7qyDy1Y4Hw88Kf6r936dq+sPh54U/1X7v07V8ofH79oXxf4v+LE+m/C7xj4g8P+GdC36fFLo+qGBNTmV2El1vtyN8bYURgs42oHG0yMo+nPjb471H4J/s4z+JPDyKuv6hdxaTplw0KzR200iu7SurMB8sUUpXhhv2blZd1fEHw88MJ+6+Ve1fWHw88MJ+6+Ve1aP7TXxN1H4RfBrT/D3hhr6z8R+K/Nt7TVbSRY/sEMJiM7hjlvMZZVRdoBXezh1ZFDfIHhfwwn9jD5V7V//9k=', 'base64')
 
-async function codec() {
+async function codec(patch_phase = () => {}) {
   const wasi = new WASI({ version: 'preview1' })
   const binary = await readFile(new URL('../../src/utils/photo/jpeg.wasm', import.meta.url))
   const { instance } = await WebAssembly.instantiate(binary, {
     ...wasi.getImportObject(),
-    env: { emscripten_notify_memory_growth() {} }
+    env: { emscripten_notify_memory_growth() {}, patch_phase }
   })
   wasi.initialize(instance)
   return instance.exports
@@ -73,9 +73,38 @@ test('progressive crops preserve sequential pixels through refinement and restar
 
   // Pan back and forth, changing zoom levels while reusing the same row index.
   for (const bytes of [sequential, progressive]) {
-    const worker = await codec()
+    const events = []
+    const worker = await codec((phase, value) => events.push([phase, value]))
     const input = worker.malloc(bytes.length)
     new Uint8Array(worker.memory.buffer, input, bytes.length).set(bytes)
+    // A strip must match a full decode even when its new boundary bisects
+    // a chroma sample or lands exactly on an MCU column.
+    const full = worker.decode_patch(input, bytes.length, 37, 51, 1, 0, 0, 37, 51, 37, 51)
+    for (const x of [0, 1, 14, 15, 16, 17, 31, 32, 35]) {
+      for (const w of [1, 2, 37 - x]) for (const y of [0, 15, 16, 17, 31, 32, 33, 49, 50]) {
+        const h = Math.min(23, 51 - y)
+        const tile = worker.decode_patch(input, bytes.length, 37, 51, 1, x, y, w, h, w, h)
+        for (let row = 0; row < h; row++) {
+          const pixels = start => new Uint8Array(worker.memory.buffer, start, w * 4)
+          assert.deepEqual(pixels(tile + row * w * 4), pixels(full + ((y + row) * 37 + x) * 4), JSON.stringify({ x, y, w, row }))
+        }
+        worker.free(tile)
+      }
+    }
+    worker.free(full)
+    // The checkpoint is shared across sampling levels. Seek backwards to
+    // every sampled row, including the rows needing upsampler context.
+    for (const d of [4, 2, 1]) {
+      const w = Math.ceil(37 / d), h = Math.ceil(51 / d)
+      const reference = worker.decode_region(input, bytes.length, 37, 51, d, 0, 0, w, h, 1)
+      const row = ptr => new Uint8Array(worker.memory.buffer, ptr, w * 4)
+      for (let y = h - 1; y >= 0; y--) {
+        const strip = worker.decode_patch(input, bytes.length, 37, 51, d, 0, y, w, 1, w, 1)
+        assert.deepEqual(row(strip), row(reference + y * w * 4), JSON.stringify({ d, y }))
+        worker.free(strip)
+      }
+      worker.free(reference)
+    }
     for (const [d, y] of [[2, 0], [1, 36], [4, 4], [1, 17], [2, 20], [1, 45]]) {
       const args = [input, bytes.length, 37, 51, d, 2, y, 7, 6]
       const expected = worker.decode_region(...args, 1)
@@ -85,5 +114,19 @@ test('progressive crops preserve sequential pixels through refinement and restar
       worker.free(actual)
       worker.free(expected)
     }
+    assert.deepEqual(events, [])
+    // A fresh decoder, a horizontal pan at the same row, then a return to the top.
+    const fresh = await codec((phase, value) => events.push([phase, value]))
+    const ptr = fresh.malloc(bytes.length)
+    new Uint8Array(fresh.memory.buffer, ptr, bytes.length).set(bytes)
+    for (const [x, y] of [[2, 40], [12, 40], [12, 0]]) {
+      fresh.free(fresh.decode_patch(ptr, bytes.length, 37, 51, 1, x, y, 7, 6, 7, 6, 1))
+    }
+    assert.deepEqual(events.slice(0, 3), [[0, 40], [1, 0], [2, 0]])
+    assert.deepEqual(events.slice(3, 5), [[0, 40], [1, 0]])
+    assert.deepEqual(events[5], [2, 32])
+    assert.deepEqual(events.slice(6), [[0, 0], [1, 0], [2, 0]])
+    fresh.free(fresh.decode_patch(ptr, bytes.length, 37, 51, 8, 0, 2, 3, 3, 3, 3, 1))
+    assert.deepEqual(events.at(-1), [2, -1])
   }
 })

@@ -175,6 +175,23 @@ test('a card keeps a screen-sized sample of a large original', () => {
   assert.equal(grid.overviewDenominator(12000, 9000), 8)
 })
 
+test('overlap strips cover every newly exposed pixel exactly once in either direction', () => {
+  const from = { x: 100, y: 200, width: 17, height: 13, outputWidth: 17, outputHeight: 13, denominator: 1 }
+  for (const dx of [-16, -3, 0, 5, 16]) for (const dy of [-12, -4, 0, 1, 12]) {
+    if (!dx && !dy) continue
+    const next = { ...from, x: from.x + dx, y: from.y + dy }
+    const strips = viewport.exposed(from, next)
+    assert.equal(viewport.patchBytes({ ...next, strips }), 4 * (17 * 13 - (17 - Math.abs(dx)) * (13 - Math.abs(dy))))
+    for (let y = 0; y < 13; y++) for (let x = 0; x < 17; x++) {
+      const inside = x + dx >= 0 && x + dx < 17 && y + dy >= 0 && y + dy < 13
+      const copies = strips.filter(s => x >= s.x && x < s.x + s.width && y >= s.y && y < s.y + s.height)
+      assert.equal(copies.length, inside ? 0 : 1)
+    }
+  }
+  for (const change of [{ x: 117 }, { y: 187 }, { x: 101.5 }, { denominator: 2 }, { outputHeight: 12 }, { width: 18 }])
+    assert.equal(viewport.exposed(from, { ...from, x: 101, ...change }), undefined)
+})
+
 test('a large portrait fills a 3x display without lowering the JPEG sampling level', () => {
   const view = { left: 0, top: 0, right: 390, bottom: 844, width: 390, height: 844 }
   const image = { left: -293, top: -228, right: 682, bottom: 1072, width: 975, height: 1300 }
@@ -828,6 +845,33 @@ test('warmed overviews share the idle file budget without dropping active detail
   assert.equal(cache.entries.get('near').original.size, 15)
   assert.equal(cache.entries.get('old').original, undefined)
   assert.equal(cache.entries.get('old').result.src, 'old')
+})
+
+test('a warmed next photo keeps its original ahead of later speculative files within the same budget', async () => {
+  const { createPhotoCache } = await server.ssrLoadModule('/src/utils/photo/cache.ts')
+  const cache = createPhotoCache(24)
+  const bytes = size => new Blob([new Uint8Array(size)])
+  const next = cache.recentEntry('next')
+  next.result = { kind: 'large', src: 'next' }
+  next.original = bytes(10)
+  next.listeners.set(() => {}, 2.9)
+  next.warmers = 1
+  const back = cache.recentEntry('back')
+  back.result = { kind: 'large', src: 'back' }
+  back.original = bytes(15)
+  back.listeners.set(() => {}, 1.9)
+  back.warmers = 1
+  cache.recentEntry('later').cached = { file: bytes(9) }
+  cache.trim()
+  assert.equal(next.original?.size, 10)
+  assert.equal(back.original, undefined)
+  assert.equal(back.result.src, 'back')
+  assert.equal(cache.entries.get('later').cached.file.size, 9)
+  next.listeners.clear()
+  next.warmers = 0
+  cache.recentEntry('newer').cached = { file: bytes(12) }
+  cache.trim()
+  assert.equal(next.original, undefined)
 })
 
 test('a gallery reversal keeps overlapping transfers and cancels the old direction before another file starts', async t => {

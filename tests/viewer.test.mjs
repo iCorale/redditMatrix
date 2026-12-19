@@ -74,11 +74,12 @@ test('an image sample records how far preparation got and where the time went', 
 
   const base = { kind: 'image', prepared: false, spinner: true, longFrames: 0, worstFrame: 0, stalls: 0 }
   const samples = [
-    { ...base, stage: 'download', received: 25, warmed: 1200, content: 3400, frame: 3400, ...outcome, details: [820, 1400, 300], detailPath: 'region' },
+    { ...base, stage: 'download', received: 25, warmed: 1200, content: 3400, frame: 3400, ...outcome,
+      details: [820, 1400, 300].map(ms => ({ ms, path: 'region' })) },
     { ...base, stage: 'idle', content: 6500, frame: 6500, size: 9.8, pixels: 24, format: 'pjpg', download: 6000, decode: 400 },
     { ...base, prepared: true, spinner: false, stage: 'ready', content: 0, frame: 0 },
     { ...base, stage: 'download', warmed: 800, content: 2700, frame: 2700, ...direct },
-    { ...base, stage: 'decode', warmed: 900, content: 4100, frame: 4100, ...fallback, details: [2600], detailPath: 'browser' }
+    { ...base, stage: 'decode', warmed: 900, content: 4100, frame: 4100, ...fallback, details: [{ ms: 2600, path: 'browser' }] }
   ]
   assert.equal(describeSample(samples[0]), '图片 未备 下载中 25%·1200 见 3400 图 3400 原文件 5.2MB·12.2MP·jpg 下 3100 '
     + '解 250（等 10 载 12 算 181 编 30） 细节 分块 首 820 慢 1400 共 3 转圈')
@@ -91,6 +92,23 @@ test('an image sample records how far preparation got and where the time went', 
       + '解码 分块 1 浏览器 2（分块失败 1），分块 等 10/10 算 181/181，直读失败 network·reddit 1，浏览器 2500/2500，'
       + '细节首块 820/2600，最慢 1400/2600，转圈 4，长帧 0，卡 0'
   ])
+})
+
+test('copied detail timings separate seeking from decoding and keep browser fallback distinct', async () => {
+  const { diagnosticsReport } = await server.ssrLoadModule('/src/utils/viewer/diagnostics.ts')
+  const patch = { ms: 745, fit: false, scale: 0.125, denominator: 8, x: 0.48, y: 0.823, path: 'region',
+    cached: false, read: 45, worker: 690, draw: 10,
+    work: { load: 20, decode: 620, encode: 12, jpeg: { reused: false, outbound: 12, prepare: 10, skip: 500, start: 1200, resumed: -1 } } }
+  const report = diagnosticsReport([{ kind: 'image', prepared: true, details: [
+    patch, { ...patch, path: 'browser', fit: true, x: 0.5, y: 0.5, failed: 100, browser: 50, draw: 2, ms: 152 }
+  ] }], 'test')
+  assert.match(report, /细节 分块转浏览器 首 745 慢 745 共 2/)
+  assert.deepEqual(report.split('\n').slice(-2), [
+    '  #1 分块 原图12.5% 中心 48%,82.3% 总 745 原文件 重读 45 新解码器 调度 38（去程 12 回程 26） 载入 20 准备 10 跳行 500 解码 110 位图 12 绘制 10 采样 1/8 起行 1200 索引未启用',
+    '  #2 浏览器 适屏 原图12.5% 中心 50%,50% 总 152 分块失败 100 等原图 50 定位 2'
+  ])
+  patch.work.jpeg.outbound = 100
+  assert.match(diagnosticsReport([{ kind: 'image', details: [patch] }], 'test'), /调度 38 载入 20/)
 })
 
 test('a Redgifs sample records the address lookup at the switch and its duration', async () => {

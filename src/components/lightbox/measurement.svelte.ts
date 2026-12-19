@@ -1,5 +1,5 @@
 import { onDestroy } from 'svelte'
-import { LONG_FRAME_MS, diagnosticsReport, photoHandover, type PhotoPath, type PhotoStages, type Sample } from '@utils/viewer/diagnostics'
+import { LONG_FRAME_MS, diagnosticsReport, photoHandover, type DetailSample, type PhotoStages, type Sample } from '@utils/viewer/diagnostics'
 
 type Mark = 'content' | 'frame' | 'revealed' | 'spinner' | 'stall' | 'failed' | 'unavailable'
 /** What the switch had in hand when it committed. */
@@ -108,8 +108,8 @@ export function createViewerDiagnostics() {
   }
 
   /** One zoomed detail patch drawn while this post is current. */
-  function detail(target: string | undefined, ms: number, path: PhotoPath) {
-    if (live && target === id) update({ details: [...live.details ?? [], Math.round(ms)], detailPath: path })
+  function detail(target: string, sample: DetailSample) {
+    if (live && target === id) update({ details: [...live.details ?? [], sample] })
   }
 
   function report() {

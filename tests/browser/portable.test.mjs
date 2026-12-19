@@ -1217,6 +1217,107 @@ test('touch gallery downloads five ahead, decodes two and reverses without dupli
   assert.equal(calls.length, 1)
 })
 
+test('the next warmed JPEG reaches 1:1 without a reread under gallery cache pressure', async t => {
+  const ids = ['cover', 'next', 'second', 'third', 'fourth', 'fifth']
+  const album = colorsAlbum(ids)
+  for (const id of ids) {
+    const item = album.data.media_metadata[id]
+    item.m = 'image/jpeg'
+    item.s = { u: 'https://i.redd.it/' + id + '.jpg', x: 8000, y: 6000 }
+  }
+  const { page, open } = await fixture(t, () => [album, ...rows(40)], true)
+  await page.setViewportSize({ width: 390, height: 844 })
+  // Two warmed 7 MiB originals and three speculative 4 MiB files exceed
+  // the idle 24 MiB budget. Padding follows the JPEG EOI.
+  const body = Buffer.alloc(7 * 1024 * 1024)
+  const far = body.subarray(0, 4 * 1024 * 1024)
+  greyJpeg(8000, 6000).copy(body)
+  await page.addInitScript(size => {
+    window.originals = 0
+    window.Blob = new Proxy(Blob, {
+      construct(target, args) {
+        const blob = new target(...args)
+        if (blob.size >= size) window.originals++
+        return blob
+      }
+    })
+  }, far.length)
+  let next = 0
+  await page.route('https://i.redd.it/*.jpg', route => {
+    const id = new URL(route.request().url()).pathname.slice(1, -4)
+    if (id === 'next') next++
+    return route.fulfill({ contentType: 'image/jpeg', headers: { 'Access-Control-Allow-Origin': '*' },
+      body: ids.indexOf(id) < 3 ? body : far })
+  })
+  await open()
+  await page.waitForSelector('#card-0 .shown')
+  await page.locator('#card-0 .img').tap()
+  await page.waitForFunction(() => window.originals >= 6)
+  await afterPaint(page)
+  await dragViewer(page, [320, 400], [60, 400])
+  await page.getByText('图集 2/6').waitFor()
+  await page.getByRole('button', { name: '1:1 原始大小' }).tap()
+  await page.waitForSelector('canvas.detail:visible')
+  assert.equal(next, 1)
+})
+
+test('a promoted gallery neighbour retains its original across consecutive swipes', async t => {
+  // Three warmed originals no longer fit in 24 MiB. D starts second in
+  // line, then becomes the next photo while B and E compete for space.
+  const ids = ['a', 'b', 'c', 'd', 'e']
+  const album = colorsAlbum(ids)
+  for (const id of ids) {
+    const item = album.data.media_metadata[id]
+    item.m = 'image/jpeg'
+    item.s = { u: 'https://i.redd.it/' + id + '.jpg', x: 8000, y: 6000 }
+  }
+  const { page, open } = await fixture(t, () => [album, ...rows(40)], true)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.addInitScript(() => {
+    window.overviews = 0
+    window.Worker = class extends Worker {
+      postMessage(data, ...args) {
+        if (!data.region && data.rawWidth === 8000) {
+          this.addEventListener('message', () => window.overviews++, { once: true })
+        }
+        super.postMessage(data, ...args)
+      }
+    }
+  })
+  const body = Buffer.alloc(9 * 1024 * 1024)
+  greyJpeg(8000, 6000).copy(body)
+  const reads = { c: 0, d: 0 }
+  await page.route('https://i.redd.it/*.jpg', route => {
+    const id = new URL(route.request().url()).pathname.slice(1, -4)
+    if (id in reads) reads[id]++
+    return route.fulfill({ contentType: 'image/jpeg', headers: { 'Access-Control-Allow-Origin': '*' }, body })
+  })
+  await open()
+  await page.waitForSelector('#card-0 .shown')
+  await page.locator('#card-0 .img').tap()
+  for (let n = 2; n <= 4; n++) {
+    await page.waitForFunction(count => window.overviews >= count, n + 1)
+    await afterPaint(page)
+    await dragViewer(page, [320, 400], [60, 400])
+    await page.getByText('图集 ' + n + '/5').waitFor()
+  }
+  // A speculative attempt can exceed the 8 MiB limit. Only count rereads
+  // after the overview has already handed off to the viewer.
+  const zoom = async id => {
+    const before = reads[id]
+    assert.ok(before > 0)
+    await page.getByRole('button', { name: '1:1 原始大小' }).tap()
+    await page.waitForSelector('canvas.detail:visible')
+    assert.equal(reads[id], before)
+  }
+  await zoom('d')
+  await page.keyboard.press('Escape')
+  await page.waitForSelector('canvas.detail', { state: 'detached' })
+  await dragViewer(page, [60, 400], [320, 400])
+  await page.getByText('图集 3/5').waitFor()
+  await zoom('c')
+})
+
 test('the gallery hands off a stalled original while the rest of the window advances', async t => {
   const album = colorsAlbum(['red', 'lime', 'blue', 'gold'])
   const { page, open, calls } = await fixture(t, () => [album, ...rows(50)])
@@ -2255,6 +2356,85 @@ test('?debug=1 shows how far an image got before the switch and where its time w
   await panel.locator('.live').filter({ hasText: /细节 分块 \d+/ }).waitFor()
   const text = await panel.innerText()
   for (const secret of ['pic', 'images.example', 't3_']) assert.ok(!text.includes(secret), secret)
+})
+
+test('?debug=1 reports each completed JPEG patch and excludes a cancelled pan', async t => {
+  const width = 12600, height = 12008
+  const pic = { data: { name: 't3_pic', title: 'pic', width, height, url: 'https://images.example/pic.jpg' } }
+  const { page } = await fixture(t, () => [...rows(1, 'first'), pic, ...rows(40)], true)
+  await page.setViewportSize({ width: 390, height: 699 })
+  await page.route(pic.data.url, route => route.fulfill({ contentType: 'image/jpeg', body: greyJpeg(width, height),
+    headers: { 'Access-Control-Allow-Origin': '*' } }))
+  await page.addInitScript(() => {
+    window.patchMessages = []
+    window.Worker = class extends Worker {
+      postMessage(data, ...args) {
+        if (data.region) window.patchMessages.push(Object.keys(data).sort())
+        if (data.region && window.patchMessages.length === 5) {
+          window.pendingPan = true
+          window.pendingStrips = data.region.strips
+          return
+        }
+        super.postMessage(data, ...args)
+      }
+    }
+  })
+  await page.goto(homeUrl() + 'r/space?debug=1')
+  await page.locator('#card-0 .img').tap()
+  await page.waitForSelector('[data-photo].visible')
+  await dragViewer(page, [180, 550], [180, 150])
+  await page.waitForSelector('img[data-region-photo].visible')
+  const panel = page.locator('.diagnostics')
+  await page.getByRole('button', { name: '1:1 原始大小' }).tap()
+  await panel.locator('.live').filter({ hasText: /细节 分块 \d+/ }).waitFor()
+  const viewport = page.locator('.img-wrap.zoomed')
+  await viewport.evaluate(node => { node.scrollLeft += 300 })
+  await panel.locator('.live').filter({ hasText: /共 2/ }).waitFor()
+  await viewport.evaluate(node => { node.scrollTop = node.scrollHeight })
+  await panel.locator('.live').filter({ hasText: /共 3/ }).waitFor()
+  await viewport.evaluate(node => { node.scrollTop = 0 })
+  await panel.locator('.live').filter({ hasText: /共 4/ }).waitFor()
+  const visible = page.locator('canvas.detail')
+  const previous = await visible.getAttribute('style')
+  await viewport.evaluate(node => { node.scrollLeft -= 300 })
+  await page.waitForFunction(() => window.pendingPan)
+  assert.equal(await page.evaluate(() => window.pendingStrips[0].width), 300)
+  assert.equal(await visible.getAttribute('style'), previous)
+  await page.keyboard.press('Escape')
+  await page.waitForSelector('canvas.detail', { state: 'detached' })
+  await dragViewer(page, [180, 550], [180, 150])
+  await page.waitForSelector('[data-photo][alt="sky0"].visible')
+  await page.evaluate(() => {
+    Object.defineProperty(Navigator.prototype, 'clipboard', { get: () => undefined })
+    document.execCommand = () => false
+  })
+  await panel.getByText('复制').tap()
+  const report = await page.locator('.manual-copy textarea').inputValue()
+  const patches = report.split('\n').filter(line => line.startsWith('  #'))
+  assert.equal(patches.length, 4, patches.join('\n'))
+  const [first, ...pans] = await page.evaluate(() => window.patchMessages)
+  assert.ok(first.includes('file') && first.includes('module'))
+  assert.deepEqual(pans, Array(4).fill(['measure', 'region']))
+  for (const line of patches) {
+    const [, total, out, back] = line.match(/调度 (\d+)（去程 (\d+) 回程 (\d+)）/) ?? []
+    assert.ok(Math.abs(Number(total) - Number(out) - Number(back)) <= 1, line)
+    assert.match(line, /像素 \d+ 绘制 \d+/)
+  }
+  assert.match(patches[0], /#1 分块 1:1 中心 50%,50% 总 \d+ 原文件 复用 \d+ .*载入 \d+ .*跳行 \d+ .*解码 \d+ .*绘制 \d+ .*索引未命中/)
+  assert.match(patches[1], /#2 分块 1:1 .*复用解码器.*索引命中 55\d{2} 行/)
+  // A 300 px shift leaves 218 of 390 + 2 * 64 physical columns.
+  assert.match(patches[1], /沿用 42%/)
+  assert.doesNotMatch(patches[2], /沿用/)
+  assert.match(patches[2], /#3 分块 1:1 中心 [\d.]+%,97.1% .*起行 11\d{3} 索引命中 64\d{2} 行/)
+  assert.match(patches[3], /#4 分块 1:1 中心 [\d.]+%,2.9% .*起行 0 无需跳行/)
+  for (const secret of ['pic.jpg', 'images.example', 't3_']) assert.ok(!report.includes(secret), secret)
+  // The cancelled Worker is gone. Reopening the same file needs its source again.
+  await page.locator('.manual-copy button').tap()
+  await dragViewer(page, [180, 150], [180, 550])
+  await page.waitForSelector('img[data-region-photo].visible')
+  await page.getByRole('button', { name: '1:1 原始大小' }).tap()
+  await panel.locator('.live').filter({ hasText: /细节 分块 \d+/ }).waitFor()
+  assert.deepEqual(await page.evaluate(() => window.patchMessages.at(-1)), first)
 })
 
 test('?debug=1 names why an image could not be read before the browser loaded it', async t => {

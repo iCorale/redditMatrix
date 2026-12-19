@@ -1,12 +1,27 @@
 import { checkAbort } from './browser'
 import type { PngRequest } from './png'
-import type { ViewportRegion } from './viewport'
+import { exposed, patchBytes, type JpegRegion, type ViewportRegion } from './viewport'
 import wasmUrl from './jpeg.wasm?url'
 
 export type Jpeg = { file: Blob; rawWidth: number; rawHeight: number; orientation: number; targetWidth?: number }
-export type DecodeRequest = Jpeg & { region?: ViewportRegion; module: WebAssembly.Module }
+export type JpegSource = Jpeg & { module: WebAssembly.Module }
+// Only the initial request carries the source. Measured patches include
+// the main thread's timeOrigin + now() at the start of dispatch.
+export type DecodeRequest = ((JpegSource & { region?: JpegRegion }) | { region: JpegRegion }) & { measure?: number }
+type Patch = ImageBitmap | ArrayBuffer
+type Seek = { start: number; resumed: number }
 /** Worker milliseconds: Wasm setup and file copy, the codec itself, and output encoding. */
-export type WorkTimes = { load: number; decode: number; encode: number }
+export type WorkTimes = {
+  load: number; decode: number; encode: number
+  /** Whether the native crop can use row checkpoints, even on a first miss. */
+  indexed?: boolean
+  // prepare and skip are included in decode. resumed is the restored scanline, -1 when disabled.
+  jpeg?: Seek & { reused: boolean; pixels: boolean; outbound: number; prepare: number; skip: number; second?: Seek }
+}
+
+export type RegionTimes = {
+  cached?: boolean; read?: number; worker?: number; work?: WorkTimes; draw?: number; overlap?: number
+}
 
 let compiled: Promise<WebAssembly.Module> | undefined
 
@@ -32,33 +47,52 @@ export async function decodeJpeg(jpeg: Jpeg, signal: AbortSignal, measure?: (tim
 export function createJpegViewport() {
   let worker: Worker | undefined
   let file: Blob | undefined
+  let indexed = false
   function release() {
     worker?.terminate()
     worker = undefined
     file = undefined
+    indexed = false
   }
 
-  async function draw(jpeg: Jpeg, signal: AbortSignal, region: ViewportRegion) {
-    const module = await decoderModule()
+  function strips(source: Blob, previous: ViewportRegion, region: ViewportRegion) {
+    if (source !== file) return
+    // Without checkpoints two strips would scan from the beginning twice.
+    if (!indexed && previous.x !== region.x && previous.y !== region.y) return
+    return exposed(previous, region)
+  }
+
+  async function draw(jpeg: Jpeg, signal: AbortSignal, region: JpegRegion, trace?: RegionTimes) {
     checkAbort(signal)
     if (file !== jpeg.file) release()
-    file = jpeg.file
-    worker ??= new Worker(new URL('./jpeg.worker.ts', import.meta.url), { type: 'module' })
-    return decode(worker, { ...jpeg, region, module }, signal, release) as Promise<ImageBitmap>
+    let request: DecodeRequest = { region }
+    if (trace) request.measure = performance.timeOrigin + performance.now()
+    if (!worker) {
+      const module = await decoderModule()
+      checkAbort(signal)
+      worker = new Worker(new URL('./jpeg.worker.ts', import.meta.url), { type: 'module' })
+      file = jpeg.file
+      const { rawWidth, rawHeight, orientation } = jpeg
+      request = { ...request, file, module, rawWidth, rawHeight, orientation }
+    }
+    return decode(worker, request, signal, release, times => {
+      if (times.indexed !== undefined) indexed = times.indexed
+      if (trace) trace.work = times
+    }) as Promise<Patch>
   }
-  return { draw, release }
+  return { draw, release, exposed: strips }
 }
 
 export function decodePng(png: PngRequest, signal: AbortSignal): Promise<Blob>
 export function decodePng(png: PngRequest, signal: AbortSignal, region: ViewportRegion): Promise<ImageBitmap>
-export async function decodePng(png: PngRequest, signal: AbortSignal, region?: ViewportRegion): Promise<Blob | ImageBitmap> {
+export async function decodePng(png: PngRequest, signal: AbortSignal, region?: ViewportRegion): Promise<Blob | Patch> {
   checkAbort(signal)
   const worker = new Worker(new URL('./png.worker.ts', import.meta.url), { type: 'module' })
   return decode(worker, { ...png, region }, signal)
 }
 
 function decode(worker: Worker, request: DecodeRequest | PngRequest, signal: AbortSignal,
-  discard?: () => void, measure?: (times: WorkTimes) => void): Promise<Blob | ImageBitmap> {
+  discard?: () => void, measure?: (times: WorkTimes) => void): Promise<Blob | Patch> {
   return new Promise((resolve, reject) => {
     const stop = (success = false) => {
       worker.onerror = worker.onmessageerror = worker.onmessage = null
@@ -76,7 +110,11 @@ function decode(worker: Worker, request: DecodeRequest | PngRequest, signal: Abo
     worker.onmessage = ({ data }) => {
       // The JPEG worker adds its own timings. The PNG worker posts the image alone.
       const image = data instanceof Blob || data instanceof ImageBitmap ? data : data?.image
-      if (request.region ? !(image instanceof ImageBitmap) : !(image instanceof Blob)) return fail()
+      if (request.region) {
+        if (image instanceof ArrayBuffer && discard) {
+          if (image.byteLength !== patchBytes(request.region)) return fail()
+        } else if (!(image instanceof ImageBitmap)) return fail()
+      } else if (!(image instanceof Blob)) return fail()
       stop(true)
       if (data?.times) measure?.(data.times)
       resolve(image)

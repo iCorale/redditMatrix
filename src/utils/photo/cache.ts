@@ -83,15 +83,18 @@ export function createPhotoCache(byteBudget: number) {
   // originals against the idle budget. A real viewer always retains its file.
   function trim() {
     let bytes = 0, count = 0
-    for (const [key, entry] of [...entries].reverse()) {
+    const recent = [...entries.values()].reverse()
+    // A later speculative download must not displace the next viewer original.
+    // Reserve from the same budget, with recency breaking ties between neighbours.
+    const near = recent.filter(entry => entry.original && entry.warmers === entry.listeners.size && entry.listeners.size)
+    near.sort((a, b) => Math.max(...b.listeners.values()) - Math.max(...a.listeners.values()))
+    for (const entry of near) {
+      if (bytes + entry.original!.size > byteBudget) entry.original = undefined
+      else bytes += entry.original!.size
+    }
+    for (const entry of recent) {
       if (entry.task || entry.fileAbort || entry.wantPrime || entry.galleryOrder !== undefined) continue
-      if (entry.listeners.size) {
-        if (entry.warmers === entry.listeners.size && entry.original) {
-          if (bytes + entry.original.size > byteBudget) entry.original = undefined
-          else bytes += entry.original.size
-        }
-        continue
-      }
+      if (entry.listeners.size) continue
       if (bytes + storedBytes(entry) > byteBudget) {
         entry.original = undefined
         entry.cached = undefined
@@ -105,7 +108,7 @@ export function createPhotoCache(byteBudget: number) {
       releaseResult(entry)
       entry.cached = undefined
       entry.wantPrime = false
-      entries.delete(key)
+      entries.delete(entry.url)
     }
   }
 

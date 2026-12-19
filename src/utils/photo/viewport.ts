@@ -1,7 +1,30 @@
 export const MAX_PATCH_PIXELS = 4_194_304
+export type Strip = { x: number; y: number; width: number; height: number }
 export type ViewportRegion = {
   x: number; y: number; width: number; height: number; denominator: number
   outputWidth: number; outputHeight: number
+}
+export type JpegRegion = ViewportRegion & { strips?: Strip[] }
+
+// Coordinates are relative to the new canvas. A diagonal pan exposes an L:
+// the full-width top/bottom strip owns the corner, the side stops short of it.
+export function exposed(previous: ViewportRegion, next: ViewportRegion) {
+  const { width, height } = next
+  const dx = next.x - previous.x, dy = next.y - previous.y
+  const w = Math.abs(dx), h = Math.abs(dy)
+  if (w >= width || h >= height || (!w && !h)) return
+  for (const r of [previous, next]) {
+    if (r.denominator !== 1 || r.width !== width || r.height !== height ||
+        width !== r.outputWidth || height !== r.outputHeight || !Number.isInteger(r.x) || !Number.isInteger(r.y)) return
+  }
+  const strips: Strip[] = []
+  if (h) strips.push({ x: 0, y: dy > 0 ? height - h : 0, width, height: h })
+  if (w) strips.push({ x: dx > 0 ? width - w : 0, y: dy < 0 ? h : 0, width: w, height: height - h })
+  return strips
+}
+
+export function patchBytes(region: JpegRegion) {
+  return 4 * (region.strips?.reduce((n, s) => n + s.width * s.height, 0) ?? region.outputWidth * region.outputHeight)
 }
 
 // The JPEG sampling level and the screen canvas have separate budgets.
@@ -17,8 +40,16 @@ export function viewportRegion(width: number, height: number, rect: DOMRect, vie
   const right = Math.min(rect.right, Math.ceil((view.right + pad) * dpr) / dpr)
   const bottom = Math.min(rect.bottom, Math.ceil((view.bottom + pad) * dpr) / dpr)
   const cssWidth = Math.max(0, right - left), cssHeight = Math.max(0, bottom - top)
-  const x = (left - rect.left) * w / rect.width, y = (top - rect.top) * h / rect.height
-  const cropWidth = cssWidth * w / rect.width, cropHeight = cssHeight * h / rect.height
+  let x = (left - rect.left) * w / rect.width, y = (top - rect.top) * h / rect.height
+  let cropWidth = cssWidth * w / rect.width, cropHeight = cssHeight * h / rect.height
+  // At 1:1 CSS layout can round a third of a CSS pixel. Snap both ends
+  // to the original pixel grid so a pan never interpolates a reused pixel.
+  if (Math.abs(rect.width * dpr - width) < 0.5 && Math.abs(rect.height * dpr - height) < 0.5) {
+    cropWidth = Math.round(x + cropWidth) - Math.round(x)
+    cropHeight = Math.round(y + cropHeight) - Math.round(y)
+    x = Math.round(x)
+    y = Math.round(y)
+  }
   const targetW = Math.ceil(Math.min(cropWidth, cssWidth * dpr))
   const targetH = Math.ceil(Math.min(cropHeight, cssHeight * dpr))
   if (pad && targetW * targetH > MAX_PATCH_PIXELS) return viewportRegion(width, height, rect, view, dpr, Math.floor(pad / 2))

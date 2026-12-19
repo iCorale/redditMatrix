@@ -5,18 +5,20 @@
   import { checkAbort, intrinsicWidth, type BrowserPhoto, type PhotoSurface } from '@utils/photo/browser'
   import { createJpegViewport } from '@utils/photo/decode'
   import { viewportRegion, type ViewportRegion } from '@utils/photo/viewport'
+  import type { DetailSample } from '@utils/viewer/diagnostics'
 
   interface Props {
     photo: LargePhoto | BrowserPhoto
     image: PhotoSurface
     viewport: HTMLElement
+    fit: boolean
     suspended: boolean
     onFailure: () => void
     /** Milliseconds from requesting a patch to drawing it, and which decoder drew it. */
-    onDrawn?: (ms: number, path: 'region' | 'browser') => void
+    onDrawn?: (sample: DetailSample) => void
   }
 
-  let { photo, image, viewport, suspended, onFailure, onDrawn }: Props = $props()
+  let { photo, image, viewport, fit, suspended, onFailure, onDrawn }: Props = $props()
   let surface: HTMLCanvasElement
   let nativeHost: HTMLDivElement
   let nativeVisible = $state(false)
@@ -42,23 +44,28 @@
     source = undefined
   }
 
-  async function drawRegion(region: ViewportRegion, signal: AbortSignal) {
+  async function drawRegion(region: ViewportRegion, signal: AbortSignal, trace?: DetailSample) {
+    const started = trace ? performance.now() : 0
     if (photo.kind === 'large' && !browserDetail) {
       try {
-        await paintRegion(photo, region, surface, signal, jpeg)
+        await paintRegion(photo, region, surface, signal, jpeg, trace, current)
         return
       } catch {
         checkAbort(signal)
         jpeg.release()
         browserDetail = true
+        if (trace) trace.failed = performance.now() - started
       }
     }
+    const waiting = trace ? performance.now() : 0
+    if (trace) trace.path = 'browser'
     if (!source) {
       const task = new AbortController()
       source = { task, image: loadDetailImage(photo, task.signal) }
     }
     const img = await source.image
     checkAbort(signal)
+    const ready = trace ? performance.now() : 0
     // WebKit can silently paint a transparent canvas when drawImage crops a
     // large progressive JPEG from a Blob URL, even after img.decode() succeeds.
     // Let its image renderer paint the original inside the viewport-sized patch.
@@ -72,6 +79,10 @@
       nativeHost.replaceChildren(img)
     }
     nativeVisible = true
+    if (trace) {
+      trace.browser = ready - waiting
+      trace.draw = performance.now() - ready
+    }
   }
 
   export function retry() {
@@ -115,11 +126,21 @@
     pending = region
     const controller = new AbortController()
     task = controller
-    const requested = performance.now()
+    // Snapshot the unpadded viewport before an overlapping pan can move it.
+    const trace: DetailSample | undefined = onDrawn && {
+      ms: 0, path: 'region', fit, denominator: d,
+      scale: Math.abs(rect.width * devicePixelRatio - photo.width) < 0.5 ? 1 : rect.width * devicePixelRatio / photo.width,
+      x: (visible.x + visible.width / 2) / Math.ceil(photo.width / d),
+      y: (visible.y + visible.height / 2) / Math.ceil(photo.height / d)
+    }
+    const requested = trace ? performance.now() : 0
     try {
-      await drawRegion(region, controller.signal)
+      await drawRegion(region, controller.signal, trace)
       checkAbort(controller.signal)
-      onDrawn?.(performance.now() - requested, photo.kind === 'large' && !browserDetail ? 'region' : 'browser')
+      if (trace) {
+        trace.ms = Math.round(performance.now() - requested)
+        onDrawn?.(trace)
+      }
       const w = Math.ceil(photo.width / d), h = Math.ceil(photo.height / d)
       position = `left:${100 * region.x / w}%;top:${100 * region.y / h}%;width:${100 * region.width / w}%;height:${100 * region.height / h}%`
       current = region

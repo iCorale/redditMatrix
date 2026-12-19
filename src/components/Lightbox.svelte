@@ -941,8 +941,8 @@
           {/if}
           {#if active && large && imgLoaded && imgEl && scrollContainer && pageVisible && (isZoomed || large.width * large.height <= 32_000_000)}
             <PhotoDetail bind:this={detailView} photo={large} image={imgEl} viewport={scrollContainer}
-              suspended={touch.previewing} onFailure={() => detailFailed = true}
-              onDrawn={diagnostics && ((ms, path) => diagnostics.detail(current?.id, ms, path))} />
+              fit={!isZoomed} suspended={touch.previewing} onFailure={() => detailFailed = true}
+              onDrawn={diagnostics && (sample => diagnostics.detail(item.id, sample))} />
           {/if}
         </div>
       {/if}

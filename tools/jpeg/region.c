@@ -5,7 +5,12 @@
 typedef huff_entropy_ptr Entropy;
 #include "row_index.h"
 
-void start_progressive(j_decompress_ptr j, const unsigned char *file);
+Cursor *start_progressive(j_decompress_ptr j, const unsigned char *file);
+
+// Only measured patches cross the Wasm boundary. Time the initial seek
+// separately from preparing the decoder and producing the cropped pixels.
+__attribute__((import_module("env"), import_name("patch_phase")))
+void patch_phase(int phase, int value);
 
 typedef struct {
   Cursor cursor;
@@ -22,6 +27,7 @@ static boolean indexed_mcu(j_decompress_ptr j, JBLOCKROW *blocks) {
   } else {
     if (c->resume) {
       j->marker->next_restart_num = resume_scan(j, c->y - 1, 0);
+      c->resumed_rows = c->y;
       c->resume = FALSE;
     }
     if (!s->decode(j, blocks)) abort();
@@ -43,7 +49,36 @@ void finish_progressive(j_decompress_ptr j);
 // caller as a Wasm trap, including errors before output allocation.
 static void fail(j_common_ptr cinfo) { (void)cinfo; abort(); }
 
+// This Worker has no stderr. Keep libjpeg's warning counts and reset
+// semantics without linking its message catalogue and stdio formatter.
+static void note(j_common_ptr j, int level) {
+  if (level < 0) j->err->num_warnings++;
+}
+
+static void reset(j_common_ptr j) {
+  j->err->num_warnings = 0;
+  j->err->msg_code = 0;
+}
+
 typedef struct { unsigned lo, hi, weight; } Sample;
+
+// In the pinned jpeg_skip_scanlines (jdapistd.c), the buffered path advances
+// output and upsampler counters without walking every skipped MCU. Use it
+// only for an initial seek fully covered by saved rows. Our entropy callback
+// restores the input checkpoint on the first real MCU. Keep one context row
+// when required, matching libjpeg's lines_to_skip calculation exactly.
+static void seek_start(j_decompress_ptr j, Cursor *indexed, unsigned start) {
+  if (!start) return;
+  unsigned lines = j->max_v_samp_factor * j->min_DCT_scaled_size;
+  unsigned rows = (start - (j->upsample->need_context_rows ? 1 : 0)) / lines;
+  if (indexed && rows && rows <= indexed->available) {
+    j->input_iMCU_row = indexed->y = rows;
+    indexed->resume = TRUE;
+    j->buffered_image = TRUE;
+  }
+  if (jpeg_skip_scanlines(j, start) != start) abort();
+  j->buffered_image = FALSE;
+}
 
 // Match source and destination pixel centres, including fractional pans.
 static Sample sample(double pos, unsigned size) {
@@ -57,11 +92,12 @@ static Sample sample(double pos, unsigned size) {
 // scanlines as they arrive, without restarting the entropy decoder per strip.
 static unsigned char *render(const unsigned char *file, unsigned long length,
     unsigned width, unsigned height, unsigned denominator, double x, double y,
-    double w, double h, unsigned out_w, unsigned out_h, unsigned step) {
+    double w, double h, unsigned out_w, unsigned out_h, unsigned step, int measure) {
   struct jpeg_decompress_struct jpeg;
-  struct jpeg_error_mgr error;
-  jpeg.err = jpeg_std_error(&error);
-  error.error_exit = fail;
+  struct jpeg_error_mgr error = {
+    .error_exit = fail, .emit_message = note, .reset_error_mgr = reset
+  };
+  jpeg.err = &error;
   jpeg_create_decompress(&jpeg);
   jpeg_mem_src(&jpeg, file, length);
   jpeg_read_header(&jpeg, TRUE);
@@ -86,11 +122,19 @@ static unsigned char *render(const unsigned char *file, unsigned long length,
   const unsigned rows = jpeg.output_height;
   const Sample first = sample(x0, jpeg.output_width);
   const Sample last = sample(x0 + (out_w - 1) * dx, jpeg.output_width);
-  JDIMENSION left = first.lo, row_width = last.hi - first.lo + 1;
+  // 2:1 chroma interpolation needs adjacent samples. Include four pixels on
+  // either side so even a one-pixel edge strip has three chroma samples.
+  JDIMENSION left = first.lo, right = last.hi;
+  if (!step && denominator == 1) {
+    left = left > 4 ? left - 4 : 0;
+    right = right + 4 < jpeg.output_width ? right + 4 : jpeg.output_width - 1;
+  }
+  JDIMENSION row_width = right - left + 1;
   // The 1/8 decoder can omit AC scans. Never seed a finer level from it.
   const unsigned char *key = step || denominator == 8 ? NULL : file;
   Sequential sequential = {0};
-  if (multi) start_progressive(&jpeg, key);
+  Cursor *indexed = NULL;
+  if (multi) indexed = start_progressive(&jpeg, key);
   else {
     jpeg_start_decompress(&jpeg);
     if (!jpeg.arith_code && !jpeg.master->lossless &&
@@ -99,6 +143,8 @@ static unsigned char *render(const unsigned char *file, unsigned long length,
       sequential.decode = jpeg.entropy->decode_mcu;
       jpeg.client_data = &sequential;
       jpeg.entropy->decode_mcu = indexed_mcu;
+      indexed = &sequential.cursor;
+      indexed->available = index_rows.ready;
     }
   }
   jpeg_crop_scanline(&jpeg, &left, &row_width);
@@ -111,7 +157,9 @@ static unsigned char *render(const unsigned char *file, unsigned long length,
     columns[i] = sample(x0 - left + i * dx, row_width);
 
   unsigned start = sample(y0, rows).lo;
-  if (jpeg_skip_scanlines(&jpeg, start) != start) abort();
+  if (measure) patch_phase(0, start);
+  seek_start(&jpeg, indexed, start);
+  if (measure) patch_phase(1, 0);
   for (unsigned j = 0; j < out_h; j++) {
     Sample sy = sample(y0 + j * dy, rows);
     if (sy.lo > jpeg.output_scanline) {
@@ -141,6 +189,12 @@ static unsigned char *render(const unsigned char *file, unsigned long length,
       dest += 4;
     }
   }
+  // The first non-skipped MCU may restore the checkpoint after skip returns.
+  if (measure) {
+    // Report the restored position in the same sampled scanlines as start.
+    int rows = indexed ? (int)indexed->resumed_rows * jpeg.max_v_samp_factor * jpeg.min_DCT_scaled_size : -1;
+    patch_phase(2, rows);
+  }
   free(columns);
   free(row[0]);
   free(row[1]);
@@ -155,11 +209,11 @@ unsigned char *decode_region(const unsigned char *file, unsigned long length,
     unsigned w, unsigned h, unsigned step) {
   if (!step || step > 64 || !w || !h || w > width || h > height) abort();
   unsigned ow = (w + step - 1) / step, oh = (h + step - 1) / step;
-  return render(file, length, width, height, denominator, x, y, w, h, ow, oh, step);
+  return render(file, length, width, height, denominator, x, y, w, h, ow, oh, step, 0);
 }
 
 unsigned char *decode_patch(const unsigned char *file, unsigned long length,
     unsigned width, unsigned height, unsigned denominator, double x, double y,
-    double w, double h, unsigned out_w, unsigned out_h) {
-  return render(file, length, width, height, denominator, x, y, w, h, out_w, out_h, 0);
+    double w, double h, unsigned out_w, unsigned out_h, int measure) {
+  return render(file, length, width, height, denominator, x, y, w, h, out_w, out_h, 0, measure);
 }

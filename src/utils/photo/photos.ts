@@ -6,7 +6,7 @@ import { readable } from 'svelte/store'
 import { prepareSurface } from './surface'
 import { dropSource } from '../actions'
 import { checkAbort, loadBrowserImage, makeOverview, resizedJpeg, type BrowserPhoto } from './browser'
-import { decodeJpeg, decodePng, type createJpegViewport } from './decode'
+import { decodeJpeg, decodePng, type createJpegViewport, type RegionTimes } from './decode'
 import { fitsOnCard, overviewDenominator, overviewSize, PHOTO_PRIORITY } from './grid'
 import type { ViewportRegion } from './viewport'
 
@@ -219,21 +219,49 @@ async function prepare(entry: Entry, signal: AbortSignal): Promise<Photo> {
 }
 
 export async function paintRegion(photo: LargePhoto, region: ViewportRegion, canvas: HTMLCanvasElement,
-  signal: AbortSignal, jpeg: ReturnType<typeof createJpegViewport>) {
+  signal: AbortSignal, jpeg: ReturnType<typeof createJpegViewport>, trace?: RegionTimes, previous?: ViewportRegion) {
+  const started = trace ? performance.now() : 0
   const entry = entries.get(photo.original)
-  const file = entry?.original ?? (await readFile(photo.original, signal)).file
+  const cached = entry?.original
+  const file = cached ?? (await readFile(photo.original, signal)).file
   checkAbort(signal)
   if (entry?.result === photo) entry.original = file
+  const loaded = trace ? performance.now() : 0
+  if (trace) {
+    trace.cached = !!cached
+    trace.read = loaded - started
+  }
+  const strips = previous && photo.orientation === 1 ? jpeg.exposed(file, previous, region) : undefined
   const image = photo.format === 'png'
     ? await decodePng({ ...photo, file }, signal, region)
-    : await jpeg.draw({ ...photo, file }, signal, region)
+    : await jpeg.draw({ ...photo, file }, signal, strips ? { ...region, strips } : region, trace)
+  const ready = trace ? performance.now() : 0
   try {
     checkAbort(signal)
-    canvas.width = image.width
-    canvas.height = image.height
-    canvas.getContext('2d')!.drawImage(image, 0, 0)
+    const context = canvas.getContext('2d')!
+    // Do not touch the old canvas until every strip has arrived and the
+    // request is still current. The canvas copies its own overlapping pixels.
+    if (previous && strips && image instanceof ArrayBuffer) {
+      context.drawImage(canvas, previous.x - region.x, previous.y - region.y)
+      let offset = 0
+      for (const { x, y, width, height } of strips) {
+        const pixels = new Uint8ClampedArray(image, offset, width * height * 4)
+        context.putImageData(new ImageData(pixels, width, height), x, y)
+        offset += pixels.byteLength
+      }
+      if (trace) trace.overlap = Math.round(100 * (1 - offset / (canvas.width * canvas.height * 4)))
+    } else {
+      canvas.width = region.outputWidth
+      canvas.height = region.outputHeight
+      if (image instanceof ArrayBuffer) context.putImageData(new ImageData(new Uint8ClampedArray(image), canvas.width, canvas.height), 0, 0)
+      else context.drawImage(image, 0, 0)
+    }
   } finally {
-    image.close()
+    if (image instanceof ImageBitmap) image.close()
+  }
+  if (trace) {
+    trace.worker = ready - loaded
+    trace.draw = performance.now() - ready
   }
 }
 
@@ -318,10 +346,15 @@ export function photoDisplayError(url: string, src: string) {
 // surface too and retain it until the neighbour changes or takes over.
 export function warmPhoto(url: string, signal: AbortSignal, level = PHOTO_PRIORITY.landing - 0.1,
   measure?: Entry['measure']) {
+  return subscribeWarmPhoto(url, signal, level, measure)?.decoded
+}
+
+function subscribeWarmPhoto(url: string, signal: AbortSignal, level: number, measure?: Entry['measure']) {
   if (signal.aborted || !/^https?:\/\//i.test(url)) return
   const entry = recentEntry(url)
   if (measure) entry.measure = measure
-  return new Promise<boolean>(resolve => {
+  let ready!: (photo: Photo | null) => void
+  const decoded = new Promise<boolean>(resolve => {
     let prepared: ReturnType<typeof prepareSurface> | undefined
     const finish = () => {
       signal.removeEventListener('abort', finish)
@@ -333,7 +366,7 @@ export function warmPhoto(url: string, signal: AbortSignal, level = PHOTO_PRIORI
       schedulePump(entry)
       resolve(false)
     }
-    const ready = (photo: Photo | null) => {
+    ready = (photo: Photo | null) => {
       prepared?.release(false)
       prepared = undefined
       if (!photo) return
@@ -350,12 +383,18 @@ export function warmPhoto(url: string, signal: AbortSignal, level = PHOTO_PRIORI
     if (entry.result) ready(entry.result)
     else schedulePump()
   })
+  function setPriority(next: number) {
+    if (!entry.listeners.has(ready) || entry.listeners.get(ready) === next) return
+    entry.listeners.set(ready, next)
+    schedulePump(entry)
+  }
+  return { decoded, setPriority }
 }
 
 // Keep overlap across swipes. Only the nearest two and one behind own
 // display surfaces. More distant files compete for the normal idle cache.
 export function createGalleryWindow() {
-  const warm = new Map<string, AbortController>()
+  const warm = new Map<string, { controller: AbortController; setPriority: (level: number) => void }>()
   const files = new Set<string>()
   let timer: ReturnType<typeof setTimeout> | undefined
 
@@ -434,8 +473,12 @@ export function createGalleryWindow() {
     far = ahead.slice(2, 8).filter(url => !near.includes(url))
     postFiles = [...new Set(posts)].filter(url => !near.includes(url) && !far.includes(url))
     followingPosts = intent === 'posts'
-    for (const [url, controller] of warm) {
-      if (near.includes(url)) continue
+    for (const [url, { controller, setPriority }] of warm) {
+      if (near.includes(url)) {
+        // The second neighbour can become first without a new subscription.
+        setPriority(levelFor(url))
+        continue
+      }
       const entry = entries.get(url)
       if (entry?.fileAbort && far.includes(url)) {
         entry.galleryOrder = far.indexOf(url)
@@ -449,12 +492,16 @@ export function createGalleryWindow() {
       if (!far.includes(url) && !postFiles.includes(url)) release(url)
     }
 
-    function decode(url: string, index: number) {
+    function levelFor(url: string) {
+      return url === near[0] ? PHOTO_PRIORITY.landing - 0.1 : PHOTO_PRIORITY.visible - 0.1
+    }
+    function decode(url: string) {
       if (warm.has(url)) return
       const controller = new AbortController()
-      warm.set(url, controller)
-      const level = index === 0 ? PHOTO_PRIORITY.landing - 0.1 : PHOTO_PRIORITY.visible - 0.1
-      void warmPhoto(url, controller.signal, level, measure)?.then(success => {
+      const subscription = subscribeWarmPhoto(url, controller.signal, levelFor(url), measure)
+      if (!subscription) return
+      warm.set(url, { controller, setPriority: subscription.setPriority })
+      void subscription.decoded.then(success => {
         if (!success || controller.signal.aborted) return
         decoded.add(url)
         capacity()
@@ -462,14 +509,14 @@ export function createGalleryWindow() {
     }
     // The previous image and a file entering the decode window may
     // already be live. Claim them before the scheduler releases them.
-    near.forEach((url, index) => {
+    near.forEach(url => {
       const entry = entries.get(url)
-      if (entry?.result || entry?.fileAbort || entry?.task) decode(url, index)
+      if (entry?.result || entry?.fileAbort || entry?.task) decode(url)
     })
     capacity()
     if (!ready || (!near.length && !postFiles.length)) return
-    if (forward.length) decode(forward[0], 0)
-    if (options.rapid && intent === 'images' && forward[1]) decode(forward[1], 1)
+    if (forward.length) decode(forward[0])
+    if (options.rapid && intent === 'images' && forward[1]) decode(forward[1])
     timer = setTimeout(() => {
       near.forEach(decode)
       armed = true
