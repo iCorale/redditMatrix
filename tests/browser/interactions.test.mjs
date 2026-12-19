@@ -427,26 +427,32 @@ test('a transient storage read failure does not overwrite older visits', async t
   assert.deepEqual(await recent(page), ['space', 'moon', 'stars'])
 })
 
-test('the viewer can request the next page at the edge after a failed refresh', async t => {
-  let finish
-  const pending = new Promise(resolve => { finish = resolve })
-  const { page, open, calls } = await fixture(t, n => n === 1 ? rows(40) : n === 2 ? pending : [])
-  await open()
-  await page.waitForSelector('#card-0 .shown')
-  await page.locator('.refresh-seg').click()
-  await page.waitForSelector('.refresh')
-  await page.locator('#card-0 .img').click()
-  await page.waitForSelector('[data-photo].visible')
-  for (let i = 1; i < 40; i++) await page.keyboard.press('ArrowDown')
-  await page.waitForSelector('[data-photo][alt="sky39"].visible')
-  finish(502)
-  await page.waitForSelector('.refresh', { state: 'detached' })
-  assert.equal(calls.length, 2)
-  await page.keyboard.press('ArrowDown')
-  await page.locator('.overlay').getByText('已经是最后一个帖子').waitFor()
-  assert.equal(calls.length, 3)
-  assert.equal(calls[2].searchParams.get('after'), 't3_sky39')
-})
+for (const interrupted of [false, true]) {
+  test('the viewer can request the next page at the edge after ' + (interrupted ? 'interrupting a refresh' : 'a failed refresh'), async t => {
+    let finish
+    const pending = new Promise(resolve => { finish = resolve })
+    const { page, open, calls } = await fixture(t, n => n === 1 ? rows(40) : n === 2 ? pending : [])
+    await open()
+    await page.waitForSelector('#card-0 .shown')
+    await page.locator('.refresh-seg').click()
+    await page.waitForSelector('.refresh')
+    if (!interrupted) {
+      finish(502)
+      await page.getByText('刷新失败，已保留原列表').waitFor()
+    }
+    await page.locator('#card-0 .img').click()
+    await page.waitForSelector('[data-photo].visible')
+    for (let i = 1; i < 40; i++) await page.keyboard.press('ArrowDown')
+    await page.waitForSelector('[data-photo][alt="sky39"].visible')
+    if (interrupted) finish(502)
+    await page.waitForSelector('.refresh', { state: 'detached' })
+    assert.equal(calls.length, 2)
+    await page.keyboard.press('ArrowDown')
+    await page.locator('.overlay').getByText('已经是最后一个帖子').waitFor()
+    assert.equal(calls.length, 3)
+    assert.equal(calls[2].searchParams.get('after'), 't3_sky39')
+  })
+}
 
 async function swipeUp(page) {
   const layer = page.locator('.overlay')

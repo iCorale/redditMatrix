@@ -132,7 +132,8 @@
   onMount(() => feed.attachPage({
     get hasPosts() { return !empty },
     get refreshing() { return busy === 'refresh' },
-    refresh: () => void loadPage('refresh')
+    refresh: () => void loadPage('refresh'),
+    cancelRefresh: listing.cancelRefresh
   }))
 
   onDestroy(() => {

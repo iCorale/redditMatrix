@@ -150,6 +150,8 @@ export function createViewerSession(grid: ViewerGrid) {
     // Do not create a history entry until the viewer is ready. A second click,
     // Back, Escape or a different grid takes precedence over an in-flight import.
     if (!Lightbox) {
+      // The tap already owns this grid, even before startViewer can run.
+      feed.cancelRefresh()
       opening = true
       openingMessage = ''
       const notice = setTimeout(() => {

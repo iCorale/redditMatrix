@@ -195,6 +195,100 @@ async function delayChunk(t, page, chunk = viewerChunk) {
   return { finish, get requests() { return requests } }
 }
 
+async function pendingRefresh(t) {
+  const pending = Promise.withResolvers()
+  const { page, open, calls } = await fixture(t, n => n === 2 ? pending.promise : rows(45, n === 1 ? 'sky' : 'fresh'), true)
+  await page.setViewportSize({ width: 390, height: 844 })
+  // Deliver the old response even if the transport ignores cancellation.
+  await page.addInitScript(() => {
+    const original = window.fetch.bind(window)
+    window.fetch = (input, options) => String(input).includes('/best.json') ? original(input) : original(input, options)
+  })
+  await open()
+  await page.waitForSelector('#card-0 img.shown[alt="sky0"]')
+  const started = page.waitForRequest('**/best.json*')
+  await page.locator('.refresh-seg').tap()
+  const request = await started
+  await page.waitForSelector('.refresh')
+  async function finish(posts = rows(45, 'late')) {
+    pending.resolve(posts)
+    await (await request.response()).finished()
+    await afterPaint(page)
+    assert.equal(await page.locator('.refresh').count(), 0)
+  }
+  return { page, calls, finish }
+}
+
+test('a late refresh preserves the focused search draft and its submission', async t => {
+  const { page, calls, finish } = await pendingRefresh(t)
+  await page.getByRole('button', { name: '在版块内搜索' }).tap()
+  const field = page.locator('#searchbar')
+  await field.fill('blue sky')
+  await finish()
+  assert.equal(await page.locator('#searchbar:focus').count(), 1)
+  assert.equal(await field.inputValue(), 'blue sky')
+  await field.press('Enter')
+  await page.waitForSelector('#card-0 img.shown[alt="fresh0"]')
+  assert.deepEqual(calls.map(url => url.searchParams.get('q')), [null, null, 'blue sky'])
+})
+
+test('a late refresh with identical posts preserves selection and the next tap', async t => {
+  const { page, finish } = await pendingRefresh(t)
+  await page.getByRole('button', { name: '多选' }).tap()
+  await page.locator('#card-0 .img').tap()
+  await page.waitForSelector('#card-0 .check')
+  await finish(rows(45))
+  assert.equal(await page.locator('#card-0 .check').count(), 1)
+  await page.locator('#card-1 .img').tap()
+  assert.equal(await page.locator('.check').count(), 2)
+  await page.getByRole('button', { name: '取消选择' }).tap()
+})
+
+test('a late refresh cannot replace an open viewer or its current post', async t => {
+  const { page, calls, finish } = await pendingRefresh(t)
+  await page.locator('#card-0 .img').tap()
+  await page.waitForSelector('[data-photo].visible[alt="sky0"]')
+  await page.keyboard.press('ArrowDown')
+  await page.waitForSelector('[data-photo].visible[alt="sky1"]')
+  await finish()
+  assert.equal(await page.locator('[data-photo].visible[alt="sky1"]').count(), 1)
+  assert.equal(await page.evaluate(() => history.state.rmLightbox), 't3_sky1')
+  await page.goBack()
+  await page.waitForSelector('#card-1[data-returned] .img:focus')
+  await page.goForward()
+  await page.waitForSelector('[data-photo].visible[alt="sky1"]')
+  assert.equal(calls.length, 2)
+})
+
+test('leaving search before a late refresh keeps the scroll position and allows another refresh', async t => {
+  const { page, calls, finish } = await pendingRefresh(t)
+  await page.evaluate(() => scrollTo(0, 1200))
+  await page.waitForSelector('#card-4 .shown')
+  await page.keyboard.press('/')
+  await page.waitForSelector('#searchbar:focus')
+  await page.keyboard.press('Escape')
+  await page.waitForSelector('#searchbar', { state: 'detached' })
+  await finish()
+  assert.equal(await page.evaluate(() => scrollY), 1200)
+  assert.equal(await page.locator('#card-4 img[alt="sky4"]').count(), 1)
+  assert.equal(await page.getByText('已刷新', { exact: true }).count(), 0)
+  await page.locator('.refresh-seg').tap()
+  await page.waitForSelector('#card-0 img.shown[alt="fresh0"]')
+  assert.equal(await page.evaluate(() => scrollY), 0)
+  assert.equal(calls.length, 3)
+})
+
+test('a late refresh cannot interrupt the first viewer import', async t => {
+  const { page, finish } = await pendingRefresh(t)
+  const viewer = await delayChunk(t, page)
+  await page.locator('#card-0 .img').tap()
+  await page.waitForSelector('.masonry[aria-busy="true"]')
+  await finish()
+  assert.equal(await page.locator('.masonry[aria-busy="true"]').count(), 1)
+  viewer.finish()
+  await page.waitForSelector('[data-photo].visible[alt="sky0"]')
+})
+
 test('the delayed viewer message follows the most recently tapped media type', async t => {
   const posts = rows(60)
   posts[0].data.url = 'https://images.example/clip.mp4'

@@ -83,6 +83,18 @@ export function createListing(
     busy = null
   }
 
+  // Removing the busy flag must not immediately trigger a page request
+  // underneath the interaction that interrupted the refresh.
+  function pausePaging() {
+    if (list.posts.length && list.phase === 'ready') list = { ...list, phase: 'paused' }
+  }
+
+  function cancelRefresh() {
+    if (busy !== 'refresh') return
+    cancel()
+    pausePaging()
+  }
+
   function reset(next: FeedSource, saved?: Listing) {
     cancel()
     source = next
@@ -108,8 +120,8 @@ export function createListing(
 
     if (page === false) {
       const kept = refresh && list.posts.length > 0
-      const phase = kept ? (list.phase === 'ready' ? 'paused' : list.phase) : 'failed'
-      list = { ...list, phase }
+      if (kept) pausePaging()
+      else list = { ...list, phase: 'failed' }
       return { kept, refreshed: false, first: false }
     }
 
@@ -148,6 +160,6 @@ export function createListing(
   return {
     get list() { return list },
     get busy() { return busy },
-    reset, load, cancel
+    reset, load, cancel, cancelRefresh
   }
 }

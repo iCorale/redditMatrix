@@ -95,6 +95,44 @@ test('refresh supersedes pagination and a late page cannot replace the refreshed
   assert.deepEqual(saved.posts, [post('a'), post('b')])
 })
 
+test('interrupting a refresh preserves the cursor and never cancels ordinary pagination', async () => {
+  const { listing, requests } = delayedListing(() => assert.fail('interrupted refresh reset the grid'))
+  const saved = { posts: [post('a')], cursor: 't3_a', phase: 'ready' }
+  listing.reset(space, saved)
+  const refresh = listing.load('refresh')
+  listing.cancelRefresh()
+  assert.equal(requests[0].signal.aborted, true)
+  assert.equal(listing.busy, null)
+  assert.equal(listing.list.posts, saved.posts)
+  await listing.load('auto')
+  assert.equal(requests.length, 1)
+  const next = listing.load('edge')
+  assert.equal(requests[1].cursor, saved.cursor)
+  listing.cancelRefresh()
+  requests[0].resolve([])
+  assert.equal(await refresh, undefined)
+  assert.equal(listing.busy, 'next')
+  assert.equal(requests[1].signal.aborted, false)
+  requests[1].resolve([post('b')])
+  await next
+  assert.deepEqual(listing.list.posts, [post('a'), post('b')])
+})
+
+test('an interrupted refresh preserves an exhausted list until a new refresh wins', async () => {
+  const { listing, requests } = delayedListing()
+  const saved = { posts: [post('a')], cursor: 't3_a', phase: 'ended' }
+  listing.reset(space, saved)
+  const old = listing.load('refresh')
+  listing.cancelRefresh()
+  assert.equal(listing.list, saved)
+  const current = listing.load('refresh')
+  requests[1].resolve([post('fresh')])
+  await current
+  requests[0].resolve([post('late')])
+  await old
+  assert.deepEqual(listing.list, { posts: [post('fresh')], cursor: 't3_fresh', phase: 'ready' })
+})
+
 test('a cancelled refresh rejection cannot unlock a newer request or pause a restored feed', async () => {
   const { listing, requests } = delayedListing(() => assert.fail('a cancelled refresh must not reset the grid'))
   listing.reset(space)

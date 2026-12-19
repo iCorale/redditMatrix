@@ -5,7 +5,12 @@ import { createSelection, type Choice } from './selection'
 import { createJumpControls } from './jump.svelte'
 
 type Mode = 'idle' | 'selection' | 'search' | 'viewer'
-type FeedPage = { readonly hasPosts: boolean; readonly refreshing: boolean; refresh(): void }
+type FeedPage = {
+  readonly hasPosts: boolean
+  readonly refreshing: boolean
+  refresh(): void
+  cancelRefresh(): void
+}
 
 const [feedControls, setFeedControls] = createContext<ReturnType<typeof createFeedControls>>()
 export { feedControls }
@@ -24,6 +29,7 @@ function createFeedControls() {
 
   function enter(next: Exclude<Mode, 'idle'>) {
     if (mode !== 'idle') return false
+    page?.cancelRefresh()
     mode = next
     return true
   }
@@ -61,6 +67,7 @@ function createFeedControls() {
     get canRefresh() { return !!page },
     get refreshing() { return page?.refreshing ?? false },
     requestRefresh: () => page?.refresh(),
+    cancelRefresh: () => page?.cancelRefresh(),
     get mode() { return mode },
     get selecting() { return selecting },
     startSearch: () => enter('search'),
