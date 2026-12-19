@@ -358,8 +358,8 @@
       window: windowMedia, active: viewerActive, settled, dragging: draggingPost, swipe: swipeTarget,
       sound: soundOn, iframe: playback === 'iframe', failed: videoError,
       photoAvailable: !!photo && photo.kind !== 'error',
-      ready: embedUrl ? !!player?.status.ready : imgLoaded,
-      player: embedUrl && player?.status.ready ? player.surface() : undefined
+      ready: embedUrl ? !!player?.status.decoded : imgLoaded,
+      player: embedUrl && player?.status.decoded ? player.surface() : undefined
     })
   })
   $effect(() => {
@@ -383,12 +383,22 @@
   })
   const sideFrame = $derived(sideId && (outgoing?.id === sideId ? outgoing : warmed?.id === sideId ? warmed : returning?.id === sideId ? returning : undefined))
   const showFrame = $derived(incoming && incoming.id === current?.id && !player?.status.ready && !videoError)
-  const movingVideo = $derived(pager.verticalOffset !== null && player?.status.ready)
+  const waitingVideo = $derived(!!embedUrl && playback !== 'iframe' && !videoError && !player?.status.ready)
+  // Keep the keyed preview in the track when it becomes the active poster.
+  // Recreating an img can leave a gap even with a cached response.
+  const covers = $derived.by(() => {
+    const items = []
+    if (current && embedUrl && !showFrame && (waitingVideo || videoError || playback === 'iframe'))
+      items.push({ id: current.id, url: posterUrl, active: true })
+    if (!departing && side?.embedUrl && !sideFrame && side.id !== current?.id)
+      items.push({ id: side.id, url: side.fullUrl ?? side.url, active: false })
+    return items
+  })
 
   // The slide lasts longer than the feedback delay. Count only time spent
   // waiting on a stationary slide, including resolution and first-frame decode.
   const pendingMedia = $derived(embedUrl
-    ? playback !== 'iframe' && !videoError && !player?.status.ready
+    ? waitingVideo
     : !imgLoaded && photo?.kind !== 'error')
   let spinnerFor = $state<string>()
   $effect(() => {
@@ -701,6 +711,7 @@
   <div
     class="img-wrap"
     role="presentation"
+    class:covering={waitingVideo}
     class:zoomed={isZoomed}
     class:panning={zoom.panning}
     class:settling={pager.entering || pager.springing}
@@ -717,23 +728,23 @@
     onpointerup={panEnd}
     onpointercancel={panEnd}
   >
-    {#if !departing && side?.embedUrl}
+    {#if !departing && side?.embedUrl && sideFrame}
       <div class="page" aria-hidden="true" style:transform={pager.sideShift}>
-        {#key side.id}
-          {#if sideFrame}
-            <canvas class="slide" use:drawOverview={sideFrame.canvas}></canvas>
-          {:else if side.fullUrl ?? side.url}
-            <img class="slide" use:releaseImage src={side.fullUrl ?? side.url} alt="" referrerpolicy="no-referrer" />
-          {/if}
-        {/key}
+        <canvas class="slide" use:drawOverview={sideFrame.canvas}></canvas>
       </div>
     {/if}
+    {#each covers as cover (cover.id)}
+      <div class="page video-cover" aria-hidden="true" style:transform={cover.active ? '' : pager.sideShift}>
+        {#if cover.url}
+          {#key cover.url}
+            <img class="slide" class:loading-poster={cover.active} use:releaseImage src={cover.url}
+              onload={event => event.currentTarget.classList.add('painted')} alt="" referrerpolicy="no-referrer" />
+          {/key}
+        {/if}
+      </div>
+    {/each}
     {#if showFrame && incoming}
       <canvas class="slide" use:drawOverview={incoming.canvas}></canvas>
-    {:else if embedUrl && ((pager.moving && !movingVideo) || playback === 'iframe')}
-      {#if posterUrl}
-        <img class="slide" use:releaseImage src={posterUrl} alt="" referrerpolicy="no-referrer" />
-      {/if}
     {/if}
     {#each pictures as item (item.id)}
       {@const active = item === current}
@@ -789,7 +800,7 @@
     {/key}
   {/if}
   {#if embedUrl && playback !== 'iframe'}
-    <div class="media-layer" class:concealed={showFrame || (pager.moving && !movingVideo)}
+    <div class="media-layer" class:failed={videoError} class:concealed={pager.moving && pager.verticalOffset === null && !waitingVideo}
       style:top={(pager.verticalOffset ?? 0) + 'px'}
       style:bottom={-(pager.verticalOffset ?? 0) + 'px'}>
       <VideoPlayer bind:this={player} ondenied={restoreSoundPlayer} {promoted} {soundOn} {rateLocked} rate={rateLocked ? 2 : rate}
@@ -901,6 +912,7 @@
     align-items: center;
     justify-content: center;
 
+    &.failed :global(video) { visibility: hidden; }
     &.departing {
       pointer-events: none;
       :global(video) { display: block; object-fit: contain; max-width: 100%; max-height: 100%; }
@@ -970,6 +982,11 @@
     &.panning :global(img.viewer-photo:not(.fit)) {
       cursor: grabbing;
     }
+
+    // Keep the player in the compositor under the cover until presentation.
+    &.covering { z-index: 3; pointer-events: none; }
+    .video-cover { background: #1a1c20; }
+    .video-cover img:global(.painted), canvas.slide { background: #000; }
 
     img.slide, canvas.slide {
       opacity: 1;

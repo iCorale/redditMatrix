@@ -1249,6 +1249,8 @@ test('a video keeps the same poster and single delayed spinner until the first f
     url: 'https://images.example/clock.mp4' } }
   const { page, open } = await fixture(t, () => [clip, ...rows(40)])
   await page.route('**/clock.mp4', () => {})
+  // Exercise the loadeddata fallback on browsers without frame callbacks.
+  await page.addInitScript(() => { HTMLVideoElement.prototype.requestVideoFrameCallback = undefined })
   await open()
   await page.locator('#card-0 .img').click()
   await page.waitForSelector('.loading-poster')
@@ -1348,8 +1350,11 @@ test('a warmed video frame stays visible through handoff until the active player
     }
   })
   let stall = false
-  await page.route('**/white.mp4', route => {
-    if (!stall) return route.fulfill({ path: 'tests/browser/white.mp4', contentType: 'video/mp4' })
+  const authorized = Promise.withResolvers()
+  t.after(() => authorized.resolve())
+  await page.route('**/white.mp4', async route => {
+    if (stall) await authorized.promise
+    return route.fulfill({ path: 'tests/browser/white.mp4', contentType: 'video/mp4' })
   })
   await open()
   await page.locator('#card-0 .img').tap()
@@ -1365,6 +1370,9 @@ test('a warmed video frame stays visible through handoff until the active player
   await checkPixels(page, [{ x: 80, y: 422, rgb: [255, 255, 255] }])
   assert.equal(await page.locator('video[src$="white.mp4"]').evaluate(el => el === window.authorized && !el.muted), true)
   await page.locator('video[src$="white.mp4"]').evaluate(el => el.dispatchEvent(new Event('loadeddata')))
+  await afterPaint(page)
+  assert.equal(await page.locator('.img-wrap > canvas.slide').count(), 1)
+  authorized.resolve()
   await page.waitForSelector('canvas.slide', { state: 'detached' })
   await page.waitForSelector('video')
 })
@@ -1887,4 +1895,83 @@ test('mixed feed prepares a video across two photos and promotes it without a se
   await page.waitForFunction(() => document.querySelector('.player video') === window.mixedTarget && !window.mixedTarget.paused)
   assert.deepEqual(requests, ['start.mp4', 'target.mp4'])
   assert.equal(calls.length, 1)
+})
+
+test('a delayed video cover survives release and stays above decoded data until presentation', async t => {
+  const next = phoneClip('next')
+  next.data.thumbnail = 'https://images.example/delayed.svg'
+  const { page, open } = await fixture(t, () => [phoneClip('first'), next, ...rows(40)], true)
+  await page.setViewportSize({ width: 390, height: 844 })
+  const cover = Promise.withResolvers()
+  const clip = Promise.withResolvers()
+  t.after(() => { cover.resolve(); clip.resolve() })
+  await page.addInitScript(() => {
+    const request = HTMLVideoElement.prototype.requestVideoFrameCallback
+    window.framesHeld = []
+    HTMLVideoElement.prototype.requestVideoFrameCallback = function (callback) {
+      return request.call(this, (...args) => {
+        if (this.src.endsWith('next.mp4') && !window.released) window.framesHeld.push(() => callback(...args))
+        else callback(...args)
+      })
+    }
+  })
+  await page.route('**/delayed.svg', async route => {
+    await cover.promise
+    await route.fulfill({ contentType: 'image/svg+xml',
+      body: '<svg xmlns="http://www.w3.org/2000/svg" width="160" height="90"><rect width="160" height="90" fill="blue"/></svg>' })
+  })
+  await page.route('**/*.mp4', async route => {
+    if (route.request().url().endsWith('next.mp4')) await clip.promise
+    await route.fulfill({ path: 'tests/browser/white.mp4', contentType: 'video/mp4' })
+  })
+  await open()
+  await page.locator('#card-0 .img').tap()
+  await page.waitForFunction(() => document.querySelector('video')?.readyState >= 2)
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  const layer = page.locator('.overlay')
+  const point = clientY => [{ clientX: 180, clientY, identifier: 0 }]
+  await layer.dispatchEvent('touchstart', { touches: point(560) })
+  await layer.dispatchEvent('touchmove', { touches: point(200) })
+  await page.locator('.page img').evaluate(img => { window.previewCover = img })
+  await layer.dispatchEvent('touchend', { changedTouches: point(200) })
+  await page.waitForFunction(() => !document.querySelector('.img-wrap').style.transform)
+  assert.ok(await page.locator('.loading-poster').evaluate(img => img === window.previewCover))
+  await checkPixels(page, [{ x: 80, y: 422, rgb: [26, 28, 32] }])
+  cover.resolve()
+  await page.locator('.loading-poster').evaluate(img => img.decode())
+  clip.resolve()
+  await page.waitForFunction(() => window.framesHeld.length && document.querySelector('.player video').readyState >= 2)
+  await checkPixels(page, [{ x: 80, y: 422, rgb: [0, 0, 255] }])
+  await page.evaluate(() => { window.released = true; window.framesHeld.forEach(run => run()) })
+  await page.waitForSelector('.loading-poster', { state: 'detached' })
+  await checkPixels(page, [{ x: 80, y: 422, rgb: [255, 255, 255] }])
+})
+
+test('late frames cannot clear a newer cover or block a healthy prediction', async t => {
+  const clips = [phoneClip('first'), phoneClip('next'), ...rows(40)]
+  const { page, open } = await fixture(t, () => clips, true)
+  await page.addInitScript(() => {
+    const request = HTMLVideoElement.prototype.requestVideoFrameCallback
+    window.lateFrames = []
+    HTMLVideoElement.prototype.requestVideoFrameCallback = function (callback) {
+      return request.call(this, (...args) => { window.lateFrames.push(() => callback(...args)) })
+    }
+  })
+  const requested = []
+  await page.route('**/*.mp4', route => {
+    requested.push(route.request().url().split('/').pop())
+    if (requested.at(-1) === 'first.mp4')
+      return route.fulfill({ path: 'tests/browser/green.mp4', contentType: 'video/mp4' })
+  })
+  await open()
+  await page.locator('#card-0 .img').tap()
+  await page.waitForFunction(() => window.lateFrames.length > 0)
+  await page.waitForSelector('.clip-spinner')
+  assert.ok(requested.includes('next.mp4'))
+  await dragViewer(page, [180, 550], [180, 150])
+  await page.waitForSelector('.player video[src$="next.mp4"]', { state: 'attached' })
+  await page.evaluate(() => window.lateFrames.forEach(run => run()))
+  await afterPaint(page)
+  assert.equal(await page.locator('.loading-poster').count(), 1)
+  await page.waitForSelector('.clip-spinner')
 })

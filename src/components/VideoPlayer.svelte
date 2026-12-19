@@ -2,7 +2,6 @@
   import { untrack, type Snippet } from 'svelte'
   import { fade } from 'svelte/transition'
   import { reducedMotion } from '@utils/motion'
-  import { releaseImage } from '@utils/actions'
   import SpeedFeedback from './lightbox/SpeedFeedback.svelte'
   import type { Post } from '@utils/feed/model'
   import { watchSeekFrame } from '@utils/seekFrame'
@@ -60,10 +59,13 @@
   let draggingTimeline = $state(false)
   let videoError = $state(false)
   let metadataId = $state<string>()
+  // Buffer scheduling can resume before the native surface is presented.
+  let decodedId = $state<string>()
   let readyId = $state<string>()
   const ready = $derived(readyId === current.id)
   export const status = {
     get ready() { return ready },
+    get decoded() { return decodedId === current.id },
     get metadata() { return metadataId === current.id },
     get boosting() { return hold.active },
     get lockProgress() { return hold.progress },
@@ -283,7 +285,7 @@
 
   function retryVideo() {
     if (!videoEl) return
-    readyId = undefined
+    decodedId = readyId = undefined
     videoError = false
     videoEl.load()
     start(videoEl)
@@ -324,6 +326,11 @@
       measured = { id: current.id, width: video.videoWidth, height: video.videoHeight }
   }
 
+  function markDecoded(node: HTMLVideoElement) {
+    decodedId = current.id
+    if (typeof node.requestVideoFrameCallback !== 'function') readyId = current.id
+  }
+
   function syncViewport() {
     viewW = innerWidth
     viewH = innerHeight
@@ -337,10 +344,10 @@
     host.prepend(node)
     const controller = new AbortController()
     const options = { signal: controller.signal }
-    const ready = () => { readyId = current.id }
+    const decoded = () => { if (node === videoEl) markDecoded(node) }
     node.addEventListener('loadedmetadata', noteVideoSize, options)
-    node.addEventListener('loadeddata', ready, options)
-    node.addEventListener('playing', ready, options)
+    node.addEventListener('loadeddata', decoded, options)
+    node.addEventListener('playing', decoded, options)
     node.addEventListener('play', onPlay, options)
     node.addEventListener('pause', onPause, options)
     node.addEventListener('error', onVideoError, options)
@@ -353,19 +360,8 @@
       event.stopPropagation()
       if (!event.repeat) togglePlay()
     }, options)
-    // Keep the playhead in step with short clips between timeupdate events.
-    let frameId: number | undefined
-    function trackFrame() {
-      if (node !== videoEl) return
-      if (!node.paused && !node.seeking && !draggingTimeline) currentTime = node.currentTime
-      frameId = node.requestVideoFrameCallback(trackFrame)
-    }
-    if (typeof node.requestVideoFrameCallback === 'function') {
-      frameId = node.requestVideoFrameCallback(trackFrame)
-    }
     return () => {
       controller.abort()
-      if (frameId !== undefined) node.cancelVideoFrameCallback(frameId)
       if (!departures.has(node)) node.remove()
     }
   })
@@ -387,13 +383,13 @@
       followTarget = null
       currentTime = duration = 0
       blocked = started = videoError = false
-      metadataId = readyId = undefined
+      metadataId = decodedId = readyId = undefined
       paused = true
       if (!src) return
       applySound(node)
       node.defaultPlaybackRate = node.playbackRate = rate
       if (node.src !== src) node.src = src
-      if (node.readyState >= 2) readyId = clipId
+      if (node.readyState >= 2) markDecoded(node)
       noteVideoSize()
       start(node)
     })
@@ -405,6 +401,25 @@
       if (departures.has(node)) return
       node.removeAttribute('src')
       node.load()
+    }
+  })
+
+  // Data availability can precede the first composited frame. Scope the
+  // callback to this source even when Safari reuses an authorized element.
+  $effect(() => {
+    const node = videoEl, id = clipId, src = videoUrl
+    if (!src || videoError || typeof node.requestVideoFrameCallback !== 'function') return
+    let active = true
+    let frameId = node.requestVideoFrameCallback(trackFrame)
+    function trackFrame() {
+      if (!active || node !== videoEl || id !== clipId || src !== videoUrl) return
+      if (node.readyState >= 2) decodedId = readyId = id
+      if (!node.paused && !node.seeking && !draggingTimeline) currentTime = node.currentTime
+      frameId = node.requestVideoFrameCallback(trackFrame)
+    }
+    return () => {
+      active = false
+      node.cancelVideoFrameCallback(frameId)
     }
   })
 
@@ -421,9 +436,6 @@
 <svelte:window onresize={syncViewport} />
 
 <div class="player" bind:this={host} hidden={!videoUrl && !posterUrl}>
-  {#if !ready && posterUrl}
-    <img class="loading-poster" use:releaseImage src={posterUrl} alt="" referrerpolicy="no-referrer" />
-  {/if}
   <div class="video-gestures" aria-hidden="true" use:gestures></div>
   {#if started && paused && !timelineActive && !clean}
     <div class="paused-mark" aria-hidden="true">
@@ -492,16 +504,6 @@
     object-fit: contain;
     cursor: pointer;
     &:not(:global(.sized)) { visibility: hidden; }
-  }
-
-  // WebKit can leave the video surface black until metadata arrives.
-  .loading-poster {
-    position: fixed;
-    inset: 0;
-    width: 100%;
-    height: 100%;
-    object-fit: contain;
-    pointer-events: none;
   }
 
   .paused-mark {

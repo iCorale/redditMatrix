@@ -138,8 +138,9 @@ export function createClipQueue(show: (frame?: ClipFrame) => void, ready: (id?: 
     }
     if (budget !== 'swipe') borrowed = false
     // A fast second swipe may arrive before the promoted player has a
-    // first frame. Keep its existing neighbour without starting new work.
-    if (budget === 'pending' && !near) return clear()
+    // first frame. After repeated fast moves only, refill up to two
+    // metadata slots so the requests do not start at the next release.
+    if (budget === 'pending' && !near && !rapid) return clear()
     const healthy = budget === 'healthy' || budget === 'swipe' || budget === 'pending'
     const second = healthy && extra?.embedUrl && videoSource(extra.embedUrl)
     if (far && !borrowed && (far.id !== extra?.id || far.src !== second || !second)) {
@@ -157,7 +158,7 @@ export function createClipQueue(show: (frame?: ClipFrame) => void, ready: (id?: 
 
     // Eligibility already accounts for playback pressure. A dwell timer
     // here would leave a fast swipe with no request to take over.
-    const preload = budget === 'limited' ? 'metadata' : 'auto'
+    const preload = budget === 'limited' || (budget === 'pending' && rapid && !near) ? 'metadata' : 'auto'
     near ??= createSlot(id, src, preload)
     const slot = near
     const node = slot.node
@@ -175,7 +176,7 @@ export function createClipQueue(show: (frame?: ClipFrame) => void, ready: (id?: 
     }
     const predict = () => {
       if (!active || !extra || !second || borrowed || node.error) return
-      if (budget === 'pending') return
+      if (budget === 'pending' && !rapid) return
       far ??= createSlot(extra.id, second, 'metadata')
       fill()
       if (!distant) {
@@ -190,7 +191,7 @@ export function createClipQueue(show: (frame?: ClipFrame) => void, ready: (id?: 
     }
     // Give the nearer request a head start. With ample playback in
     // reserve a slow response must not block the next quick swipe.
-    if (rapid && spare) predict()
+    if (rapid && (spare || budget === 'pending')) predict()
     const lead = spare && second && !far ? setTimeout(predict, 100) : undefined
     let reported = false
     const observe = () => {

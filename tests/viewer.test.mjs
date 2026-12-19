@@ -607,3 +607,25 @@ test('crossing an undecoded photo toward another photo keeps the following video
   assert.equal(scheduler.take('c', false), nodes[0])
   scheduler.clear()
 })
+
+test('rapid pending video handoffs replenish the next two slots without starting a full queue', async t => {
+  const { posts, nodes, posters, view, scheduler, input, player } = await schedulerFixture(t)
+  const window = view(posts)
+  window.travel = { ...window.travel, rapid: true, intent: 'posts' }
+  const pending = { ...input, window, player: undefined, ready: false }
+  scheduler.sync(pending)
+  assert.deepEqual(posters, ['c.png'])
+  assert.deepEqual(nodes.map(node => node.preload), ['metadata', 'metadata'])
+  scheduler.sync({ ...pending, dragging: true, swipe: posts[2] })
+  assert.deepEqual(nodes.map(node => node.preload), ['auto', 'metadata'])
+  assert.equal(scheduler.take('c', false), nodes[0])
+  const next = view(posts.slice(1))
+  next.travel = window.travel
+  scheduler.sync({ ...pending, window: next })
+  assert.deepEqual(nodes.slice(1).map(node => node.src), posts.slice(3).map(post => post.embedUrl))
+  assert.deepEqual(nodes.map(node => node.loads), [1, 1, 1])
+  player.buffered.end = () => 0.1
+  scheduler.sync({ ...input, window: next })
+  assert.deepEqual(nodes.slice(1).map(node => node.src), ['', ''])
+  scheduler.clear()
+})

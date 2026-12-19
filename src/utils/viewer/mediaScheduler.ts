@@ -76,21 +76,26 @@ export function createMediaScheduler(show: (frame?: ClipFrame) => void) {
     const pending = window.current?.embedUrl && !iframe && !ready && !failed
     const available = !!window.current?.embedUrl || current.photoAvailable
     const eligible = available && !failed && buffer !== 'blocked'
-    prepare(eligible ? ahead : undefined)
+    // The small next cover need not wait for this video's first frame.
+    prepare(eligible || (pending && ahead?.embedUrl) ? ahead : undefined)
     const rapidPosts = travel.rapid && travel.intent === 'posts'
     const crossing = dragging && !swipe && prediction?.[2] === 'swipe'
     const preview = swipe?.embedUrl && videoSource(swipe.embedUrl)
     const room = spare || (buffer === undefined && ready && !iframe)
     const expand = eligible && room && travel.intent !== 'images'
     const budget = buffer ?? 'healthy'
-    if (preview && swipe === first && (pending || !available) && clips.prepared(first)) {
+    const replenish = !!pending && rapidPosts && first === ahead && !!first
+    if (preview && swipe === first && replenish) {
+      predict(first, second, 'swipe')
+    } else if (preview && swipe === first && (pending || !available) && clips.prepared(first)) {
       predict(first, second, 'pending')
     } else if (preview) {
       predict(swipe, swipe === first && budget === 'healthy' ? second : undefined, 'swipe', room, rapidPosts)
     } else if (!crossing) {
       // A new foreground image can still be decoding while the next video
       // is already buffered. Preserve matching work through that transition.
-      if ((pending || !available) && (!swipe || swipe === ahead) && !failed) predict(first, second, 'pending')
+      if ((pending || !available) && (!swipe || swipe === ahead) && !failed)
+        predict(first, second, 'pending', false, replenish)
       else if (failed || !available) predict()
       else if (first !== ahead && budget !== 'healthy') predict(first, undefined, 'blocked')
       else predict(first, !sound || room ? second : undefined, budget, room, rapidPosts)
