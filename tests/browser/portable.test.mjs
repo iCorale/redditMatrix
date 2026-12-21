@@ -507,7 +507,14 @@ test('clean mode hides all video tools without changing playback or the frame', 
   }
   await clean.tap()
   await checkHidden()
+  // A compatibility click here would hit the newly restored clean button.
+  const tapEnd = await page.locator('.video-gestures').evaluateHandle(node => {
+    const result = {}
+    node.addEventListener('touchend', event => { result.prevented = event.defaultPrevented }, { once: true })
+    return result
+  })
   await page.touchscreen.tap(button.x + 22, button.y + 22)
+  assert.equal(await tapEnd.evaluate(state => state.prevented), true)
   await clean.waitFor()
   await page.keyboard.press('f')
   await checkHidden()

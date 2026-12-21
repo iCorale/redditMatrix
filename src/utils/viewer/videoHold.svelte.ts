@@ -75,7 +75,7 @@ export function createVideoHold(
         if (e.touches.length > 1) cancel()
       }, { capture: true, passive: true }),
       on(node, 'touchstart', e => {
-        e.preventDefault()
+        if (e.cancelable) e.preventDefault()
         pointer = undefined
         if (e.touches.length === 1) start(e.touches[0])
         else cancel()
@@ -85,9 +85,12 @@ export function createVideoHold(
         else cancel()
       }),
       on(node, 'touchend', e => {
+        // A fast second tap can arrive before Chrome honors touchstart prevention.
+        // Suppress the compatibility click before restoring controls under the finger.
+        if (e.cancelable) e.preventDefault()
         if (!e.touches.length && e.changedTouches.length === 1) finish(e.changedTouches[0], true)
         else cancel()
-      }),
+      }, { passive: false }),
       on(node, 'touchcancel', cancel),
       on(node, 'pointerdown', e => {
         if (e.pointerType === 'touch' || e.button !== 0 || !e.isPrimary) return
