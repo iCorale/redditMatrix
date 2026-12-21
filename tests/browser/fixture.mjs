@@ -7,12 +7,13 @@ import { launchBrowser } from './launch.mjs'
 import { build, preview } from 'vite'
 
 let browser, server, outDir
-export let origin
+export let origin, site
 before(async () => {
   // A deployment previews its exact staging directory. Only delete a directory we created.
   const staging = process.env.MATRIX_TEST_BUILD
   if (!staging) outDir = await mkdtemp(join(tmpdir(), 'rm-browser-'))
-  const config = { build: { outDir: staging || outDir }, logLevel: 'error' }
+  site = staging || outDir
+  const config = { build: { outDir: site }, logLevel: 'error' }
   if (!staging) await build(config)
   server = await preview({ ...config, preview: { host: '127.0.0.1', port: 0 } })
   origin = 'http://127.0.0.1:' + server.httpServer.address().port

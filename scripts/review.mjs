@@ -41,6 +41,7 @@ try {
   for (const script of ['validate', 'lint', 'format:check', 'test:coverage', 'test:scale']) run(script)
   built = run('build', { args: [site] })
   run('report:size', { args: [site], needsSite: true })
+  run('report:paths', { needsSite: true })
   run('test:chromium', { needsSite: true })
   run('test:portable', { needsSite: true, env: { MATRIX_BROWSER: 'webkit' } })
   run('report:ux', { needsSite: true })

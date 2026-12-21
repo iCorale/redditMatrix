@@ -62,7 +62,8 @@ test('blocked storage keeps measurement usable until reload', async t => {
 })
 
 test('the measurement summary holds timings only', async () => {
-  const { summarize, describeSample } = await server.ssrLoadModule('/src/utils/viewer/diagnostics.ts')
+  const { summarize } = await server.ssrLoadModule('/src/utils/viewer/report.ts')
+  const { describeSample } = await server.ssrLoadModule('/src/utils/viewer/diagnostics.ts')
   const base = { spinner: false, longFrames: 0, worstFrame: 0, stalls: 0 }
   const samples = [
     { ...base, kind: 'direct', prepared: true, ready: 4, ahead: 2.5, cover: true, content: 0, frame: 40, revealed: 60, dropped: 1, presented: 100 },
@@ -82,7 +83,8 @@ test('the measurement summary holds timings only', async () => {
 })
 
 test('an image sample records how far preparation got and where the time went', async () => {
-  const { photoHandover, photoOutcome, describeSample, summarize } = await server.ssrLoadModule('/src/utils/viewer/diagnostics.ts')
+  const { summarize } = await server.ssrLoadModule('/src/utils/viewer/report.ts')
+  const { photoHandover, photoOutcome, describeSample } = await server.ssrLoadModule('/src/utils/viewer/diagnostics.ts')
   assert.deepEqual(photoHandover(undefined, 1000), { stage: 'idle' })
   assert.deepEqual(photoHandover({ active: false, ready: false, requested: 100 }, 1000), { stage: 'idle' })
   assert.deepEqual(photoHandover({ active: true, ready: false, requested: 100, received: 1_000_000, expected: 4_000_000 }, 1300),
@@ -130,7 +132,7 @@ test('an image sample records how far preparation got and where the time went', 
 })
 
 test('copied detail timings separate seeking from decoding and keep browser fallback distinct', async () => {
-  const { diagnosticsReport } = await server.ssrLoadModule('/src/utils/viewer/diagnostics.ts')
+  const { diagnosticsReport } = await server.ssrLoadModule('/src/utils/viewer/report.ts')
   const patch = { ms: 745, fit: false, scale: 0.125, denominator: 8, x: 0.48, y: 0.823, path: 'region',
     cached: false, read: 45, worker: 690, draw: 10,
     work: { load: 20, decode: 620, encode: 12, jpeg: { reused: false, outbound: 12, prepare: 10, skip: 500, start: 1200, resumed: -1 } } }
@@ -147,7 +149,8 @@ test('copied detail timings separate seeking from decoding and keep browser fall
 })
 
 test('a Redgifs sample records the address lookup at the switch and its duration', async () => {
-  const { lookupHandover, lookupOutcome, describeSample, summarize } = await server.ssrLoadModule('/src/utils/viewer/diagnostics.ts')
+  const { summarize } = await server.ssrLoadModule('/src/utils/viewer/report.ts')
+  const { lookupHandover, lookupOutcome, describeSample } = await server.ssrLoadModule('/src/utils/viewer/diagnostics.ts')
   assert.deepEqual(lookupHandover(undefined, 1000), { lookup: 'none' })
   assert.deepEqual(lookupHandover({ started: 400 }, 1000), { lookup: 'pending', waited: 600 })
   assert.deepEqual(lookupHandover({ started: 400, finished: 900, failed: true }, 1000), { lookup: 'failed' })
@@ -903,4 +906,23 @@ test('rapid pending video handoffs replenish the next two slots without starting
   scheduler.sync({ ...input, window: next })
   assert.deepEqual(nodes.slice(1).map(node => node.src), ['', ''])
   scheduler.clear()
+})
+
+test('measurement trends preserve zero, skip pending frames and distinguish interruptions', async () => {
+  const { frameStats } = await server.ssrLoadModule('/src/utils/viewer/report.ts')
+  const { attention, resultLabel } = await server.ssrLoadModule('/src/utils/viewer/diagnostics.ts')
+  const waiting = { kind: 'image', prepared: false, longFrames: 0, spinner: false, stalls: 0 }
+  const failed = { ...waiting, outcome: 'failed' }
+  const times = [18, 0, 246, 14, 25]
+  const frames = times.map(frame => ({ ...waiting, frame }))
+  assert.deepEqual(frameStats([...frames, waiting, failed]), { times, median: 18, p90: 246 })
+  assert.deepEqual(frameStats([waiting, failed]), { times: [], median: undefined, p90: undefined })
+  assert.equal(resultLabel(waiting, true), '等待中')
+  assert.equal(resultLabel(waiting, false), '已中断')
+  assert.equal(resultLabel(frames[1], true), '0 ms')
+  assert.equal(resultLabel(failed, false), '失败')
+  assert.equal(attention(waiting), '')
+  for (const patch of [failed, { stalls: 1 }, { spinner: true }, { longFrames: 1 }, { dropped: 1 }, { failure: 'network' }]) {
+    assert.ok(attention({ ...waiting, ...patch }))
+  }
 })

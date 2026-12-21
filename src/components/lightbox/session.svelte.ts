@@ -1,4 +1,5 @@
 import { onDestroy, tick, untrack } from 'svelte'
+import { measurement } from '@store/diagnostics.svelte'
 import { feedControls } from '@store/feed.svelte'
 import { showToast } from '@store/toast.svelte'
 import { useNavigation } from '@utils/navigation.svelte'
@@ -42,6 +43,7 @@ export function createViewerSession(grid: ViewerGrid) {
 
   let returningTo = $state<number | null>(null)
   let Lightbox = $state.raw<Viewer>()
+  let tools = $state.raw<typeof import('./diagnosticTools')>()
   let opening = $state(false)
   let openingMessage = $state('')
   let lightboxIndex = $state<number | null>(null)
@@ -124,7 +126,7 @@ export function createViewerSession(grid: ViewerGrid) {
   // Invalidate the import as soon as another interaction starts, even if
   // the user finishes that interaction before the module arrives.
   $effect.pre(() => {
-    if (feed.mode === 'search' || feed.mode === 'selection') untrack(cancelPendingViewer)
+    if (feed.modal || feed.mode === 'selection') untrack(cancelPendingViewer)
   })
 
   function onHistoryChange() {
@@ -149,7 +151,8 @@ export function createViewerSession(grid: ViewerGrid) {
     grid.cancelJump()
     // Do not create a history entry until the viewer is ready. A second click,
     // Back, Escape or a different grid takes precedence over an in-flight import.
-    if (!Lightbox) {
+    const measure = measurement.enabled
+    if (!Lightbox || (measure && !tools)) {
       // The tap already owns this grid, even before startViewer can run.
       feed.cancelRefresh()
       opening = true
@@ -158,9 +161,16 @@ export function createViewerSession(grid: ViewerGrid) {
         if (version === viewVersion) openingMessage = grid.catalog.media[index]?.embedUrl ? '正在打开视频…' : '正在打开图片…'
       }, 180)
       try {
-        const module = await import('@components/Lightbox.svelte')
+        // Capture the first switch even on a cold load. A missing optional
+        // module must not prevent opening the viewer or revive a cancelled tap.
+        const [module, loaded] = await Promise.all([
+          import('@components/Lightbox.svelte'),
+          measure ? import('./diagnosticTools').catch(() => undefined) : undefined
+        ])
         if (version !== viewVersion) return
         Lightbox = module.default
+        tools = loaded
+        if (measure && !loaded) showToast('测量加载失败，本次浏览不计时')
       } catch {
         if (version !== viewVersion) return
         viewer.close()
@@ -312,6 +322,7 @@ export function createViewerSession(grid: ViewerGrid) {
   return {
     get highlighted() { return highlighted },
     get component() { return Lightbox },
+    get tools() { return measurement.enabled ? tools : undefined },
     get opening() { return opening },
     get openingMessage() { return openingMessage },
     get index() { return lightboxIndex },

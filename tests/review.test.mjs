@@ -37,7 +37,7 @@ fi
     return { report, steps: readFileSync(join(cwd, 'steps'), 'utf8') }
   }
   const failed = review('build')
-  assert.doesNotMatch(failed.steps, /test:chromium|test:portable|report:ux|report:size/)
+  assert.doesNotMatch(failed.steps, /test:chromium|test:portable|report:ux|report:size|report:paths/)
   assert.match(failed.report, /test:chromium .*跳过/)
   const partial = review('test:chromium')
   assert.match(partial.steps, /test:portable webkit /)
@@ -45,6 +45,7 @@ fi
   const { steps, report } = review('')
   assert.match(report, /measured the fresh build/)
   const site = steps.match(/test:portable webkit (.+)/)[1]
+  assert.equal(steps.match(/report:paths chrome (.+)/)[1], site)
   assert.notEqual(site, 'stale')
   assert.equal(existsSync(site), false)
 })

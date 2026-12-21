@@ -43,7 +43,7 @@ test('architecture guard rejects runtime cycles and upward dependencies', async 
   assert.throws(() => checkArchitecture(graph), /Circular import/)
 })
 
-test('gzip budgets count entry assets once and include lazy and nested chunks only in the total', async t => {
+test('gzip budgets count entry assets once and partition all lazy and nested chunks', async t => {
   const { checkSize, measureAssets } = await import('../scripts/report-size.mjs')
   const { gzipSync } = await import('node:zlib')
   const dir = await mkdtemp(join(tmpdir(), 'matrix-size-'))
@@ -54,16 +54,23 @@ test('gzip budgets count entry assets once and include lazy and nested chunks on
     '<script src="/base/assets/main.js?v=1"></script>',
     '<link rel="stylesheet" href="/base/assets/main.css">'
   ].join(''))
-  for (const file of ['main.js', 'main.css', 'viewer.js', 'nested/worker.wasm']) {
+  const decoders = ['nested/worker.wasm', 'jpeg.worker-AB12_-34.js', 'nested/png.worker.js']
+  for (const file of ['main.js', 'main.css', 'viewer.js', 'other.worker.js', ...decoders]) {
     await writeFile(join(dir, 'assets', file), file)
   }
   const result = await measureAssets(dir)
   const size = file => gzipSync(file).byteLength
   assert.equal(result.entry, size('main.js') + size('main.css'))
-  assert.equal(result.total, result.entry + size('viewer.js') + size('nested/worker.wasm'))
+  assert.equal(result.app, result.entry + size('viewer.js') + size('other.worker.js'))
+  assert.equal(result.decoder, decoders.reduce((sum, file) => sum + size(file), 0))
+  assert.equal(result.total, result.app + result.decoder)
   checkSize(result)
-  assert.throws(() => checkSize({ entry: 55 * 1024 + 1, total: 100 * 1024 }), /Entry gzip/)
-  assert.throws(() => checkSize({ entry: 20 * 1024, total: 205 * 1024 + 1 }), /Total gzip/)
+  const max = { entry: 55 * 1024, app: 140 * 1024, decoder: 80 * 1024, total: 220 * 1024 }
+  checkSize(max)
+  for (const [key, value] of Object.entries(max)) {
+    assert.throws(() => checkSize({ ...max, [key]: value + 1 }), new RegExp(key + ' gzip', 'i'))
+    assert.throws(() => checkSize({ ...max, [key]: undefined }), /Missing/)
+  }
   await rm(join(dir, 'assets', 'main.css'))
   await assert.rejects(measureAssets(dir), /Missing entry assets/)
 })
@@ -105,4 +112,14 @@ test('coverage fails on a missing module, a local regression or a lower aggregat
     assert.throws(() => checkCoverage({ ...report, [key]: { lines: metric(89) } }), /minimum 90%/)
   }
   assert.throws(() => checkCoverage({ ...report, [storage]: undefined }), /Missing coverage/)
+})
+
+test('size reports warn at exact boundaries and show added, removed and renamed hashes', async () => {
+  const { budgetStatus, moduleChanges } = await import('../scripts/report-size.mjs')
+  assert.deepEqual([89, 90, 94, 95, 100, 101].map(n => budgetStatus(n, 100)),
+    ['正常', '提示', '提示', '审查增长', '审查增长', '超出'])
+  const changes = moduleChanges(new Map([
+    ['index-x-Yz1234.js', 100], ['index-abcdefgh.css', 20], ['extra.js', 8]
+  ]), { index: 115, old: 9 })
+  assert.deepEqual(changes, [['index', 120, 5], ['extra', 8, 8], ['old', 0, -9]])
 })

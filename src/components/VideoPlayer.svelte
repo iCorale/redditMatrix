@@ -56,7 +56,8 @@
   const END_GAP = 0.1
 
   let draggingTimeline = $state(false)
-  let videoError = $state(false)
+  let failedId = $state<string>()
+  const videoError = $derived(failedId === current.id)
   let metadataId = $state<string>()
   // Buffer scheduling can resume before the native surface is presented.
   let decodedId = $state<string>()
@@ -278,7 +279,7 @@
     hold.cancel()
     resumeOnRelease = false
     resumeAfterSeek = false
-    videoError = true
+    failedId = current.id
     if (clean) onreveal()
     timeline?.cancel()
     clearSeekFeedback()
@@ -287,7 +288,7 @@
   function retryVideo() {
     if (!videoEl) return
     decodedId = readyId = undefined
-    videoError = false
+    failedId = undefined
     videoEl.load()
     start(videoEl)
   }
@@ -383,8 +384,8 @@
       draggingTimeline = resumeOnRelease = resumeAfterSeek = false
       followTarget = null
       currentTime = duration = 0
-      blocked = started = videoError = false
-      metadataId = decodedId = readyId = undefined
+      blocked = started = false
+      failedId = metadataId = decodedId = readyId = undefined
       paused = true
       if (!src) return
       applySound(node)

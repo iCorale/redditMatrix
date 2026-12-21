@@ -15,7 +15,13 @@ function createNavigation() {
   const listeners = new Set<(next: Visit) => void>()
   let viewerChanged: (() => void) | undefined
   let holdBack: (() => boolean) | undefined
-  let resumeVisit = false
+  const dialogs: (() => void)[] = []
+  function registerDialog(close: () => void) {
+    dialogs.push(close)
+    onDestroy(() => dialogs.splice(dialogs.indexOf(close), 1))
+  }
+
+  let resumeVisit: 'viewer' | 'feed' | undefined
   let resumeTries = 0
 
   function beforeNavigate(callback: (next: Visit) => void) {
@@ -50,9 +56,10 @@ function createNavigation() {
     const next = browser.read()
     if (resumeVisit) {
       if (sameVisit(next, route)) {
-        resumeVisit = false
+        const wasViewer = resumeVisit === 'viewer'
+        resumeVisit = undefined
         resumeTries = 0
-        viewerChanged?.()
+        if (!wasViewer) viewerChanged?.()
         return
       }
       // A second Back can land further away before the restore finishes.
@@ -61,12 +68,17 @@ function createNavigation() {
         history.forward()
         return
       }
-      resumeVisit = false
+      resumeVisit = undefined
       resumeTries = 0
     }
-    if (sameVisit(next, route)) viewerChanged?.()
-    else if (holdBack?.()) {
-      resumeVisit = true
+    // Back from a report (or its copy dialog) dismisses only the top layer.
+    // Forward to an existing viewer still takes precedence over the toolbar.
+    const same = sameVisit(next, route)
+    const dismiss = dialogs.at(-1)
+    if (same && (!dismiss || browser.viewer().current())) viewerChanged?.()
+    else if (dismiss || holdBack?.()) {
+      dismiss?.()
+      resumeVisit = same ? 'viewer' : 'feed'
       resumeTries = 1
       history.forward()
     } else activate(next)
@@ -87,5 +99,5 @@ function createNavigation() {
     }
   })
 
-  return { get route() { return route }, navigate, beforeNavigate, viewerHistory, holdLayerBack }
+  return { get route() { return route }, navigate, beforeNavigate, viewerHistory, holdLayerBack, registerDialog }
 }

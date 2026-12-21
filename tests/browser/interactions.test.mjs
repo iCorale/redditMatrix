@@ -553,6 +553,9 @@ test('UX narrow headers keep the page name and query legible without clipping', 
   await page.waitForSelector('#card-0 .shown')
   for (const width of [320, 390, 900, 320]) {
     await page.setViewportSize({ width, height: 568 })
+    const buttons = page.locator('header .bar-btn')
+    assert.equal(await buttons.count(), 4)
+    assert.ok(await buttons.evaluateAll(nodes => nodes.every(el => el.offsetWidth >= 44 && el.offsetHeight >= 44)))
     for (const selector of ['header .name', 'header .query span']) {
       const label = page.locator(selector)
       await label.waitFor()

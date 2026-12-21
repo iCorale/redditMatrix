@@ -752,3 +752,36 @@ test('navigation reads the last cached destination before saving the departing f
   assert.equal(await page.evaluate(() => scrollY), 1200)
   assert.equal(calls.length, 7)
 })
+
+test('report loading moves keyboard focus into the loaded sheet', async t => {
+  const { page, open } = await fixture(t)
+  await open()
+  await page.getByRole('button', { name: '换帖测量' }).press('Enter')
+  await page.getByRole('switch').waitFor()
+  assert.equal(await page.evaluate(() => !!document.activeElement.closest('dialog')), true)
+  await page.keyboard.press('Escape')
+  await page.locator('dialog').waitFor({ state: 'detached' })
+  assert.equal(await page.getByRole('button', { name: '换帖测量' }).evaluate(el => document.activeElement === el), true)
+})
+
+test('a stale quick copy error cannot cover a newer report', async t => {
+  const { page } = await fixture(t, undefined, true)
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText: () => new Promise((resolve, reject) => { window.rejectCopy = reject }) }
+    })
+  })
+  await page.goto(homeUrl() + 'r/space?debug=1')
+  await page.locator('#card-0 .img').tap()
+  await page.locator('.brief').tap()
+  await page.locator('.diagnostics').getByText('复制').tap()
+  await page.getByText('查看报告').tap()
+  const report = page.getByRole('dialog', { name: '换帖测量' })
+  await report.getByRole('button', { name: '关闭报告' }).waitFor()
+  await page.evaluate(() => window.rejectCopy(new Error('blocked')))
+  await afterPaint(page)
+  assert.equal(await page.locator('.manual-copy').count(), 0)
+  await page.keyboard.press('Escape')
+  await report.waitFor({ state: 'detached' })
+  await page.waitForSelector('.overlay')
+})

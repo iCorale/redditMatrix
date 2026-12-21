@@ -95,6 +95,13 @@
     margin: 0 auto;
     box-sizing: border-box;
   }
+  @media (max-width: 22.5rem) {
+    /* Leave the four 44px buttons intact when the feed gains multi-select. */
+    .row:has(:global([data-select-posts])) {
+      gap: 0;
+      padding-inline: 0;
+    }
+  }
   .lead,
   .actions {
     display: flex;

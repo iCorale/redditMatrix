@@ -13,7 +13,7 @@
   // The toolbar is interactive even before the first page module arrives.
   navigation.beforeNavigate(feed.dismiss)
   navigation.holdLayerBack(() => {
-    if (feed.mode !== 'search' && feed.mode !== 'selection') return false
+    if (!feed.modal && feed.mode !== 'selection') return false
     feed.dismiss()
     return true
   })

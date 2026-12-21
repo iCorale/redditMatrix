@@ -151,7 +151,7 @@
   // reader resumes automatic paging, never a scroll or resize notification.
   function resumeAfterJump() {
     if (jump.moving) jump.cancel()
-    if (!jump.paused || jump.moving || lightboxIndex !== null || feed.mode === 'search') return
+    if (!jump.paused || jump.moving || lightboxIndex !== null || feed.modal) return
     bottomPosts = undefined
     jump.resume()
     scheduleMaintain()
@@ -176,7 +176,7 @@
   function releaseRetry() {
     if (document.hidden) return
     viewer.anchor.release()
-    if (lightboxIndex !== null || feed.mode === 'search') return
+    if (lightboxIndex !== null || feed.modal) return
     resumeAfterJump()
     if (jump.moving) return
     if (phase === 'ready' || !canLoadPage(phase, busy, 'gesture')) return
@@ -371,7 +371,7 @@
   }
 
   async function onJump(dir: JumpDir) {
-    if (pendingPosition || document.hidden || !posts.length || jump.moving || feed.mode === 'viewer' || feed.mode === 'search') return
+    if (pendingPosition || document.hidden || !posts.length || jump.moving || feed.mode === 'viewer' || feed.modal) return
     viewer.cancelPending()
     viewer.anchor.release()
     bottomPosts = undefined
@@ -475,6 +475,7 @@
 {#if Lightbox && lightboxIndex !== null}
   <Lightbox
     bind:this={lightbox}
+    tools={viewer.tools}
     {catalog}
     {opened}
     offset={postOffset}

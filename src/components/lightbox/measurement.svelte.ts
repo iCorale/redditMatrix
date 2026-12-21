@@ -1,5 +1,5 @@
 import { onDestroy } from 'svelte'
-import { LONG_FRAME_MS, diagnosticsReport, photoHandover, type DetailSample, type PhotoStages, type Sample } from '@utils/viewer/diagnostics'
+import { LONG_FRAME_MS, photoHandover, type DetailSample, type PhotoStages, type Sample } from '@utils/viewer/diagnostics'
 
 type Mark = 'content' | 'frame' | 'revealed' | 'spinner' | 'stall' | 'failed' | 'unavailable'
 /** What the switch had in hand when it committed. */
@@ -8,10 +8,33 @@ export type Handover = Pick<Sample, 'kind' | 'prepared' | 'known' | 'cover' | 'l
   node?: HTMLVideoElement
   photo?: PhotoStages
 }
-const KEEP = 40
+export const KEEP = 40
 
 // Kept across lightbox openings until the tab closes or the list is cleared.
 let samples = $state.raw<Sample[]>([])
+
+let removed = $state.raw<Sample[]>([])
+let timer: ReturnType<typeof setTimeout>
+
+export const records = {
+  get samples() { return samples },
+  get removed() { return removed.length },
+  snapshot(live?: Sample) {
+    return live ? [...samples, live].slice(-KEEP) : samples
+  },
+  clear(viewer?: ViewerDiagnostics) {
+    viewer?.finish()
+    removed = samples
+    samples = []
+    clearTimeout(timer)
+    timer = setTimeout(() => { removed = [] }, 6000)
+  },
+  undo() {
+    clearTimeout(timer)
+    samples = [...removed, ...samples].slice(-KEEP)
+    removed = []
+  }
+}
 
 // Post ids stay inside the recorder to match late events to their switch.
 export function createViewerDiagnostics() {
@@ -112,25 +135,11 @@ export function createViewerDiagnostics() {
     if (live && target === id) update({ details: [...live.details ?? [], sample] })
   }
 
-  function report() {
-    const environment = `${innerWidth}×${innerHeight}@${devicePixelRatio} · ${navigator.userAgent}`
-    return diagnosticsReport(live ? [...samples, live] : samples, environment)
-  }
-
-  function clear() {
-    cancelAnimationFrame(raf)
-    samples = []
-    live = undefined
-    quality = undefined
-    id = ''
-  }
-
   onDestroy(finish)
 
   return {
-    get samples() { return samples },
     get live() { return live },
-    begin, mark, watch, note, detail, report, clear
+    begin, mark, watch, note, detail, finish
   }
 }
 

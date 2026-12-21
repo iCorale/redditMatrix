@@ -4,7 +4,7 @@ import { createOrdering } from './ordering.svelte'
 import { createSelection, type Choice } from './selection'
 import { createJumpControls } from './jump.svelte'
 
-type Mode = 'idle' | 'selection' | 'search' | 'viewer'
+type Mode = 'idle' | 'selection' | 'search' | 'report' | 'viewer'
 type FeedPage = {
   readonly hasPosts: boolean
   readonly refreshing: boolean
@@ -70,6 +70,8 @@ function createFeedControls() {
     cancelRefresh: () => page?.cancelRefresh(),
     get mode() { return mode },
     get selecting() { return selecting },
+    get modal() { return mode === 'search' || mode === 'report' },
+    startReport: () => enter('report'),
     startSearch: () => enter('search'),
     startSelection: () => enter('selection'),
     startViewer: () => enter('viewer'),

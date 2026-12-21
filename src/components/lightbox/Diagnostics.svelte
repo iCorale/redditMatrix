@@ -1,145 +1,111 @@
 <script lang="ts">
-  import { describeSample, summarize } from '@utils/viewer/diagnostics'
-  import { showToast } from '@store/toast.svelte'
-  import type { ViewerDiagnostics } from './measurement.svelte'
+  import { attention, describeSample, KIND_LABEL, resultLabel } from '@utils/viewer/diagnostics'
+  import { records, KEEP, type ViewerDiagnostics } from './measurement.svelte'
+  import ReportDialog from './ReportDialog.svelte'
 
-  let { diagnostics }: { diagnostics: ViewerDiagnostics } = $props()
-  let expanded = $state(true)
-  let manual = $state('')
-  const recent = $derived([...diagnostics.samples.slice(-4), ...diagnostics.live ? [diagnostics.live] : []].reverse())
-  const lines = $derived(summarize(diagnostics.samples))
-
-  // The viewer blocks text selection, so helpers live outside it in <body>,
-  // which the viewer lock leaves interactive.
-  function detached(node: HTMLElement) {
-    document.body.append(node)
-    return { destroy: () => node.remove() }
-  }
-
-  // A LAN address is not a secure context and has no Clipboard API. Selecting
-  // a field must stay inside the tap for Safari to allow the copy.
-  function copyBySelection(text: string) {
-    const previous = document.activeElement
-    const field = document.createElement('textarea')
-    field.value = text
-    field.setAttribute('readonly', '')
-    Object.assign(field.style, { position: 'fixed', top: '0', left: '0', opacity: '0', fontSize: '16px' })
-    document.body.append(field)
-    field.select()
-    field.setSelectionRange(0, text.length)
-    let copied = false
-    try {
-      copied = document.execCommand('copy')
-    } catch { /* unsupported */ }
-    field.remove()
-    if (previous instanceof HTMLElement) previous.focus({ preventScroll: true })
-    return copied
-  }
-
-  async function copy() {
-    const text = diagnostics.report()
-    if (!window.isSecureContext || !navigator.clipboard) {
-      if (copyBySelection(text)) showToast('已复制测量结果')
-      else manual = text
-      return
-    }
-    try {
-      await navigator.clipboard.writeText(text)
-      showToast('已复制测量结果')
-    } catch {
-      manual = text
-    }
-  }
-
-  function selectAll(node: HTMLTextAreaElement) {
-    node.focus({ preventScroll: true })
-    node.setSelectionRange(0, node.value.length)
-  }
+  let { diagnostics, hidden }: { diagnostics: ViewerDiagnostics; hidden: boolean } = $props()
+  let expanded = $state(false)
+  let report = $state(false)
+  const live = $derived(diagnostics.live)
+  const photo = $derived(live?.kind === 'image')
+  const ms = (value?: number) => value === undefined ? '—' : value + ' ms'
 </script>
 
-<!-- Only the buttons take touches. The viewer recognizes buttons as controls
-     at touchstart, so stopping that event would turn the tap into a page tap. -->
-<div class="diagnostics" role="status" aria-label="换帖测量">
-  <div class="bar">
-    <button type="button" onclick={() => { expanded = !expanded }}>
-      测量 {diagnostics.samples.length}
-    </button>
-    <button type="button" onclick={copy}>复制</button>
-    <button type="button" onclick={diagnostics.clear}>清空</button>
-  </div>
+<div class="diagnostics" inert={hidden} class:hidden>
+  <button class="brief" title="换帖测量详情" type="button" aria-expanded={expanded} onclick={() => expanded = !expanded}>
+    <span class:warn={live && !!attention(live)} class:bad={live?.outcome} class:ready={live?.frame !== undefined}>
+      {#if !live}等待换帖
+      {:else if live.outcome}{live.outcome === 'failed' ? '加载失败' : '不可用'}
+      {:else if live.frame === undefined}{photo ? '等待图片' : '等待首帧'}
+      {:else}{photo ? '图片' : '首帧'} {ms(live.frame)}{/if}
+    </span>
+  </button>
   {#if expanded}
-    {#each recent as sample, index (index)}
-      <div class:live={sample === diagnostics.live}>{describeSample(sample)}</div>
-    {/each}
-    {#each lines as line (line)}
-      <div class="summary">{line}</div>
-    {/each}
+    <section>
+      {#if live}
+        <div class="live" title={describeSample(live)}>
+          <div><strong>{KIND_LABEL[live.kind]} · #{Math.min(KEEP, records.samples.length + 1)}</strong>
+            {live.prepared ? '已备' : '未备'}{attention(live) ? ' · ' + attention(live) : ''}</div>
+          <div>首个画面 <b>{ms(live.content)}</b></div>
+          <div>{photo ? '图片可用' : '视频首帧'} <b>{resultLabel(live, true)}</b></div>
+          {#if photo}
+            <small>{live.failure ? '浏览器加载 ' + ms(live.decode) : '下载 ' + ms(live.download) + ' · 解码 ' + ms(live.decode)}</small>
+            <small>{live.failure ? '直读失败 ' + live.failure : live.pixels ? live.pixels + ' MP · ' + (live.format ?? '') : '等待原图信息'}
+              {live.details?.length ? ' · 细节 ' + live.details.length + ' 块' : ''}</small>
+          {:else}
+            <div>封面移除 <b>{ms(live.revealed)}</b></div>
+            <small>已缓冲 {live.ahead ?? '—'} s · 长帧 {live.longFrames} 次</small>
+          {/if}
+        </div>
+      {:else}
+        <p>上下换帖后开始计时</p>
+      {/if}
+      <footer>
+        <button type="button" onclick={() => report = true}>查看报告</button>
+        <!-- Opening the report invalidates any pending quick-copy result. -->
+        {#if !report}
+          <!-- Load before the gesture so Safari can copy synchronously. -->
+          {#await import('./CopyReport.svelte')}
+            <button type="button" disabled>准备复制…</button>
+          {:then copy}
+            <copy.default {live} />
+          {:catch}
+            <button type="button" disabled>复制不可用</button>
+          {/await}
+        {/if}
+      </footer>
+    </section>
   {/if}
 </div>
 
-{#if manual}
-  <div class="manual-copy" use:detached role="dialog" aria-label="手动复制测量结果">
-    <p>浏览器不允许自动复制。长按文字，选「全选」后拷贝。</p>
-    <textarea readonly value={manual} use:selectAll></textarea>
-    <button type="button" onclick={() => { manual = '' }}>完成</button>
-  </div>
+{#if report}
+  <ReportDialog viewer={diagnostics} onclose={() => report = false} />
 {/if}
 
-<style lang="scss">
+<style>
   .diagnostics {
     position: fixed;
-    top: calc(0.5rem + env(safe-area-inset-top));
-    left: 50%;
-    transform: translateX(-50%);
-    z-index: 20;
-    max-width: min(28rem, calc(100vw - 7rem));
-    padding: 0.25rem 0.5rem;
-    border-radius: 0.5rem;
-    background: rgb(0 0 0 / 62%);
-    color: #fff;
-    font: 11px/1.45 ui-monospace, Menlo, monospace;
+    top: var(--lb-top);
+    left: calc(12px + env(safe-area-inset-left));
+    z-index: 11;
+    font: 13px/1.6 var(--font-sans);
+    font-variant-numeric: tabular-nums;
+    color: white;
     pointer-events: none;
   }
-  .bar { display: flex; gap: 0.25rem; }
-  button {
-    min-height: 32px;
-    padding: 0 0.5rem;
-    border: 0;
-    border-radius: 0.375rem;
-    background: rgb(255 255 255 / 14%);
-    color: inherit;
-    font: inherit;
-    pointer-events: auto;
-    cursor: pointer;
-  }
-  .live { color: #ffd479; }
-  .summary { color: #9fe0a8; }
-
-  .manual-copy {
-    position: fixed;
-    inset: calc(1rem + env(safe-area-inset-top)) 1rem calc(1rem + env(safe-area-inset-bottom));
-    z-index: 1001;
+  .hidden { visibility: hidden; }
+  button { background: none; color: inherit; font: inherit; border: 0; min-height: 44px; cursor: pointer; pointer-events: auto; padding: 0; }
+  .brief { display: grid; place-items: center; width: 136px; }
+  .brief span {
     display: flex;
-    flex-direction: column;
-    gap: 0.5rem;
-    padding: 0.75rem;
-    border-radius: 0.75rem;
-    background: #1c1d21;
-    color: #fff;
-    font-size: 0.875rem;
-    p { margin: 0; }
-    textarea {
-      flex: 1;
-      min-height: 0;
-      padding: 0.5rem;
-      border: 0;
-      border-radius: 0.5rem;
-      background: #000;
-      color: #fff;
-      font: 16px/1.4 ui-monospace, Menlo, monospace;
-      -webkit-user-select: text;
-      user-select: text;
-    }
-    button { min-height: 44px; font-size: 1rem; }
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    font-weight: 600;
+    background: #19191dda;
+    width: 100%;
+    height: 34px;
+    border-radius: 30px;
+    white-space: nowrap;
+  }
+  span::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: #bbb; }
+  .ready::before { background: #75e3bc; }
+  .warn::before { background: #ffc570; }
+  .bad::before { background: #ff8585; }
+  span::after { content: ''; width: 5px; height: 5px; border: solid #ccc; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); }
+  [aria-expanded=true] span::after { transform: rotate(225deg); }
+  section { margin-top: 4px; background: #17171bf2; border-radius: 16px; width: 232px; text-align: center; }
+  .live { padding: 12px 16px; color: #c6c6cd; }
+  .live div { display: flex; justify-content: space-between; }
+  b, strong { color: white; }
+  small { display: block; text-align: left; font-size: 12px; }
+  p { padding-top: 14px; }
+  footer { display: grid; grid-template-columns: 1fr 1fr; border-top: 1px solid #fff2; }
+  @media (pointer: coarse) {
+    .brief { margin-left: 48px; width: clamp(104px, 100vw - 216px, 136px); }
+  }
+  @media (max-width: 350px) {
+    .brief { font-size: 12px; }
+    .brief span { gap: 4px; }
   }
 </style>

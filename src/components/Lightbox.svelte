@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, onMount } from 'svelte'
+  import { onDestroy, onMount, untrack } from 'svelte'
   import { on } from 'svelte/events'
   import { SvelteMap } from 'svelte/reactivity'
 
@@ -16,10 +16,7 @@
   import Caption from './lightbox/Caption.svelte'
   import Navigation from './lightbox/Navigation.svelte'
   import { createViewerHints } from './lightbox/hints.svelte'
-  import Diagnostics from './lightbox/Diagnostics.svelte'
-  import { createViewerDiagnostics } from './lightbox/measurement.svelte'
-  import { measurement } from '@store/diagnostics.svelte'
-  import { lookupHandover, lookupOutcome, photoOutcome, type SampleKind } from '@utils/viewer/diagnostics'
+  import type { SampleKind } from '@utils/viewer/diagnostics'
   import type { Post } from '@utils/feed/model'
   import { createMediaScheduler } from '@utils/viewer/mediaScheduler'
   import { clipFrame, type ClipFrame } from '@utils/viewer/preload'
@@ -47,6 +44,7 @@
   import { showToast } from '@store/toast.svelte'
 
   interface Props {
+    tools?: typeof import('./lightbox/diagnosticTools')
     catalog: PostIndex
     opened: ReadonlyMap<string, string>
     offset: number
@@ -59,7 +57,7 @@
   }
 
   let {
-    catalog, opened, offset, currentIndex, onindexchange,
+    tools: providedTools, catalog, opened, offset, currentIndex, onindexchange,
     phase, busy, onedge, onclose
   }: Props = $props()
 
@@ -470,7 +468,8 @@
   })
 
   // Local diagnostics only. Never log media identifiers, addresses or titles.
-  const diagnostics = measurement.enabled ? createViewerDiagnostics() : undefined
+  const tools = untrack(() => providedTools)
+  const diagnostics = tools?.createViewerDiagnostics()
   // A keyed preview that already loaded during the drag won't fire load again.
   function paintedPoster(id: string) {
     return scrollContainer?.querySelector<HTMLImageElement>('[data-preview-id].painted')?.dataset.previewId === id
@@ -488,7 +487,7 @@
     const known = peekRedgifsMedia(slug)
     return {
       cover: !!(sharpCover(still) || known?.poster), known: !!known?.video,
-      ...known?.video ? {} : lookupHandover(redgifsLookupTimes(slug), performance.now())
+      ...known?.video ? {} : tools?.lookupHandover(redgifsLookupTimes(slug), performance.now())
     }
   }
   $effect(() => {
@@ -505,7 +504,7 @@
         if (sample !== handoff) return
         if (import.meta.env.DEV)
           console.debug('[viewer]', { event, preparedAtRelease: sample.prepared, elapsedMs: Math.round(performance.now() - sample.at) })
-        if (sample.video && playbackSlug) diagnostics?.note(sample.id, lookupOutcome(redgifsLookupTimes(playbackSlug)))
+        if (sample.video && playbackSlug && tools) diagnostics?.note(sample.id, tools.lookupOutcome(redgifsLookupTimes(playbackSlug)))
         diagnostics?.mark(sample.id, outcome ?? 'frame')
         if (sample.video && player && !outcome) diagnostics?.watch(sample.id, player.surface())
         handoff = undefined
@@ -513,12 +512,13 @@
       if (!sample.video) {
         const failed = photo?.kind === 'error'
         if (!imgLoaded && !failed) return
-        diagnostics?.note(sample.id, photoOutcome(photoTrace(url)))
+        if (tools) diagnostics?.note(sample.id, tools.photoOutcome(photoTrace(url)))
         if (failed) return report('image-failed', 'failed')
         return report('image-ready')
       }
       if (lookupFailed) return report('lookup-' + playback, playback === 'failed' ? 'failed' : 'unavailable')
       if (!player || !videoUrl) return
+      if (videoError) return report('video-failed', 'failed')
       const node = player.surface()
       if (!node.requestVideoFrameCallback) {
         if (player.status.ready) report('video-ready')
@@ -679,6 +679,8 @@
   })
 
   function handleKeydown(event: KeyboardEvent) {
+    // A button removed by a dialog action can leave the key target on body.
+    if (diagnostics && document.querySelector('dialog:modal')) return
     if (moreOpen && event.key === 'Escape') {
       event.preventDefault()
       closeMore()
@@ -999,8 +1001,8 @@
   {#if showCaption}
     <Caption {current} {gallery} number={offset + postIndex + 1} count={offset + catalog.count} {done} zoomed={isZoomed} hidden={chromeOff} />
   {/if}
-  {#if diagnostics}
-    <Diagnostics {diagnostics} />
+  {#if diagnostics && tools}
+    <tools.Panel {diagnostics} hidden={chromeOff || draggingTimeline || moreOpen} />
   {/if}
 </div>
 

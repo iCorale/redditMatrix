@@ -2,6 +2,9 @@
   import { tick } from 'svelte'
 
   // icons
+  import { measurement } from '@store/diagnostics.svelte'
+  import ReportDialog from '../lightbox/ReportDialog.svelte'
+  import Pulse from '~icons/mdi/pulse'
   import ArrowBack from '~icons/mdi/arrow-left'
   import Search from '~icons/mdi/magnify'
   import Select from '~icons/mdi/checkbox-multiple-marked-outline'
@@ -96,6 +99,9 @@
     </div>
   {/snippet}
   {#snippet actions()}
+      <button type="button" class="bar-btn" aria-label="换帖测量" title="换帖测量"
+        aria-haspopup="dialog" style:color={measurement.enabled ? 'var(--accent-color)' : undefined}
+        onclick={feed.startReport}><Pulse /></button>
       {#if feed.hasPosts}
         <button
           type="button"
@@ -154,6 +160,10 @@
     </div>
   {/snippet}
 </AppBar>
+
+{#if feed.mode === 'report'}
+  <ReportDialog onclose={feed.dismiss} />
+{/if}
 
 <style lang="scss">
   .title {
@@ -216,6 +226,11 @@
         padding: 0.25rem 0.4rem;
         color: var(--foreground-color);
       }
+    }
+  }
+  @media (max-width: 22.5rem) {
+    .query :global(svg:first-child) {
+      display: none;
     }
   }
   .below {

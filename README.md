@@ -34,7 +34,7 @@
 | **关闭 Lightbox 自动定位** | 关闭时定位到当前帖子的封面卡片。展开模式定位到具体图片。回到同一列表后可以继续浏览上次打开的那张图 |
 | **Redgifs 内容支持** | 识别 `redgifs.com` 链接，瀑布流展示缩略图（标注播放图标）。灯箱拿到视频文件后用底部进度条播放。查询失败静默重试一次，仍失败时提示重新加载；作品已删除时提示不可用并给出 Redgifs 链接，不嵌入会挡住滑动的网页播放器 |
 | **多图 Gallery 支持** | 默认折叠，每帖只显示首图，右上角标注张数。首页的「外观设置 → 图集展示」可改为逐张展开，浏览器会记住选择 |
-| **换帖测量** | 首页「外观与浏览」可随时打开或关闭。打开后灯箱顶部显示换帖耗时，仅当前标签页有效。地址 `?debug=1` 仍可打开 |
+| **换帖测量** | 在版块顶部点波形图标，或到首页「外观与浏览」开启。灯箱顶部显示图片可用或视频首帧耗时，点开看详情。版块和灯箱都能查看、筛选和复制报告。仅当前标签页有效，兼容 `?debug=1` |
 | **继续加载** | 已摆开的卡片接近用完时再向 Reddit 要下一页。同一时间只有一个请求。新帖先去重再追加 |
 | **右下角按钮** | 版块页从上到下是相关版块、刷新、跳跃。刷新保留旧列表，成功后回到顶部。↓ 直达已加载列表底部，↑ 直达顶部。到达任一端后自动切换方向。跳跃不会请求下一页。 |
 | **版块搜索** | 支持在指定 subreddit 内关键词搜索 |
@@ -71,7 +71,7 @@
 | `src/components/Grid.svelte`、`Card.svelte` | 挂载附近卡片，按原图地址加载图片，报告真实尺寸和用户操作 |
 | `src/utils/photo/file.ts`、`scheduler.ts`、`cache.ts`、`photos.ts` | 分别处理原文件读取、下载与解码排队、缓存预算与资源释放、图片准备与订阅 |
 | [diagnostics.svelte.ts](src/store/diagnostics.svelte.ts) | 应用挂载前从地址或标签页存储初始化换帖测量开关。设置页和灯箱共用这份状态 |
-| [measurement.svelte.ts](src/components/lightbox/measurement.svelte.ts)、[diagnostics.ts](src/utils/viewer/diagnostics.ts) | 随灯箱加载，分别负责采样和报告。仅在开启测量时创建采样实例 |
+| [measurement.svelte.ts](src/components/lightbox/measurement.svelte.ts)、[diagnostics.ts](src/utils/viewer/diagnostics.ts) | 开启测量后，打开灯箱时才加载采样和简报。展开详情时准备[复制](src/components/lightbox/CopyReport.svelte)，首次查看时加载[报告界面](src/components/lightbox/MeasurementReport.svelte)。统计和文本格式见 [report.ts](src/utils/viewer/report.ts) |
 | `src/components/lightbox/session.svelte.ts` | 每个网格有独立的灯箱会话，负责按需加载、操作取消、换图、焦点和进出动画 |
 | `src/components/Lightbox.svelte`、`lightbox/Caption.svelte`、`lightbox/PostInfo.svelte`、`Navigation.svelte`、`hints.svelte.ts` | 灯箱界面、图片与视频共用的帖子信息、翻页控件和按时消失的提示 |
 | `src/utils/viewer/posts.ts`、`pager.svelte.ts`、`touch.svelte.ts`、`photoZoom.svelte.ts` | 帖子和图片索引、翻页动画、触摸手势、缩放与平移 |
@@ -158,6 +158,7 @@ pnpm run lint
 pnpm run format:check
 pnpm run test:coverage
 pnpm run test:browser
+pnpm run report:paths
 pnpm run report:ux
 ```
 
@@ -189,7 +190,9 @@ MATRIX_BROWSER=webkit pnpm run test:portable
 
 GitHub Actions 在普通分支推送和拉取请求时运行 `pnpm run review`。工作流合入默认分支后，支持手动运行，并于每周五上海时间 10 点检查默认分支。拉取请求运行 1 轮长滚动，其余运行 10 轮。两个内核共用本次临时构建。任务摘要包含各步骤状态、覆盖率、体积和模拟触屏计时。计时用于观察，行为断言参与检查。工作流只读仓库，不执行部署。
 
-在 `pnpm run build` 后运行 `pnpm run report:size` 查看构建体积。入口 HTML 直接引用的 JS 和 CSS 去重后按 gzip 合计不超过 55 KiB。`assets/` 下全部 JS、CSS 和 WebAssembly 合计不超过 205 KiB，含按需加载的模块。超过任一项时检查失败。
+在 `pnpm run build` 后运行 `pnpm run report:size` 查看模块占比、增减和 gzip 硬预算。入口 HTML 直接引用的 JS 和 CSS 去重后上限 55 KiB。全部应用代码上限 140 KiB，含入口和按需加载的 JS、CSS，解码器单列 80 KiB（所有 Wasm 和 JPEG、PNG Worker）。两类合计上限 220 KiB。使用率达到 90% 提示，达到 95% 审查增长，超过任一上限才因体积失败。
+
+`pnpm run report:paths` 观察 Chromium 冷启动到首页、版块和灯箱的累计代码量。路径超过参考值只提示。两份报告都包含在 `pnpm run review` 中，口径和拆分前后对照见[体积基线](docs/BASELINE.md#构建体积与冷启动路径)。
 
 ### 网页构建
 
