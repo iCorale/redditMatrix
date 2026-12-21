@@ -15,19 +15,54 @@ function setGlobal(t, name, value) {
   })
 }
 
-test('the measurement switch lasts for the tab and the summary holds timings only', async () => {
-  const { readDiagnosticsFlag, summarize, describeSample } = await server.ssrLoadModule('/src/utils/viewer/diagnostics.ts')
+test('measurement initializes from the link or the current tab and saves manual choices', async t => {
+  const { measurement } = await server.ssrLoadModule('/src/store/diagnostics.svelte.ts')
   const saved = new Map()
-  const store = { getItem: key => saved.get(key) ?? null, setItem: (key, value) => saved.set(key, value), removeItem: key => saved.delete(key) }
-  assert.equal(readDiagnosticsFlag('', store), false)
-  assert.equal(readDiagnosticsFlag('?q=cats&debug=1', store), true)
-  assert.equal(readDiagnosticsFlag('?q=cats', store), true)
-  assert.equal(readDiagnosticsFlag('?debug=0', store), false)
-  assert.equal(readDiagnosticsFlag('', store), false)
-  const denied = { getItem() { throw Error('denied') }, setItem() { throw Error('denied') }, removeItem() {} }
-  assert.equal(readDiagnosticsFlag('?debug=1', denied), true)
-  assert.equal(readDiagnosticsFlag('', denied), false)
+  setGlobal(t, 'sessionStorage', {
+    getItem: key => saved.get(key) ?? null,
+    setItem: (key, value) => saved.set(key, value),
+    removeItem: key => saved.delete(key)
+  })
+  const url = new URL('https://matrix.example/settings')
+  setGlobal(t, 'location', url)
+  const start = search => {
+    url.search = search
+    measurement.initialize()
+    return measurement.enabled
+  }
+  assert.equal(start(''), false)
+  assert.equal(start('?q=cats&debug=1'), true)
+  assert.equal(start('?q=cats'), true)
+  assert.equal(start('?debug=invalid'), true)
+  assert.equal(start('?debug=0'), false)
+  assert.equal(start(''), false)
+  measurement.set(true)
+  assert.equal(measurement.enabled, true)
+  assert.equal(start(''), true)
+  measurement.set(false)
+  assert.equal(measurement.enabled, false)
+  assert.equal(start(''), false)
+})
 
+test('blocked storage keeps measurement usable until reload', async t => {
+  const { measurement } = await server.ssrLoadModule('/src/store/diagnostics.svelte.ts')
+  const denied = () => { throw Error('denied') }
+  setGlobal(t, 'sessionStorage', { getItem: denied, setItem: denied, removeItem: denied })
+  const url = new URL('https://matrix.example/settings?debug=1')
+  setGlobal(t, 'location', url)
+  measurement.initialize()
+  assert.equal(measurement.enabled, true)
+  url.search = ''
+  measurement.initialize()
+  assert.equal(measurement.enabled, false)
+  measurement.set(true)
+  assert.equal(measurement.enabled, true)
+  measurement.set(false)
+  assert.equal(measurement.enabled, false)
+})
+
+test('the measurement summary holds timings only', async () => {
+  const { summarize, describeSample } = await server.ssrLoadModule('/src/utils/viewer/diagnostics.ts')
   const base = { spinner: false, longFrames: 0, worstFrame: 0, stalls: 0 }
   const samples = [
     { ...base, kind: 'direct', prepared: true, ready: 4, ahead: 2.5, cover: true, content: 0, frame: 40, revealed: 60, dropped: 1, presented: 100 },

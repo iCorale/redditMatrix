@@ -18,7 +18,8 @@
   import { createViewerHints } from './lightbox/hints.svelte'
   import Diagnostics from './lightbox/Diagnostics.svelte'
   import { createViewerDiagnostics } from './lightbox/measurement.svelte'
-  import { diagnosticsEnabled, lookupHandover, lookupOutcome, photoOutcome, type SampleKind } from '@utils/viewer/diagnostics'
+  import { measurement } from '@store/diagnostics.svelte'
+  import { lookupHandover, lookupOutcome, photoOutcome, type SampleKind } from '@utils/viewer/diagnostics'
   import type { Post } from '@utils/feed/model'
   import { createMediaScheduler } from '@utils/viewer/mediaScheduler'
   import { clipFrame, type ClipFrame } from '@utils/viewer/preload'
@@ -469,7 +470,7 @@
   })
 
   // Local diagnostics only. Never log media identifiers, addresses or titles.
-  const diagnostics = diagnosticsEnabled() ? createViewerDiagnostics() : undefined
+  const diagnostics = measurement.enabled ? createViewerDiagnostics() : undefined
   // A keyed preview that already loaded during the drag won't fire load again.
   function paintedPoster(id: string) {
     return scrollContainer?.querySelector<HTMLImageElement>('[data-preview-id].painted')?.dataset.previewId === id

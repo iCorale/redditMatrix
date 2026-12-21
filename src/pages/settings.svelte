@@ -1,6 +1,8 @@
 <script lang="ts">
   import { readPreference, writePreference } from '@utils/preferences'
   import { GALLERY_MODE } from '@utils/viewer/posts'
+  import { measurement } from '@store/diagnostics.svelte'
+  import SegmentedChoice from '@components/SegmentedChoice.svelte'
   import Check from '~icons/mdi/check'
   import { theme, solidText, ACCENTS, type Accent, type Scheme } from '@store/theme'
 
@@ -10,27 +12,13 @@
     writePreference(GALLERY_MODE, value ? 'expanded' : 'collapsed')
   }
 
-  let schemeGroup: HTMLDivElement
-
-  function moveChoice(event: KeyboardEvent & { currentTarget: HTMLButtonElement }) {
-    if (event.altKey || event.ctrlKey || event.metaKey || event.isComposing) return
-    const keys = ['ArrowLeft', 'ArrowUp', 'ArrowRight', 'ArrowDown', 'Home', 'End']
-    if (!keys.includes(event.key)) return
-    const group = event.currentTarget.parentElement
-    if (!group) return
-    const choices = Array.from(group.querySelectorAll<HTMLButtonElement>('[role="radio"]'))
-    const step = event.key === 'ArrowLeft' || event.key === 'ArrowUp' ? -1 : 1
-    const index = (choices.indexOf(event.currentTarget) + step + choices.length) % choices.length
-    const next = event.key === 'Home' ? choices[0] : event.key === 'End' ? choices.at(-1) : choices[index]
-    event.preventDefault()
-    next?.focus()
-    if (next !== event.currentTarget) next?.click()
-  }
+  let schemeGroup: { focusFirst(): void }
 
   function reset() {
     theme.reset()
     setGallery(false)
-    schemeGroup.querySelector('button')?.focus()
+    measurement.set(false)
+    schemeGroup.focusFirst()
   }
 
   const schemes: { value: Scheme; label: string }[] = [
@@ -48,7 +36,7 @@
   }
 
   const { scheme, accent: selected, customAccent } = $derived(theme.current)
-  const isDefault = $derived(scheme === 'system' && selected === 'rose' && !customAccent && !expanded)
+  const isDefault = $derived(scheme === 'system' && selected === 'rose' && !customAccent && !expanded && !measurement.enabled)
 </script>
 
 <svelte:head><title>外观与浏览 · RMatrix</title></svelte:head>
@@ -56,19 +44,7 @@
 <main>
   <section>
     <h2>配色模式</h2>
-    <div class="segmented" role="radiogroup" aria-label="配色模式" bind:this={schemeGroup}>
-      {#each schemes as option (option.value)}
-        <button
-          type="button"
-          role="radio"
-          onkeydown={moveChoice}
-          tabindex={scheme === option.value ? 0 : -1}
-          aria-checked={scheme === option.value}
-          class:active={scheme === option.value}
-          onclick={() => theme.setScheme(option.value)}>{option.label}</button
-        >
-      {/each}
-    </div>
+    <SegmentedChoice label="配色模式" options={schemes} value={scheme} onchange={theme.setScheme} bind:this={schemeGroup} />
   </section>
 
   <section>
@@ -107,14 +83,8 @@
   <section>
     <h2>图集展示</h2>
     <p class="hint">{expanded ? '每张图片单独展示，可以逐张多选。' : '只显示首图，多选时选中整组。'}</p>
-    <div class="segmented gallery" role="radiogroup" aria-label="图集展示">
-      <button type="button" role="radio" aria-checked={!expanded} class:active={!expanded}
-        tabindex={expanded ? -1 : 0} onkeydown={moveChoice}
-        onclick={() => setGallery(false)}>折叠图集</button>
-      <button type="button" role="radio" aria-checked={expanded} class:active={expanded}
-        tabindex={expanded ? 0 : -1} onkeydown={moveChoice}
-        onclick={() => setGallery(true)}>展开图集</button>
-    </div>
+    <SegmentedChoice label="图集展示" value={expanded} onchange={setGallery}
+      options={[{ value: false, label: '折叠图集' }, { value: true, label: '展开图集' }]} />
   </section>
 
   <section class="preview">
@@ -127,6 +97,13 @@
       </div>
       <span>{expanded ? '3 张独立图片' : '1 组 · 3 张图片'}</span>
     </div>
+  </section>
+
+  <section>
+    <h2>换帖测量</h2>
+    <p class="hint">{measurement.enabled ? '灯箱顶部显示换帖耗时。仅当前标签页有效。' : '排查卡顿时打开。关闭后不影响浏览。'}</p>
+    <SegmentedChoice label="换帖测量" value={measurement.enabled} onchange={measurement.set}
+      options={[{ value: false, label: '关闭' }, { value: true, label: '开启' }]} />
   </section>
 
   {#if !isDefault}
@@ -154,30 +131,6 @@
     margin: -0.4rem 0 0.9rem;
     font-size: 0.85rem;
     color: var(--muted-color);
-  }
-  .segmented {
-    display: grid;
-    grid-template-columns: repeat(3, 1fr);
-    &.gallery { grid-template-columns: repeat(2, 1fr); }
-    padding: 0.25rem;
-    border-radius: 999px;
-    background: var(--surface-2);
-    button {
-      min-height: 2.75rem;
-      border: 0;
-      border-radius: 999px;
-      background: transparent;
-      color: var(--muted-color);
-      font-size: 0.92rem;
-      font-weight: 600;
-      cursor: pointer;
-      transition: background 0.2s, color 0.2s;
-      &.active {
-        background: var(--background-color);
-        color: var(--foreground-color);
-        box-shadow: 0 2px 10px rgb(var(--shadow-color) / 0.25);
-      }
-    }
   }
   .swatches {
     display: grid;

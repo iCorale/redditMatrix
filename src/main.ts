@@ -1,8 +1,8 @@
 import { mount } from 'svelte'
 import App from './App.svelte'
-import { diagnosticsEnabled } from '@utils/viewer/diagnostics'
+import { measurement } from '@store/diagnostics.svelte'
 
-diagnosticsEnabled()
+measurement.initialize()
 
 // Keep the manifest for browser shortcuts. Do not re-register the retired service worker.
 const app = mount(App, {

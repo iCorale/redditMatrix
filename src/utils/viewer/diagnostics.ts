@@ -2,35 +2,6 @@ import type { RegionTimes } from '../photo/decode'
 
 // Real-device measurement. Samples hold timings and geometry, never media
 // identifiers, addresses or titles, so a copied report is safe to share.
-const KEY = 'redditMatrix:debug'
-
-type FlagStore = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
-
-/** `?debug=1` turns measurement on for this tab, `?debug=0` turns it off. */
-export function readDiagnosticsFlag(search: string, store?: FlagStore) {
-  const flag = new URLSearchParams(search).get('debug')
-  try {
-    if (flag === '1') store?.setItem(KEY, '1')
-    else if (flag === '0') store?.removeItem(KEY)
-    return flag === '1' || (flag !== '0' && store?.getItem(KEY) === '1')
-  } catch {
-    return flag === '1'
-  }
-}
-
-let enabled: boolean | undefined
-
-/** Read once at startup, before a route change drops the query. */
-export function diagnosticsEnabled() {
-  if (enabled !== undefined) return enabled
-  let store: FlagStore | undefined
-  try {
-    store = sessionStorage
-  } catch { /* storage unavailable */ }
-  enabled = typeof location !== 'undefined' && readDiagnosticsFlag(location.search, store)
-  return enabled
-}
-
 export type SampleKind = 'image' | 'direct' | 'redgifs' | 'embed'
 
 /** One finished patch, with screen pixels per original pixel and the visible centre. */
