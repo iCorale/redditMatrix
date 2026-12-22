@@ -1675,8 +1675,15 @@ test('a released photo moves towards its card without browser view transitions',
   await page.waitForSelector('[data-photo].visible')
   await page.emulateMedia({ reducedMotion: 'no-preference' })
   await dragViewer(page, [40, 420], [200, 420])
-  await afterPaint(page)
-  const rect = await page.locator('[data-photo]').boundingBox()
+  // Two animation frames can still land on the release pose on a busy runner.
+  // Read geometry in the same frame as the first observed in-flight progress.
+  const sample = await page.waitForFunction(() => {
+    const photo = document.querySelector('[data-photo].visible')
+    const animation = photo?.closest('.img-wrap')?.getAnimations()[0]
+    const progress = animation?.effect?.getComputedTiming().progress
+    if (progress > 0 && progress < 1) return photo.getBoundingClientRect().toJSON()
+  })
+  const rect = await sample.jsonValue()
   assert.ok(rect.x + rect.width / 2 < 355 && rect.y + rect.height / 2 < 422)
   await page.waitForSelector('#card-0[data-returned] .img:focus')
 })
