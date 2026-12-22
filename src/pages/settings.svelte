@@ -1,7 +1,6 @@
 <script lang="ts">
   import { readPreference, writePreference } from '@utils/preferences'
   import { GALLERY_MODE } from '@utils/viewer/posts'
-  import { measurement } from '@store/diagnostics.svelte'
   import SegmentedChoice from '@components/SegmentedChoice.svelte'
   import Check from '~icons/mdi/check'
   import { theme, solidText, ACCENTS, type Accent, type Scheme } from '@store/theme'
@@ -17,7 +16,6 @@
   function reset() {
     theme.reset()
     setGallery(false)
-    measurement.set(false)
     schemeGroup.focusFirst()
   }
 
@@ -36,7 +34,7 @@
   }
 
   const { scheme, accent: selected, customAccent } = $derived(theme.current)
-  const isDefault = $derived(scheme === 'system' && selected === 'rose' && !customAccent && !expanded && !measurement.enabled)
+  const isDefault = $derived(scheme === 'system' && selected === 'rose' && !customAccent && !expanded)
 </script>
 
 <svelte:head><title>外观与浏览 · RMatrix</title></svelte:head>
@@ -97,13 +95,6 @@
       </div>
       <span>{expanded ? '3 张独立图片' : '1 组 · 3 张图片'}</span>
     </div>
-  </section>
-
-  <section>
-    <h2>换帖测量</h2>
-    <p class="hint">{measurement.enabled ? '灯箱顶部显示换帖耗时。仅当前标签页有效。' : '排查卡顿时打开。关闭后不影响浏览。'}</p>
-    <SegmentedChoice label="换帖测量" value={measurement.enabled} onchange={measurement.set}
-      options={[{ value: false, label: '关闭' }, { value: true, label: '开启' }]} />
   </section>
 
   {#if !isDefault}

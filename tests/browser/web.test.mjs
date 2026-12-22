@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { build } from 'vite'
 import { svelte } from '@sveltejs/vite-plugin-svelte'
-import { afterPaint, fixture, homeUrl, recent, rows } from './fixture.mjs'
+import { afterPaint, fixture, homeInput, homeUrl, recent, rows } from './fixture.mjs'
 
 test('client runes preserve raw cards and only invalidate consumers of changed state', async t => {
   const { page } = await fixture(t)
@@ -361,10 +361,10 @@ test('settings keyboard navigation wraps, reverses and restores focus after rese
   assert.equal(await radio('展开图集').getAttribute('aria-checked'), 'true')
   await radio('展开图集').press('ArrowUp')
   await check('折叠图集')
-  await radio('关闭').press('End')
-  await check('开启')
+  await radio('折叠图集').press('End')
+  await check('展开图集')
   await page.keyboard.press('Home')
-  await check('关闭')
+  await check('折叠图集')
   await radio('深色').click()
   await page.getByRole('button', { name: '恢复默认' }).press('Enter')
   await check('跟随系统')
@@ -419,51 +419,55 @@ test('search can clear the field, submit from the button, and undo a full histor
   assert.equal(calls.length, 2)
 })
 
-test('reset includes measurement when it is the only non-default setting', async t => {
+test('resetting appearance leaves tab measurement enabled', async t => {
   const { page } = await fixture(t)
   await page.setViewportSize({ width: 320, height: 568 })
-  await page.goto(homeUrl() + 'settings')
-  const group = page.getByRole('radiogroup', { name: '换帖测量' })
-  await group.getByRole('radio', { name: '关闭' }).press('ArrowRight')
+  await page.goto(homeUrl() + 'settings?debug=1')
+  await page.getByRole('radio', { name: '深色' }).waitFor()
   const reset = page.getByRole('button', { name: '恢复默认' })
-  assert.equal(await reset.count(), 1)
-  await reset.press('Enter')
-  assert.equal(await group.getByRole('radio', { name: '关闭', checked: true }).count(), 1)
+  assert.equal(await page.getByText('换帖测量').count(), 0)
   assert.equal(await reset.count(), 0)
-  await page.reload()
-  await group.getByRole('radio', { name: '关闭', checked: true }).waitFor()
+  await page.getByRole('radio', { name: '深色' }).click()
+  await reset.press('Enter')
+  assert.equal(await reset.count(), 0)
+  await page.goto(homeUrl() + 'r/space')
+  await page.getByRole('button', { name: '换帖测量' }).click()
+  await page.getByRole('switch', { checked: true }).waitFor()
 })
 
-test('a settings choice survives reload over an earlier debug query', async t => {
+test('a measurement choice survives reload over an earlier debug query', async t => {
   const { page } = await fixture(t)
-  const group = page.getByRole('radiogroup', { name: '换帖测量' })
-  for (const [flag, choice] of [['1', '关闭'], ['0', '开启']]) {
-    await page.goto(homeUrl() + 'settings?debug=' + flag + '&keep=1#section')
-    await group.getByRole('radio', { name: choice, checked: false }).click()
+  const launch = page.getByRole('button', { name: '换帖测量' })
+  for (const flag of ['1', '0']) {
+    await page.goto(homeUrl() + 'r/space?debug=' + flag + '&keep=1#section')
+    await launch.click()
+    await page.getByRole('switch', { checked: flag === '1' }).click()
     await page.reload()
-    await group.waitFor()
-    assert.equal(await group.getByRole('radio', { name: choice, checked: true }).count(), 1)
+    await launch.click()
+    await page.getByRole('switch', { checked: flag === '0' }).waitFor()
     assert.equal(new URL(page.url()).searchParams.get('keep'), '1')
     assert.equal(new URL(page.url()).hash, '#section')
   }
 })
 
 test('touch choices work in memory when access to sessionStorage is denied', async t => {
-  const { page } = await fixture(t, undefined, true)
+  const { page, open } = await fixture(t, undefined, true)
   await page.setViewportSize({ width: 375, height: 667 })
   await page.addInitScript(() => {
     Object.defineProperty(window, 'sessionStorage', {
       get() { throw new DOMException('Blocked', 'SecurityError') }
     })
   })
-  await page.goto(homeUrl() + 'settings')
-  const group = page.getByRole('radiogroup', { name: '换帖测量' })
-  await group.getByRole('radio', { name: '开启' }).tap()
-  await group.getByRole('radio', { name: '开启', checked: true }).waitFor()
-  await page.evaluate(() => window.scrollTo(0, 0))
+  await open()
+  const launch = page.getByRole('button', { name: '换帖测量' })
+  await launch.tap()
+  await page.getByRole('switch', { checked: false }).tap()
+  await page.getByRole('switch', { checked: true }).waitFor()
+  await page.getByRole('button', { name: '关闭报告' }).tap()
   await page.getByRole('button', { name: '回到首页' }).tap()
-  await page.getByRole('button', { name: '外观与浏览设置' }).tap()
-  await group.getByRole('radio', { name: '开启', checked: true }).waitFor()
-  await group.getByRole('radio', { name: '关闭' }).tap()
-  await group.getByRole('radio', { name: '关闭', checked: true }).waitFor()
+  await page.fill(homeInput, 'earth')
+  await page.press(homeInput, 'Enter')
+  await launch.tap()
+  await page.getByRole('switch', { checked: true }).tap()
+  await page.getByRole('switch', { checked: false }).waitFor()
 })

@@ -34,7 +34,7 @@
 | **关闭 Lightbox 自动定位** | 关闭时定位到当前帖子的封面卡片。展开模式定位到具体图片。回到同一列表后可以继续浏览上次打开的那张图 |
 | **Redgifs 内容支持** | 识别 `redgifs.com` 链接，瀑布流展示缩略图（标注播放图标）。灯箱拿到视频文件后用底部进度条播放。查询失败静默重试一次，仍失败时提示重新加载；作品已删除时提示不可用并给出 Redgifs 链接，不嵌入会挡住滑动的网页播放器 |
 | **多图 Gallery 支持** | 默认折叠，每帖只显示首图，右上角标注张数。首页的「外观设置 → 图集展示」可改为逐张展开，浏览器会记住选择 |
-| **换帖测量** | 在版块顶部点波形图标，或到首页「外观与浏览」开启。灯箱顶部显示图片可用或视频首帧耗时，点开看详情。版块和灯箱都能查看、筛选和复制报告。仅当前标签页有效，兼容 `?debug=1` |
+| **换帖测量** | 点版块顶部的波形按钮，在面板中开启或关闭测量。开启时按钮显示强调色和圆点。灯箱顶部显示图片可用或视频首帧耗时，点开看详情。版块和灯箱都能查看、筛选和复制报告。仅当前标签页有效，兼容 `?debug=1` |
 | **继续加载** | 已摆开的卡片接近用完时再向 Reddit 要下一页。同一时间只有一个请求。新帖先去重再追加 |
 | **右下角按钮** | 版块页从上到下是相关版块、刷新、跳跃。刷新保留旧列表，成功后回到顶部。↓ 直达已加载列表底部，↑ 直达顶部。到达任一端后自动切换方向。跳跃不会请求下一页。 |
 | **版块搜索** | 支持在指定 subreddit 内关键词搜索 |
@@ -70,7 +70,7 @@
 | `src/utils/feed/scheduler.ts` | 合并帧内任务、计算快速滚动的预测距离、取消过期任务，区分图片更新和翻页检查 |
 | `src/components/Grid.svelte`、`Card.svelte` | 挂载附近卡片，按原图地址加载图片，报告真实尺寸和用户操作 |
 | `src/utils/photo/file.ts`、`scheduler.ts`、`cache.ts`、`photos.ts` | 分别处理原文件读取、下载与解码排队、缓存预算与资源释放、图片准备与订阅 |
-| [diagnostics.svelte.ts](src/store/diagnostics.svelte.ts) | 应用挂载前从地址或标签页存储初始化换帖测量开关。设置页和灯箱共用这份状态 |
+| [diagnostics.svelte.ts](src/store/diagnostics.svelte.ts) | 应用挂载前从地址或标签页存储初始化换帖测量开关。版块测量面板和灯箱共用这份状态 |
 | [measurement.svelte.ts](src/components/lightbox/measurement.svelte.ts)、[diagnostics.ts](src/utils/viewer/diagnostics.ts) | 开启测量后，打开灯箱时才加载采样和简报。展开详情时准备[复制](src/components/lightbox/CopyReport.svelte)，首次查看时加载[报告界面](src/components/lightbox/MeasurementReport.svelte)。统计和文本格式见 [report.ts](src/utils/viewer/report.ts) |
 | `src/components/lightbox/session.svelte.ts` | 每个网格有独立的灯箱会话，负责按需加载、操作取消、换图、焦点和进出动画 |
 | `src/components/Lightbox.svelte`、`lightbox/Caption.svelte`、`lightbox/PostInfo.svelte`、`Navigation.svelte`、`hints.svelte.ts` | 灯箱界面、图片与视频共用的帖子信息、翻页控件和按时消失的提示 |

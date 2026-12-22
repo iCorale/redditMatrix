@@ -99,8 +99,9 @@
     </div>
   {/snippet}
   {#snippet actions()}
-      <button type="button" class="bar-btn" aria-label="换帖测量" title="换帖测量"
-        aria-haspopup="dialog" style:color={measurement.enabled ? 'var(--accent-color)' : undefined}
+      <button type="button" class="bar-btn" class:measuring={measurement.enabled}
+        aria-label={measurement.enabled ? '换帖测量，已开启' : '换帖测量，已关闭'}
+        title="换帖测量" aria-haspopup="dialog"
         onclick={feed.startReport}><Pulse /></button>
       {#if feed.hasPosts}
         <button
@@ -166,6 +167,20 @@
 {/if}
 
 <style lang="scss">
+  .bar-btn.measuring {
+    position: relative;
+    color: var(--accent-color);
+    &::after {
+      content: '';
+      position: absolute;
+      top: 0.45rem;
+      right: 0.45rem;
+      width: 0.375rem;
+      height: 0.375rem;
+      border-radius: 50%;
+      background: currentColor;
+    }
+  }
   .title {
     box-sizing: border-box;
     width: 100%;
