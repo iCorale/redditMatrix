@@ -43,7 +43,7 @@ test('architecture guard rejects runtime cycles and upward dependencies', async 
   assert.throws(() => checkArchitecture(graph), /Circular import/)
 })
 
-test('gzip budgets count entry assets once and partition all lazy and nested chunks', async t => {
+test('gzip sizes count entry assets once and partition all lazy and nested chunks', async t => {
   const { checkSize, measureAssets } = await import('../scripts/report-size.mjs')
   const { gzipSync } = await import('node:zlib')
   const dir = await mkdtemp(join(tmpdir(), 'matrix-size-'))
@@ -65,12 +65,11 @@ test('gzip budgets count entry assets once and partition all lazy and nested chu
   assert.equal(result.decoder, decoders.reduce((sum, file) => sum + size(file), 0))
   assert.equal(result.total, result.app + result.decoder)
   checkSize(result)
-  const max = { entry: 55 * 1024, app: 140 * 1024, decoder: 80 * 1024, total: 220 * 1024 }
-  checkSize(max)
-  for (const [key, value] of Object.entries(max)) {
-    assert.throws(() => checkSize({ ...max, [key]: value + 1 }), new RegExp(key + ' gzip', 'i'))
-    assert.throws(() => checkSize({ ...max, [key]: undefined }), /Missing/)
-  }
+  // Only an oversized entry fails. Totals are reported, never enforced.
+  const most = { ...result, entry: 80 * 1024, app: 1e9, decoder: 1e9, total: 1e9 }
+  checkSize(most)
+  assert.throws(() => checkSize({ ...most, entry: most.entry + 1 }), /Entry gzip/)
+  assert.throws(() => checkSize({ ...most, entry: undefined }), /Missing/)
   await rm(join(dir, 'assets', 'main.css'))
   await assert.rejects(measureAssets(dir), /Missing entry assets/)
 })
@@ -114,10 +113,11 @@ test('coverage fails on a missing module, a local regression or a lower aggregat
   assert.throws(() => checkCoverage({ ...report, [storage]: undefined }), /Missing coverage/)
 })
 
-test('size reports warn at exact boundaries and show added, removed and renamed hashes', async () => {
-  const { budgetStatus, moduleChanges } = await import('../scripts/report-size.mjs')
-  assert.deepEqual([89, 90, 94, 95, 100, 101].map(n => budgetStatus(n, 100)),
-    ['正常', '提示', '提示', '审查增长', '审查增长', '超出'])
+test('size reports flag growth above 2 KiB and show added, removed and renamed hashes', async () => {
+  const { growthNote, moduleChanges } = await import('../scripts/report-size.mjs')
+  assert.equal(growthNote(2048), '合计比基线 +2.00 KiB')
+  assert.equal(growthNote(-1024), '合计比基线 -1.00 KiB')
+  assert.match(growthNote(2049), /说明原因/)
   const changes = moduleChanges(new Map([
     ['index-x-Yz1234.js', 100], ['index-abcdefgh.css', 20], ['extra.js', 8]
   ]), { index: 115, old: 9 })

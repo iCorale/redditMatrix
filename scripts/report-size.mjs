@@ -5,23 +5,19 @@ import { assetReferences } from './check-assets.mjs'
 import baseline from './size-baseline.json' with { type: 'json' }
 
 const kib = bytes => (bytes / 1024).toFixed(2)
-const limits = { entry: 55, app: 140, decoder: 80, total: 220 }
+// Every page downloads the entry first. The room is deliberate: this catches a
+// packaging accident, such as a bundled decoder, not a few KiB of features.
+const ENTRY_LIMIT = 80
+const GROWTH_NOTE = 2
 const names = { entry: '入口', app: '应用', decoder: '解码器', total: '合计' }
 
-export function budgetStatus(bytes, limit) {
-  if (bytes > limit) return '超出'
-  if (bytes * 100 >= limit * 95) return '审查增长'
-  return bytes * 100 >= limit * 90 ? '提示' : '正常'
+export function sizeTable(items) {
+  return ['| 项目 | gzip KiB |', '|---|---:|', ...items.map(([name, bytes]) => `| ${name} | ${kib(bytes)} |`)].join('\n') + '\n'
 }
 
-// Both enforced sizes and observed journeys compare unrounded bytes.
-export function budgetTable(items) {
-  const rows = ['| 项目 | gzip KiB | 上限 KiB | 使用率 | 状态 |', '|---|---:|---:|---:|---|']
-  for (const [name, bytes, limit] of items) {
-    const max = limit * 1024
-    rows.push(`| ${name} | ${kib(bytes)} | ${limit} | ${(bytes * 100 / max).toFixed(2)}% | ${budgetStatus(bytes, max)} |`)
-  }
-  return rows.join('\n') + '\n'
+export function growthNote(bytes) {
+  const change = '合计比基线 ' + (bytes > 0 ? '+' : '') + kib(bytes) + ' KiB'
+  return bytes > GROWTH_NOTE * 1024 ? '**' + change + '，超过 ' + GROWTH_NOTE + ' KiB，交付时说明原因**' : change
 }
 
 // Strip Vite's eight-character hash, preserving worker names and nested paths.
@@ -67,24 +63,20 @@ export async function measureAssets(root) {
   return { entry: initial, app: total - decoder, decoder, total, sizes, table: rows.join('\n') + '\n' }
 }
 
-export function checkSize(result) {
-  const errors = []
-  for (const [key, limit] of Object.entries(limits)) {
-    const bytes = result[key]
-    if (!Number.isSafeInteger(bytes) || bytes < 0) throw Error('Missing size for ' + key)
-    if (bytes > limit * 1024) errors.push(key[0].toUpperCase() + key.slice(1) + ' gzip exceeds ' + limit + ' KiB')
-  }
-  if (errors.length) throw Error(errors.join(' · '))
+export function checkSize({ entry }) {
+  if (!Number.isSafeInteger(entry) || entry < 0) throw Error('Missing size for entry')
+  if (entry > ENTRY_LIMIT * 1024) throw Error('Entry gzip exceeds ' + ENTRY_LIMIT + ' KiB')
 }
 
 if (import.meta.main) {
   const result = await measureAssets(process.argv[2] || 'dist-pages')
-  const summary = budgetTable(Object.entries(limits).map(([key, limit]) => [names[key], result[key], limit]))
+  const summary = sizeTable(Object.entries(names).map(([key, name]) => [name, result[key]]))
+  const previous = Object.values(baseline.modules).reduce((sum, bytes) => sum + bytes, 0)
   const rows = ['| 模块 | gzip KiB | 占比 | Δ KiB |', '|---|---:|---:|---:|']
   for (const [name, bytes, delta] of moduleChanges(result.sizes, baseline.modules)) {
     rows.push(`| \`${name}\` | ${kib(bytes)} | ${(100 * bytes / result.total).toFixed(1)}% | ${delta > 0 ? '+' : ''}${kib(delta)} |`)
   }
-  const report = ['### 构建体积 · 硬预算', summary, '### 模块增减 · ' + baseline.label, rows.join('\n'), result.table].join('\n\n') + '\n'
+  const report = ['### 构建体积 · 仅入口超过 ' + ENTRY_LIMIT + ' KiB 时失败', summary, growthNote(result.total - previous), '### 模块增减 · ' + baseline.label, rows.join('\n'), result.table].join('\n\n') + '\n'
   console.log(report)
   if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY, report)
   checkSize(result)

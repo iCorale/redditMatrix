@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { appendFile } from 'node:fs/promises'
 import { test } from 'node:test'
-import { budgetTable, measureAssets } from '../../scripts/report-size.mjs'
+import { measureAssets, sizeTable } from '../../scripts/report-size.mjs'
 import { greyJpeg } from '../support/jpeg.mjs'
 import { afterPaint, fixture, homeInput, homeUrl, origin, rows, site } from './fixture.mjs'
 
@@ -24,7 +24,7 @@ test('cold code paths on a 390 × 844 touch screen', async t => {
         requested.add(decodeURIComponent(url.pathname.slice(prefix.length)))
       }
     })
-    async function record(name, limit) {
+    async function record(name) {
       await afterPaint(page)
       assert.ok(requested.size, 'No application assets observed')
       let bytes = 0
@@ -32,12 +32,12 @@ test('cold code paths on a 390 × 844 touch screen', async t => {
         assert.ok(sizes.has(file), 'Missing built asset ' + file)
         bytes += sizes.get(file)
       }
-      paths.push([name, bytes, limit])
+      paths.push([name, bytes])
     }
     if (scenario === 'home') {
       await page.goto(homeUrl())
       await page.waitForSelector(homeInput)
-      await record('首页', 60)
+      await record('首页')
       continue
     }
     if (large) {
@@ -48,12 +48,12 @@ test('cold code paths on a 390 × 844 touch screen', async t => {
     }
     await open()
     await page.waitForSelector('#card-0 .shown')
-    if (!large) await record('普通版块', 85)
+    if (!large) await record('普通版块')
     await page.locator('#card-0 .img').tap()
     await page.waitForSelector(large ? '[data-region-photo].visible' : '[data-photo].visible')
-    await record(large ? '大 JPEG 版块 → 灯箱' : '普通版块 → 灯箱', large ? 205 : 130)
+    await record(large ? '大 JPEG 版块 → 灯箱' : '普通版块 → 灯箱')
   }
-  const report = '### Chromium 冷启动路径 · 仅观察，超限不阻断\n\n' + budgetTable(paths) + '\n'
+  const report = '### Chromium 冷启动路径 · 仅观察\n\n' + sizeTable(paths) + '\n'
   t.diagnostic(report)
   if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY, report)
 })

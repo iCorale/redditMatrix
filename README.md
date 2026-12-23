@@ -190,9 +190,9 @@ MATRIX_BROWSER=webkit pnpm run test:portable
 
 GitHub Actions 在普通分支推送和拉取请求时运行 `pnpm run review`。工作流合入默认分支后，支持手动运行，并于每周五上海时间 10 点检查默认分支。拉取请求运行 1 轮长滚动，其余运行 10 轮。两个内核共用本次临时构建。任务摘要包含各步骤状态、覆盖率、体积和模拟触屏计时。计时用于观察，行为断言参与检查。工作流只读仓库，不执行部署。
 
-在 `pnpm run build` 后运行 `pnpm run report:size` 查看模块占比、增减和 gzip 硬预算。入口 HTML 直接引用的 JS 和 CSS 去重后上限 55 KiB。全部应用代码上限 140 KiB，含入口和按需加载的 JS、CSS，解码器单列 80 KiB（所有 Wasm 和 JPEG、PNG Worker）。两类合计上限 220 KiB。使用率达到 90% 提示，达到 95% 审查增长，超过任一上限才因体积失败。
+在 `pnpm run build` 后运行 `pnpm run report:size` 查看 gzip 体积、模块占比和增减。应用包含入口和按需加载的 JS、CSS，解码器单列（所有 Wasm 和 JPEG、PNG Worker）。只有入口 HTML 直接引用的 JS 和 CSS 超过脚本中的上限才失败，用来发现误打包。合计比基线增长超过 2 KiB 时，报告会要求说明原因。
 
-`pnpm run report:paths` 观察 Chromium 冷启动到首页、版块和灯箱的累计代码量。路径超过参考值只提示。两份报告都包含在 `pnpm run review` 中，口径和拆分前后对照见[体积基线](docs/BASELINE.md#构建体积与冷启动路径)。
+`pnpm run report:paths` 观察 Chromium 冷启动到首页、版块和灯箱的累计代码量，只报告不拦截。两份报告都包含在 `pnpm run review` 中，口径和对照见[体积基线](docs/BASELINE.md#构建体积与冷启动路径)。
 
 ### 网页构建
 
