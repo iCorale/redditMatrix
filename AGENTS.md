@@ -19,7 +19,7 @@
 - 完整或定期体验审查按[审查流程](docs/REVIEW.md)执行，统一入口为 `pnpm run review`。审查本身不授权修改或发布。
 - 修改通用控件先看[设计规范](docs/DESIGN.md)，沿用已有样式入口和[控件验收](docs/ACCEPTANCE.md#控件与材质)。
 - 产品取舍看[产品原则](docs/PRODUCT.md)，改交互查[行为与例外](docs/UX.md)，改过去的方案先查[决策记录](docs/DECISIONS.md)。
-- 从[验收场景](docs/ACCEPTANCE.md)选相关路径和测试。性能对比用 [体验基线](docs/BASELINE.md) 和 `pnpm run report:ux`。构建、架构、完整命令见 [README](README.md)。
+- 从[验收场景](docs/ACCEPTANCE.md)选相关路径和测试。性能对比用 [体验基线](docs/BASELINE.md) 和 `pnpm run report:ux`。模块分工、缓存和内存预算见[架构与实现](docs/ARCHITECTURE.md)，构建和完整命令见 [README](README.md)。
 - 改列表来源、搜索解析、代理或 Surge 前先读 [Surge 维护说明](docs/SURGE.md)，沿用其中的来源限制、脚本地址、调试和推送更新流程。前端仓库不负责解析 HTML。
 
 Svelte 的 `<script context="module">` 和实例脚本共用 import。同一名字不要在两边各 import 一次。
