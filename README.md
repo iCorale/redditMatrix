@@ -6,9 +6,9 @@
 
 ## 产品与开发
 
-开发前读 [AGENTS.md](AGENTS.md)。体验目标见[产品原则](docs/PRODUCT.md)，具体行为见[交互约定](docs/UX.md)，历史取舍见[决策记录](docs/DECISIONS.md)，模块分工和实现细节见[架构与实现](docs/ARCHITECTURE.md)。交付时按[验收场景](docs/ACCEPTANCE.md)选择路径，用[体验基线](docs/BASELINE.md)比较性能。列表来源与脚本维护见 [Surge 说明](docs/SURGE.md)。
+开发前读 [AGENTS.md](AGENTS.md)。产品原则和具体行为见[交互约定](docs/UX.md)，历史取舍见[决策记录](docs/DECISIONS.md)，模块分工和实现细节见[架构与实现](docs/ARCHITECTURE.md)。交付时按[验收场景](docs/ACCEPTANCE.md)选择路径，按[测量方法与基线](docs/BASELINE.md)比较性能。列表来源与脚本维护见 [Surge 说明](docs/SURGE.md)。
 
-运行 `pnpm run review` 执行完整自动检查，结果在 `reports/review.md`。每周审查的 Agent 指令、复测和报告要求见[产品审查流程](docs/REVIEW.md)。
+运行 `pnpm run review` 执行完整自动检查，结果在 `reports/review.md`。每周审查的 Agent 指令、复测和报告要求见[审查流程](docs/ACCEPTANCE.md#完整审查)。
 
 ## 目录
 
