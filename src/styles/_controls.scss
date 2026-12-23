@@ -1,0 +1,92 @@
+// Shallow, unfiltered surface for buttons on an already opaque or blurred parent.
+.rm-pill {
+  border: 0;
+  border-radius: 999px;
+  background: var(--control-face);
+  color: var(--foreground-color);
+  box-shadow: var(--control-shadow);
+  cursor: pointer;
+  transition: box-shadow 160ms;
+  @media (hover: hover) {
+    &:enabled:hover { box-shadow: var(--control-shadow), inset 0 0 0 1px var(--rim); }
+  }
+  &:enabled:active { box-shadow: inset 0 1px 5px rgb(var(--shadow-color) / 0.22); }
+  &:disabled { opacity: 0.55; cursor: default; }
+}
+
+// Never scale the hit target or replace a positioning transform.
+:is(.rm-press, .bar-btn) > svg {
+  transition: scale 220ms var(--ease-spring);
+}
+:is(.rm-press, .bar-btn):enabled:active > svg {
+  scale: 0.88;
+  transition-duration: 80ms;
+}
+
+@property --choice-lift {
+  syntax: '<number>';
+  inherits: true;
+  initial-value: 0;
+}
+
+// Keep the press on the moving surface, never on a second button.
+.rm-choices {
+  > .indicator {
+    position: absolute;
+    inset-block: var(--choice-inset, 5px);
+    border-radius: 999px;
+    pointer-events: none;
+    --choice-lift: 0;
+    transition: --choice-lift 180ms;
+    &::before, &::after {
+      position: absolute;
+      inset: 0;
+      border-radius: inherit;
+    }
+    &::before {
+      content: '';
+      --fill: calc((78% + var(--glass-weight) * 22%) * (1 - var(--choice-lift) * 0.7));
+      background: var(--glints), color-mix(in srgb, var(--choice-color, light-dark(#ffffff85, #ffffff18)) var(--fill), transparent);
+      box-shadow: inset 0 1px rgb(255 255 255 / calc(0.32 + 0.38 * var(--choice-lift))),
+        0 1px 4px rgb(var(--shadow-color) / 0.14);
+      transition: scale 250ms var(--ease-spring);
+    }
+    &::after {
+      content: '';
+      opacity: var(--choice-lift);
+      -webkit-backdrop-filter: saturate(1.35);
+      backdrop-filter: saturate(1.35) var(--glass-refraction,);
+    }
+  }
+  &:has(> button:active) > .indicator {
+    --choice-lift: 1;
+    transition-duration: 90ms;
+    &::before { scale: 1.04 1.09; transition-duration: 90ms; }
+  }
+  @media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
+    > .indicator::before { background: light-dark(white, #494950); outline: 1px solid currentColor; outline-offset: -1px; }
+    > .indicator::after { display: none; }
+  }
+  @media (forced-colors: active) {
+    > .indicator::before { outline: 2px solid Highlight; outline-offset: -2px; }
+  }
+}
+
+// Keep status text legible over busy images at the clearest setting.
+.rm-notice {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.55rem 1rem;
+  border-radius: 999px;
+  --glass-floor: 64%;
+  color: var(--foreground-color);
+  &::before {
+    content: '';
+    flex: none;
+    width: 0.48rem;
+    height: 0.48rem;
+    border-radius: 50%;
+    background: var(--accent-color);
+  }
+}

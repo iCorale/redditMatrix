@@ -56,20 +56,21 @@
         placeholder={`在 r/${subreddit} 中搜索`}
       />
       {#if query}
-        <button type="button" class="clear" aria-label="清除搜索词" onclick={clearQuery}>
+        <button type="button" class="clear rm-press" aria-label="清除搜索词" onclick={clearQuery}>
           <Close />
         </button>
       {/if}
     </label>
   {/snippet}
   {#snippet actions()}
-    <button type="button" class="go" disabled={!query.trim()} onclick={() => onsubmit(query)}>搜索</button>
+    <button type="button" class="go rm-pill" disabled={!query.trim()} onclick={() => onsubmit(query)}>搜索</button>
   {/snippet}
 </AppBar>
 
 <style lang="scss">
   .field {
     flex: 1;
+    min-width: 0;
     display: flex;
     align-items: center;
     gap: 0.5rem;
@@ -77,11 +78,12 @@
     margin-right: 0.35rem;
     padding: 0 0.15rem 0 0.9rem;
     border-radius: 999px;
-    background: var(--surface-2);
+    background: var(--control-face);
+    box-shadow: inset 0 1px 3px rgb(var(--shadow-color) / 0.13);
     color: var(--muted-color);
     font-size: 1.1rem;
     &:focus-within {
-      box-shadow: 0 0 0 2px var(--accent-color);
+      outline: 2px solid var(--accent-color);
     }
   }
   input {
@@ -98,6 +100,7 @@
     }
   }
   .clear {
+    flex: none;
     display: grid;
     place-items: center;
     width: 2.75rem;
@@ -110,17 +113,12 @@
   }
   .go {
     min-height: 44px;
-    border: 0;
-    border-radius: 999px;
     padding: 0 0.9rem;
-    background: var(--accent-gradient);
-    color: var(--on-accent);
+    &:enabled {
+      background: var(--accent-gradient);
+      color: var(--on-accent);
+    }
     font-size: 0.9rem;
     font-weight: 600;
-    cursor: pointer;
-    &:disabled {
-      opacity: 0.45;
-      cursor: default;
-    }
   }
 </style>

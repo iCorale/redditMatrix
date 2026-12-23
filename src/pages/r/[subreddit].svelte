@@ -92,7 +92,6 @@
   })
   const list = $derived(listing.list)
   const busy = $derived(listing.busy)
-  const refreshing = $derived(busy === 'refresh')
   const offset = $derived(list.offset ?? 0)
   const feedDone = $derived(list.phase === 'ended')
   const failed = $derived(list.phase === 'failed')
@@ -163,9 +162,6 @@
     <Grid bind:this={grid} media={list.posts} {offset} postOffset={list.postOffset ?? 0} phase={list.phase} {position} {busy}
       oncover={loadedCover} onneedmore={loadPage} />
   {/key}
-  {#if refreshing && !empty}
-    <span class="refresh" role="status">正在刷新…</span>
-  {/if}
 </div>
 
 {#if empty && feedDone}
@@ -174,16 +170,16 @@
     <h2>{navigation.route.q ? '没有搜到图片' : '这里没有可以显示的图片'}</h2>
     <p>{navigation.route.q ? '换个关键词试试。' : '这个版块可能不存在，或者只有文字帖。'}</p>
     {#if navigation.route.q}
-      <button type="button" onclick={() => navigation.navigate(feedPath(navigation.route.subreddit))}>清除搜索</button>
+      <button class="rm-pill" type="button" onclick={() => navigation.navigate(feedPath(navigation.route.subreddit))}>清除搜索</button>
     {/if}
-    <button type="button" onclick={() => navigation.navigate('/')}>回到首页</button>
+    <button class="rm-pill" type="button" onclick={() => navigation.navigate('/')}>回到首页</button>
   </div>
 {:else if empty && failed}
   <div class="state" role="status">
     <span class="icon"><CloudOff /></span>
     <h2>没有读到列表</h2>
     <p>列表暂时不可用。可以重新加载，或点右下角刷新、滑动屏幕重试。</p>
-    <button type="button" disabled={!!busy} onclick={() => loadPage('gesture')}>重新加载</button>
+    <button class="rm-pill" type="button" disabled={!!busy} onclick={() => loadPage('gesture')}>重新加载</button>
   </div>
 {:else if empty}
   <div class="skeleton" aria-busy="true" aria-label="正在加载">
@@ -192,7 +188,7 @@
     {/each}
   </div>
 {:else if busy === 'next' && !feedDone}
-  <div class="foot"><span class="rm-spinner"></span></div>
+  <div class="foot" role="status" aria-label="正在加载更多"><span class="rm-spinner"></span></div>
 {:else if failed}
   <div class="foot note" role="status">加载失败，继续滑动重试</div>
 {:else if repeated}
@@ -204,17 +200,6 @@
 <style lang="scss">
   .feed {
     padding: 3px;
-  }
-  .refresh {
-    position: fixed;
-    z-index: 601;
-    top: calc(env(safe-area-inset-top) + 0.6rem);
-    left: 50%;
-    transform: translateX(-50%);
-    background: var(--surface-2);
-    padding: 0.55rem 1rem;
-    border-radius: 999px;
-    pointer-events: none;
   }
   .foot {
     display: flex;
@@ -263,17 +248,9 @@
     button {
       margin: 0.2rem;
       min-height: 44px;
-      border: 0;
-      border-radius: 999px;
       padding: 0.65rem 1.3rem;
-      background: var(--surface-2);
-      color: var(--foreground-color);
       font-size: 0.92rem;
       font-weight: 600;
-      cursor: pointer;
-      &:hover {
-        background: var(--surface-3);
-      }
     }
   }
   .skeleton {

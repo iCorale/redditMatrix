@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { lens } from '@components/GlassLens.svelte'
   import { onDestroy, onMount, untrack } from 'svelte'
   import { on } from 'svelte/events'
   import { SvelteMap } from 'svelte/reactivity'
@@ -10,6 +11,7 @@
   import LinkVariant from '~icons/mdi/link-variant'
   import MagnifyPlus from '~icons/mdi/magnify-plus-outline'
   import MagnifyMinus from '~icons/mdi/magnify-minus-outline'
+  import Lock from '~icons/mdi/lock'
   import VolumeOff from '~icons/mdi/volume-off'
   import VolumeHigh from '~icons/mdi/volume-high'
   import DotsHorizontal from '~icons/mdi/dots-horizontal'
@@ -121,6 +123,7 @@
   let soundOn = $state(readFlag(SOUND_KEY))
   const audible = $derived(soundOn && !player?.status.blocked)
   let rate = $state(1)
+  let speedPointer = $state(false)
   let rateLocked = $state(false)
   const boosting = $derived(player?.status.boosting ?? false)
   const lockProgress = $derived(player?.status.lockProgress ?? 0)
@@ -724,21 +727,27 @@
 />
 
 {#snippet playbackControls()}
-  {#if rateLocked}
-    <button type="button" class="icon-btn speed locked" onclick={() => rateLocked = false}
-      title="解锁倍速，恢复 {rate}×" aria-label="解锁倍速，恢复 {rate}×">2x</button>
-  {:else}
-    <select class="icon-btn speed" aria-label="播放速度" title="播放速度 · 长按 2×，下滑锁定"
-      value={boosting ? 2 : rate} onchange={event => rate = Number(event.currentTarget.value)}>
-      {#each [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2] as speed}
-        <option value={speed}>{speed}×</option>
-      {/each}
-    </select>
-  {/if}
-  <button class="icon-btn" onclick={() => player?.toggleSound()} title={audible ? '静音 (M)' : '打开声音 (M)'} aria-label={audible ? '静音' : '打开声音'}>
+  <div class="speed" class:locked={rateLocked}>
+    {#if rateLocked}
+      <button type="button" onclick={() => rateLocked = false}
+        title="解锁倍速，恢复 {rate}×" aria-label="解锁倍速，恢复 {rate}×"><Lock aria-hidden="true" />2×</button>
+    {:else}
+      <select class:pointer-focus={speedPointer}
+        onpointerdown={() => speedPointer = true} onblur={() => speedPointer = false}
+        onkeydown={() => speedPointer = false}
+        aria-label="播放速度" title="播放速度 · 长按 2×，下滑锁定"
+        value={boosting ? 2 : rate} onchange={event => rate = Number(event.currentTarget.value)}>
+        {#each [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2] as speed}
+          <option value={speed}>{speed}×</option>
+        {/each}
+      </select>
+      <span aria-hidden="true">{boosting ? 2 : rate}×</span>
+    {/if}
+  </div>
+  <button class="icon-btn rm-press" onclick={() => player?.toggleSound()} title={audible ? '静音 (M)' : '打开声音 (M)'} aria-label={audible ? '静音' : '打开声音'}>
     {#if audible}<VolumeHigh />{:else}<VolumeOff />{/if}
   </button>
-  <button type="button" class="icon-btn" onclick={toggleClean} title="清屏 (F) · 轻点画面恢复" aria-label="清屏">
+  <button type="button" class="icon-btn rm-press" onclick={toggleClean} title="清屏 (F) · 轻点画面恢复" aria-label="清屏">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" aria-hidden="true">
       <path d="M13 11l8-8m-7 0h7v7M11 13l-8 8m0-7v7h7" />
     </svg>
@@ -746,7 +755,7 @@
 {/snippet}
 
 <div
-  class="overlay media-surface"
+  class="overlay media-surface rm-toolbar"
   use:guardMediaTouch
   class:has-timeline={playback === 'video' && !videoError}
   class:chrome-off={chromeOff || draggingTimeline}
@@ -786,7 +795,7 @@
     />
   {/if}
 
-  <div class="top-actions chrome" class:photo-actions={!embedUrl} inert={clean}>
+  <div {@attach lens} class="top-actions chrome rm-glass-before" class:photo-actions={!embedUrl} inert={clean}>
     {#if playback === 'video'}
       {#if !dockControls}{@render playbackControls()}{/if}
     {:else if !embedUrl}
@@ -794,7 +803,7 @@
         disabled={!imgLoaded || (!isZoomed && originalSize)} aria-label="1:1 原始大小" aria-pressed={originalSize}
         title={originalSize ? isZoomed ? '返回适屏大小' : '适屏已是 1:1' : '1:1 原始大小'} onclick={() => toggleZoom(true)}>1:1</button>
       <button
-        class="icon-btn zoom-btn"
+        class="icon-btn zoom-btn rm-press"
         class:active={isZoomed && !originalSize}
         disabled={!canStepZoom}
         onclick={() => toggleZoom()}
@@ -806,7 +815,7 @@
     {/if}
     <button
       type="button"
-      class="icon-btn more-btn"
+      class="icon-btn more-btn rm-press"
       class:active={moreOpen}
       aria-label="更多"
       aria-expanded={moreOpen}
@@ -819,7 +828,7 @@
   </div>
   {#if moreOpen && !chromeOff}
     <div
-      class="more-menu chrome"
+      {@attach lens} class="more-menu chrome rm-glass-before rm-menu"
       role="menu"
       tabindex="-1"
       aria-label="更多操作"
@@ -842,21 +851,21 @@
       </a>
     </div>
   {/if}
-  <button class="icon-btn close-btn chrome" inert={clean} onclick={() => close()}
+  <button {@attach lens} class="icon-btn close-btn chrome rm-press rm-glass-before" inert={clean} onclick={() => close()}
     title={finePointer ? '关闭 (Esc)' : '返回'} aria-label={finePointer ? '关闭' : '返回'}>
     {#if finePointer}<Close />{:else}<ChevronLeft />{/if}
   </button>
 
   {#if isZoomed && !touch.previewing && detailFailed}
-    <div class="detail-error" role="status">原图细节加载失败
+    <div class="detail-error rm-glass" role="status">原图细节加载失败
       <button type="button" onclick={() => { detailFailed = false; detailView?.retry() }}>重试</button>
     </div>
   {/if}
 
   {#if isZoomed && huge && !touch.previewing && detailView?.status.loading}
-    <div class="hint refining" role="status">正在加载原图细节</div>
+    <div class="hint refining rm-glass" role="status">正在加载原图细节</div>
   {:else if hints.text}
-    <div class="hint" class:edge-notice={hints.edgeHint} role="status">{hints.text}</div>
+    <div class="hint rm-glass" class:edge-notice={hints.edgeHint} role="status">{hints.text}</div>
   {/if}
 
   <!-- Content. Video stays outside the transformed track: a transformed clip goes black on iPhone. -->
@@ -865,6 +874,7 @@
     class="img-wrap"
     role="presentation"
     class:covering={waitingVideo}
+    class:moving={pager.moving}
     class:zoomed={isZoomed}
     class:panning={zoom.panning}
     class:settling={pager.entering || pager.springing}
@@ -911,7 +921,7 @@
       {@const size = regional ? fittedPhoto(regional.width, regional.height, viewW, viewH) : null}
       {#if picture?.kind === 'error'}
         {#if active}
-          <div class="photo-error" role="status">
+          <div class="photo-error rm-glass" role="status">
             <span>{picture.message}</span>
             <button type="button" onclick={() => retryPhoto(source)}>重新加载图片</button>
           </div>
@@ -982,7 +992,7 @@
         onwake={() => wake()} onreveal={reveal} />
     </div>
   {:else if embedUrl && lookupFailed && !pager.moving}
-    <div class="detail-error" role="alert">
+    <div class="detail-error rm-glass" role="alert">
       {playback === 'failed' ? '视频加载失败' : '视频不可用，可能已被删除'}
       {#if playback !== 'gone'}
         <button type="button" onclick={() => syncPlayback(playbackSlug, true)}>重新加载</button>
@@ -1036,20 +1046,19 @@
     flex: none;
   }
   .photo-error, .detail-error {
-    color: #fff;
-    text-align: center;
-    z-index: 5;
-  }
-  .photo-error button, .detail-error button, .detail-error a { min-height: 44px; color: inherit; padding: 0.5rem 0.8rem; background: none; border: 0; cursor: pointer; }
-  .detail-error a { display: inline-flex; align-items: center; font-weight: 600; text-decoration: none; }
-  .detail-error {
-    position: absolute;
-    bottom: 12%;
-    background: rgb(20 20 20 / 90%);
+    color: var(--foreground-color);
+    --glass-floor: 60%;
     padding: 0.75rem;
     border-radius: 0.8rem;
     font-size: 0.875rem;
-    button { font-weight: 600; }
+    text-align: center;
+    z-index: 5;
+  }
+  .photo-error button, .detail-error button, .detail-error a { min-height: var(--tap); color: inherit; padding: 0.5rem 0.8rem; background: none; border: 0; font: inherit; font-weight: 600; cursor: pointer; }
+  .detail-error a { display: inline-flex; align-items: center; text-decoration: none; }
+  .detail-error {
+    position: absolute;
+    bottom: 12%;
   }
 
   .stage {
@@ -1196,40 +1205,29 @@
   @keyframes spin { to { transform: rotate(360deg); } }
 
   .overlay {
-    --lb-glass: rgb(30 30 32 / 40%);
-    --lb-glass-hover: rgb(44 44 48 / 64%);
-    --lb-line: rgb(255 255 255 / 8%);
-    --lb-btn: 36px;
-    --lb-inset: 0px;
+    --lb-btn: var(--float-face);
+    --face-inset: 0px;
     --lb-top: calc(10px + env(safe-area-inset-top));
     --lb-right: calc(12px + env(safe-area-inset-right));
   }
   @media (pointer: coarse) {
     .overlay {
-      --lb-btn: 44px;
-      --lb-inset: 3px;
+      --lb-btn: var(--tap);
+      --face-inset: calc((var(--tap) - var(--float-face)) / 2);
     }
   }
 
+  .more-menu ~ .hint,
+  .overlay:has(:global(.diagnostics section)) .hint:not(.edge-notice),
   .has-timeline.chrome-off .hint:not(.edge-notice) { display: none; }
 
-  /* The glass is inset so its visible size is independent of the tap target. */
   .top-actions, .close-btn {
     position: fixed;
     top: var(--lb-top);
     z-index: 10;
+    border-radius: 999px;
     animation: enter 0.18s ease;
-    &::before {
-      content: '';
-      position: absolute;
-      inset: var(--lb-inset);
-      z-index: -1;
-      border-radius: 999px;
-      background: var(--lb-glass);
-      backdrop-filter: blur(14px) saturate(1.3);
-      -webkit-backdrop-filter: blur(14px) saturate(1.3);
-      pointer-events: none;
-    }
+    &::before { inset: var(--face-inset); }
   }
 
   .top-actions {
@@ -1239,7 +1237,6 @@
     .original-size { font: 600 13px/1 var(--font-sans); font-variant-numeric: tabular-nums; }
   }
   .photo-actions {
-    --lb-glass: rgb(20 20 22 / 62%);
     .zoom-btn {
       position: relative;
       margin-right: 8px;
@@ -1249,15 +1246,14 @@
         right: -4px;
         height: 16px;
         width: 1px;
-        background: rgb(255 255 255 / 28%);
+        background: var(--glass-line);
       }
     }
-    & + .close-btn { --lb-glass: rgb(20 20 22 / 62%); }
   }
   .close-btn { right: var(--lb-right); }
   .more-menu {
     position: fixed;
-    top: calc(var(--lb-top) + var(--lb-btn) + 8px);
+    top: calc(var(--lb-top) + var(--lb-btn) - var(--face-inset) + 8px);
     right: calc(var(--lb-right) + var(--lb-btn) + 8px);
     z-index: 12;
     display: flex;
@@ -1265,9 +1261,7 @@
     min-width: 12.5rem;
     padding: 0.3rem;
     border-radius: 14px;
-    background: rgb(20 20 22 / 0.92);
-    border: 1px solid rgb(255 255 255 / 0.1);
-    box-shadow: 0 12px 32px rgb(0 0 0 / 0.35);
+    color: var(--foreground-color);
     button, a {
       display: flex;
       align-items: center;
@@ -1277,20 +1271,21 @@
       border: 0;
       border-radius: 10px;
       background: transparent;
-      color: #fff;
+      color: inherit;
       font: 600 0.9rem/1.2 var(--font-sans);
       text-decoration: none;
       cursor: pointer;
       :global(svg) { width: 1.15rem; height: 1.15rem; }
+      &:active { background: var(--glass-line); }
     }
     @media (hover: hover) and (pointer: fine) {
-      button:hover, a:hover { background: rgb(255 255 255 / 0.1); }
+      button:hover:not(:active), a:hover:not(:active) { background: var(--glass-line); }
     }
   }
   @media (pointer: coarse) {
     .top-actions { right: var(--lb-right); }
     .close-btn { right: auto; left: calc(12px + env(safe-area-inset-left)); }
-    .more-menu { right: var(--lb-right); }
+    .more-menu { right: calc(var(--lb-right) + var(--face-inset)); }
   }
 
   .icon-btn {
@@ -1300,39 +1295,80 @@
     width: var(--lb-btn);
     height: var(--lb-btn);
     box-sizing: border-box;
-    padding: 0;
+    // Feedback stays inside the visible glass, not the larger tap area.
+    padding: var(--face-inset);
     border: 0;
     border-radius: 50%;
-    background: none;
-    color: white;
+    background: content-box transparent;
+    color: var(--foreground-color);
     cursor: pointer;
-    transition: opacity 0.15s, background 0.15s;
+    transition: opacity 0.15s, background-color 0.15s;
     text-decoration: none;
-    :global(svg) { width: 19px; height: 19px; }
-    &:disabled { opacity: 0.38; cursor: default; }
+    :global(svg) { width: var(--icon); height: var(--icon); }
+    @media (pointer: coarse) {
+      &.close-btn :global(svg) { width: 24px; height: 24px; }
+    }
+    &:disabled { opacity: 0.48; cursor: default; }
+    &:enabled:active:not(.active) { background-color: var(--glass-line); }
+    &:focus-visible { outline-color: currentColor; outline-offset: -5px; }
     &.active {
-      background: rgb(255 255 255 / 22%);
+      background: var(--control-face);
       background-clip: content-box;
-      padding: calc(2px + var(--lb-inset));
+      padding: calc(var(--face-inset) + 2px);
+      &:disabled { opacity: 0.8; }
+      @media (forced-colors: active) { outline: 2px solid Highlight; }
     }
     @media (hover: hover) and (pointer: fine) {
-      &:hover:not(:disabled, .active) { background: rgb(255 255 255 / 14%); }
+      &:hover:not(:disabled, .active, :active) { background-color: var(--glass-line); }
     }
   }
-  .icon-btn.speed {
-    appearance: none;
+
+  // Keep the native picker and the unlock button on the same transparent footprint.
+  .speed {
+    position: relative;
     width: 48px;
-    text-align: center;
-    text-align-last: center;
-    font: 600 14px/1 var(--font-sans);
-    color-scheme: dark;
-    border-radius: 2rem;
+    height: var(--lb-btn);
+    display: grid;
+    place-items: center;
+    font: 650 14px/1 var(--font-sans);
+    font-variant-numeric: tabular-nums;
+    color: var(--foreground-color);
+    select, button {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      margin: 0;
+      padding: 0;
+      border: 0;
+      border-radius: 999px;
+      background: transparent;
+      color: inherit;
+      cursor: pointer;
+      font: inherit;
+    }
+    select, button { -webkit-tap-highlight-color: transparent; }
+    select { opacity: 0; }
+    span { pointer-events: none; }
+    button { display: flex; gap: 2px; align-items: center; justify-content: center; }
+    :global(svg) { width: 13px; height: 13px; }
+    button:focus-visible, select:focus-visible:not(.pointer-focus) + span {
+      outline: 2px solid currentColor;
+      outline-offset: 2px;
+      border-radius: 6px;
+    }
+    button:focus-visible { outline-offset: -4px; border-radius: 999px; }
+    &:active > :is(button, span) { opacity: 0.68; }
   }
-  :global(.playback-tools) .icon-btn {
-    width: 44px;
-    height: 44px;
-    &.speed { width: 50px; font-size: 16px; }
-    :global(svg) { width: 20px; height: 20px; }
+  :global(.playback-tools) {
+    .speed { width: 50px; height: var(--tap); font-size: 15px; box-sizing: border-box; }
+    // Centre the text in the visible glass, clear of its rounded end.
+    .speed, .speed button { padding-left: var(--face-inset); }
+    .icon-btn {
+      width: var(--tap);
+      height: var(--tap);
+      :global(svg) { width: var(--icon-small); height: var(--icon-small); }
+    }
   }
 
   .overlay.idle,
@@ -1351,11 +1387,8 @@
     transform: translateX(-50%);
     padding: 0.5rem 1rem;
     border-radius: 999px;
-    background: rgb(20 20 22 / 0.72);
-    backdrop-filter: blur(14px) saturate(1.6);
-    -webkit-backdrop-filter: blur(14px) saturate(1.6);
-    border: 1px solid rgb(255 255 255 / 0.1);
-    color: #fff;
+    --glass-floor: 62%;
+    color: var(--foreground-color);
     font-size: 0.82rem;
     font-weight: 600;
     text-align: center;

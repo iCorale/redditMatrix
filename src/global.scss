@@ -1,5 +1,7 @@
 @use 'sass:map';
 @use 'sass:list';
+@use 'styles/glass';
+@use 'styles/controls';
 
 /* ─── Palette ──────────────────────────────────────────────────────
    Pictures are the only thing on screen with colour. The interface stays
@@ -7,8 +9,8 @@
 
 // (accent, second gradient stop, text on accent)
 $accents: (
-  'rose': (dark: (#ff4d8d, #ff9a62, #ffffff), light: (#d6195a, #e85d1f, #ffffff)),
-  'violet': (dark: (#a78bfa, #f472b6, #ffffff), light: (#7c3aed, #db2777, #ffffff)),
+  'rose': (dark: (#ff4d8d, #ff9a62, #111114), light: (#d6195a, #d23f16, #ffffff)),
+  'violet': (dark: (#a78bfa, #f472b6, #111114), light: (#7c3aed, #db2777, #ffffff)),
   'sky': (dark: (#38bdf8, #818cf8, #04121c), light: (#0369a1, #4f46e5, #ffffff)),
   'lime': (dark: (#d4ff3a, #5eead4, #0b0f02), light: (#4d7c0f, #0f766e, #ffffff)),
   'amber': (dark: (#fbbf24, #fb7185, #1a0f00), light: (#b45309, #be123c, #ffffff))
@@ -19,7 +21,16 @@ $accents: (
     color-scheme: dark;
     --background-color: #000000;
     --foreground-color: #f5f5f7;
-    --glass-tint: #121214;
+    --glass-tint: #12131a;
+    --glass-protection: 10%;
+    --lens-flare: #ffffff1c;
+    --lens-edge: #ffffff14;
+    --glass-body: #353641;
+    --rim: #ffffff38;
+    --reflection: #a7bbff0c;
+    --status-good: #75e3bc;
+    --status-warn: #ffc570;
+    --status-bad: #ff8585;
     --placeholder-color: #1c1c20;
     --shadow-color: 0 0 0;
   } @else {
@@ -27,6 +38,15 @@ $accents: (
     --background-color: #f4f4f6;
     --foreground-color: #111114;
     --glass-tint: #ffffff;
+    --glass-protection: 0%;
+    --lens-flare: #ffffff2b;
+    --lens-edge: #ffffff22;
+    --glass-body: #fff;
+    --rim: #ffffff50;
+    --reflection: #bbd6ff14;
+    --status-good: #04704a;
+    --status-warn: #975000;
+    --status-bad: #b92635;
     --placeholder-color: #e4e4e9;
     --shadow-color: 40 40 60;
   }
@@ -34,19 +54,13 @@ $accents: (
   --accent-color: #{list.nth($default, 1)};
   --accent-2: #{list.nth($default, 2)};
   --on-accent: #{list.nth($default, 3)};
-  @if $scheme == dark { --on-solid-accent: #111114; }
-  @else { --on-solid-accent: #ffffff; }
+  --on-solid-accent: var(--on-accent);
   @each $name, $pair in $accents {
     $colors: map.get($pair, $scheme);
     &[data-accent='#{$name}'] {
       --accent-color: #{list.nth($colors, 1)};
       --accent-2: #{list.nth($colors, 2)};
       --on-accent: #{list.nth($colors, 3)};
-      @if $scheme == dark and ($name == 'rose' or $name == 'violet') {
-        --on-solid-accent: #111114;
-      } @else {
-        --on-solid-accent: var(--on-accent);
-      }
     }
   }
 }
@@ -71,7 +85,18 @@ $accents: (
   --muted-color: color-mix(in srgb, var(--foreground-color) 68%, var(--background-color));
   --faint-color: color-mix(in srgb, var(--foreground-color) 34%, transparent);
   --line-color: color-mix(in srgb, var(--foreground-color) 11%, transparent);
-  --glass-color: color-mix(in srgb, var(--glass-tint) 70%, transparent);
+  --glass-weight: 0.25;
+  --glass-text-shadow: 0 0 3px color-mix(in srgb, var(--glass-tint) 70%, transparent);
+  --lens-core: color-mix(in srgb, var(--glass-body) calc(19% + 75% * var(--glass-weight)), transparent);
+  --glints: radial-gradient(ellipse 78% 42% at 18% -6%, var(--lens-flare), transparent 92%),
+    radial-gradient(ellipse 70% 34% at 85% 108%, var(--lens-flare), transparent),
+    linear-gradient(118deg, var(--reflection), transparent 35%, transparent 72%, var(--reflection));
+  --control-face: var(--glints), linear-gradient(var(--lens-core), var(--lens-core));
+  @media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
+    --control-face: linear-gradient(var(--glass-body), var(--glass-body));
+  }
+  --control-shadow: inset 0 1px var(--rim), inset 0 -1px var(--lens-edge),
+    0 2px 8px rgb(var(--shadow-color) / 0.09);
   --glass-line: color-mix(in srgb, var(--foreground-color) 14%, transparent);
   --accent-gradient: linear-gradient(120deg, var(--accent-color), var(--accent-2));
   --progress-gradient: linear-gradient(to right, var(--accent-2), var(--accent-color));
@@ -86,6 +111,11 @@ $accents: (
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
   --ease-spring: cubic-bezier(0.34, 1.4, 0.64, 1);
   --appbar-height: 3.5rem;
+  /* Tap areas never shrink with the glass. Sizes are explained in docs/DESIGN.md. */
+  --tap: 44px;
+  --float-face: 36px;
+  --icon: 22px;
+  --icon-small: 20px;
 
   /*------------------------------------------------------------------*/
   /*                          MDC Variables                           */

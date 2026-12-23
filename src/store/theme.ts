@@ -4,7 +4,10 @@ export type Scheme = 'system' | 'dark' | 'light'
 export const ACCENTS = ['rose', 'violet', 'sky', 'lime', 'amber'] as const
 export type Accent = (typeof ACCENTS)[number]
 
+export const DEFAULT_GLASS = 25
+
 export type Theme = {
+  glass?: number
   scheme: Scheme
   accent: Accent
   /** A hex colour picked by hand. Empty uses the preset. */
@@ -16,8 +19,9 @@ export type Theme = {
 const defaultTheme: Theme = { scheme: 'system', accent: 'rose', customAccent: '' }
 const saved = webValue<Theme>('theme.v2', defaultTheme, raw => {
   if (!raw || typeof raw !== 'object') return defaultTheme
-  const { scheme, accent, customAccent } = raw as Partial<Theme>
+  const { scheme, accent, customAccent, glass } = raw as Partial<Theme>
   return {
+    ...(typeof glass === 'number' && Number.isInteger(glass) && glass >= 0 && glass <= 100 ? { glass } : {}),
     scheme: scheme === 'light' || scheme === 'dark' ? scheme : 'system',
     accent: accent && ACCENTS.includes(accent) ? accent : 'rose',
     customAccent: typeof customAccent === 'string' && /^#[\da-f]{6}$/i.test(customAccent) ? customAccent : ''
@@ -26,6 +30,9 @@ const saved = webValue<Theme>('theme.v2', defaultTheme, raw => {
 
 export const theme = {
   get current(): Readonly<Theme> { return saved.current },
+  setGlass(glass: number) {
+    saved.update(value => ({ ...value, glass }))
+  },
   setScheme(scheme: Scheme) {
     saved.update(value => ({ ...value, scheme }))
   },

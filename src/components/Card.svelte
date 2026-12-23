@@ -123,12 +123,12 @@
     </div>
   {/if}
   {#if gallery}
-    <div class="gallery-badge" class:selected={checked} aria-hidden="true">
+    <div class="gallery-badge rm-glass rm-badge" aria-hidden="true">
       <Images />{feed.selecting ? `整组 ${gallery.length} 张` : gallery.length}
     </div>
   {/if}
   {#if isEmbed}
-    <div class="play-badge">
+    <div class="play-badge rm-glass rm-badge">
       <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
         <path d="M8 5.14v14l11-7-11-7z" />
       </svg>
@@ -253,12 +253,9 @@
     margin: 0.55rem;
     padding: 0.28rem 0.5rem;
     border-radius: 0.6rem;
-    background: rgb(0 0 0 / 58%);
-    backdrop-filter: blur(4px);
-    color: white;
     font: 600 0.82rem/1 var(--font-sans);
     font-variant-numeric: tabular-nums;
-    &.selected { justify-self: start; }
+    justify-self: start;
     :global(svg) { width: 1rem; height: 1rem; }
   }
   div.play-badge {
@@ -269,8 +266,6 @@
     width: 1.85rem;
     height: 1.85rem;
     border-radius: 50%;
-    background: rgb(0 0 0 / 58%);
-    backdrop-filter: blur(4px);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -278,7 +273,6 @@
     svg {
       width: 0.85rem;
       height: 0.85rem;
-      color: #fff;
       margin-left: 0.1rem;
     }
   }
@@ -370,7 +364,7 @@
   button.image-error {
     min-height: 44px;
     padding-inline: 1rem;
-    background: var(--surface-2);
+    background: var(--control-face);
     border: 0;
     border-radius: var(--radius-s);
     cursor: pointer;

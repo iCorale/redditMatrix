@@ -1,10 +1,13 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte'
+  import { glass, lens } from '@components/GlassLens.svelte'
   import { readPreference, writePreference } from '@utils/preferences'
   import { GALLERY_MODE } from '@utils/viewer/posts'
   import SegmentedChoice from '@components/SegmentedChoice.svelte'
   import Check from '~icons/mdi/check'
-  import { theme, solidText, ACCENTS, type Accent, type Scheme } from '@store/theme'
+  import { theme, DEFAULT_GLASS, solidText, ACCENTS, type Accent, type Scheme } from '@store/theme'
 
+  let sampleWidth = $state(0)
   let expanded = $state(readPreference(GALLERY_MODE) === 'expanded')
   function setGallery(value: boolean) {
     expanded = value
@@ -14,6 +17,7 @@
   let schemeGroup: { focusFirst(): void }
 
   function reset() {
+    glass.preview = undefined
     theme.reset()
     setGallery(false)
     schemeGroup.focusFirst()
@@ -34,7 +38,11 @@
   }
 
   const { scheme, accent: selected, customAccent } = $derived(theme.current)
-  const isDefault = $derived(scheme === 'system' && selected === 'rose' && !customAccent && !expanded)
+  let slider: HTMLInputElement
+  // A cancelled drag or navigation must not leave a temporary weight active.
+  onDestroy(() => { glass.preview = undefined })
+
+  const isDefault = $derived(glass.weight === DEFAULT_GLASS && scheme === 'system' && selected === 'rose' && !customAccent && !expanded)
 </script>
 
 <svelte:head><title>外观与浏览 · RMatrix</title></svelte:head>
@@ -43,6 +51,30 @@
   <section>
     <h2>配色模式</h2>
     <SegmentedChoice label="配色模式" options={schemes} value={scheme} onchange={theme.setScheme} bind:this={schemeGroup} />
+  </section>
+
+  <section>
+    <div class="glass-title">
+      <h2><label for="glass">玻璃厚度</label></h2>
+      <button type="button" aria-label="重置玻璃厚度" disabled={glass.weight === DEFAULT_GLASS}
+        onclick={() => { glass.preview = undefined; theme.setGlass(DEFAULT_GLASS); slider.focus() }}>重置</button>
+    </div>
+    <div class="glass-sample" bind:clientWidth={sampleWidth} style:--copy-width={sampleWidth + 'px'} aria-hidden="true">
+      <span {@attach lens} class="rm-glass-before">液态玻璃</span>
+    </div>
+    <div class="level">
+      通透
+      <input type="range" id="glass" bind:this={slider} min="0" max="100" value={glass.weight}
+        oninput={event => {
+          const value = event.currentTarget.valueAsNumber
+          glass.preview = value === (theme.current.glass ?? DEFAULT_GLASS) ? undefined : value
+        }}
+        onblur={() => glass.preview = undefined}
+        onpointercancel={() => glass.preview = undefined}
+        onchange={event => { theme.setGlass(event.currentTarget.valueAsNumber); glass.preview = undefined }} />
+      厚实
+    </div>
+    <p class="solid-note">当前显示设置或浏览器使用不透明背景，已保留你的选择。</p>
   </section>
 
   <section>
@@ -98,7 +130,7 @@
   </section>
 
   {#if !isDefault}
-    <button type="button" class="reset" onclick={reset}>恢复默认</button>
+    <button type="button" class="reset rm-pill" onclick={reset}>恢复默认</button>
   {/if}
 </main>
 
@@ -123,6 +155,89 @@
     font-size: 0.85rem;
     color: var(--muted-color);
   }
+  .glass-title, .level {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.8rem;
+    color: var(--muted-color);
+    font-size: 0.85rem;
+  }
+  .glass-title {
+    margin-top: -0.6rem;
+    h2 { margin: 0; }
+    button {
+      background: none;
+      border: none;
+      color: inherit;
+      padding: 0;
+      min-width: 44px;
+      min-height: 44px;
+      cursor: pointer;
+      &:disabled { opacity: 0.5; cursor: default; }
+    }
+  }
+  .glass-sample {
+    --glass-floor: 50%;
+    display: grid;
+    place-items: center;
+    height: 6rem;
+    border-radius: 1.3rem;
+    background: var(--sample);
+    --sample: radial-gradient(circle at 67% 82%, #ffce88 0 20%, transparent 20.5%),
+      linear-gradient(130deg, #204962, #65b8c4 48%, #e38b70 48%, #904669);
+    span {
+      position: relative;
+      border-radius: 999px;
+      padding: 0.85rem 2rem;
+      font-weight: 650;
+      isolation: isolate;
+      @supports (-webkit-backdrop-filter: blur(1px)) {
+        &::after {
+          content: '';
+          background: var(--sample);
+          background-size: var(--copy-width) 6rem;
+          background-position: center;
+          clip-path: inset(0 round 999px);
+        }
+      }
+    }
+  }
+  .level input {
+    flex: 1;
+    min-width: 0;
+    height: 44px;
+    margin: 0;
+    accent-color: var(--foreground-color);
+    cursor: pointer;
+  }
+  @media (forced-colors: none) {
+    .level input {
+      appearance: none;
+      background: linear-gradient(var(--glass-line), var(--glass-line)) center / 100% 4px no-repeat;
+      @mixin thumb {
+        appearance: none;
+        width: 34px;
+        height: 25px;
+        border-radius: 20px;
+        border: 0;
+        background: #fff;
+        box-shadow: 0 1px 3px #0002, 0 3px 10px #0002;
+        transition: scale 300ms var(--ease-spring);
+      }
+      &::-webkit-slider-thumb { @include thumb; }
+      &::-moz-range-thumb { @include thumb; }
+      &:active::-webkit-slider-thumb { scale: 1.14 1.06; }
+      &:active::-moz-range-thumb { scale: 1.14 1.06; }
+    }
+  }
+  .solid-note { margin: 0; color: var(--muted-color); font-size: 0.85rem; }
+  @supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+    .solid-note { display: none; }
+    @media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
+      .solid-note { display: block; }
+    }
+  }
   .swatches {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(5.5rem, 1fr));
@@ -134,19 +249,23 @@
     align-items: center;
     gap: 0.5rem;
     padding: 0.85rem 0.25rem 0.7rem;
-    border: 1px solid var(--line-color);
+    border: 1px solid transparent;
     border-radius: var(--radius-m);
     background: var(--surface-1);
     color: var(--muted-color);
     font-size: 0.82rem;
     font-weight: 600;
     cursor: pointer;
+    transition: background 150ms, border-color 150ms;
+    &:is(button):active .dot { scale: 0.9; }
     &:has(input:focus-visible) {
       outline: 2px solid var(--accent-color);
       outline-offset: 2px;
     }
     &.active {
-      border-color: var(--foreground-color);
+      border-color: var(--accent-soft);
+      background: var(--control-face);
+      box-shadow: var(--control-shadow);
       color: var(--foreground-color);
     }
   }
@@ -158,9 +277,11 @@
     height: 2.4rem;
     border-radius: 50%;
     background: var(--accent-gradient);
-    color: #fff;
+    color: #111114;
     font-size: 1.2rem;
     overflow: hidden;
+    box-shadow: inset 0 1px 2px #fff8, inset 0 -2px 4px #0001, 0 2px 5px #0002;
+    transition: scale 180ms var(--ease-spring);
     &.rainbow {
       background: conic-gradient(#ff4d8d, #fbbf24, #d4ff3a, #38bdf8, #a78bfa, #ff4d8d);
     }
@@ -180,7 +301,6 @@
   .swatch[data-accent='sky'] { --swatch-a: #38bdf8; --swatch-b: #818cf8; }
   .swatch[data-accent='lime'] { --swatch-a: #d4ff3a; --swatch-b: #5eead4; }
   .swatch[data-accent='amber'] { --swatch-a: #fbbf24; --swatch-b: #fb7185; }
-  .swatch[data-accent='lime'] .dot { color: #111; }
 
   .sample {
     display: flex;
@@ -222,13 +342,8 @@
   .reset {
     min-height: 2.75rem;
     align-self: center;
-    border: 0;
-    border-radius: 999px;
     padding: 0.65rem 1.3rem;
-    background: var(--surface-2);
-    color: var(--foreground-color);
     font-size: 0.9rem;
     font-weight: 600;
-    cursor: pointer;
   }
 </style>

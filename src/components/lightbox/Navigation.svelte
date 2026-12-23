@@ -26,17 +26,17 @@
   </div>
 {/if}
 {#if showPosts}
-  <button class="nav-btn up chrome" disabled={firstPost} onclick={() => onpost(-1)}
+  <button class="nav-btn up chrome rm-glass rm-press" disabled={firstPost} onclick={() => onpost(-1)}
     aria-label="上一帖" title="上一帖 (↑)"><ChevronUp /></button>
-  <button class="nav-btn down chrome" disabled={lastPost || loading} onclick={() => onpost(1)}
+  <button class="nav-btn down chrome rm-glass rm-press" disabled={lastPost || loading} onclick={() => onpost(1)}
     aria-label="下一帖" title="下一帖 (↓)"><ChevronDown /></button>
 {/if}
 {#if showArrows}
   <button class="nav-zone left chrome" disabled={atStart} onclick={prev} title="上一张 (←)" aria-label="上一张">
-    <span class="nav-face"><ChevronLeft /></span>
+    <span class="nav-face rm-glass"><ChevronLeft /></span>
   </button>
   <button class="nav-zone right chrome" disabled={atEnd} onclick={next} title="下一张 (→)" aria-label="下一张">
-    <span class="nav-face"><ChevronRight /></span>
+    <span class="nav-face rm-glass"><ChevronRight /></span>
   </button>
 {/if}
 
@@ -49,14 +49,11 @@
     width: var(--lb-btn);
     height: var(--lb-btn);
     box-sizing: border-box;
-    border: 1px solid var(--lb-line);
+    border: none;
     border-radius: 50%;
-    background: var(--lb-glass);
-    backdrop-filter: blur(12px) saturate(1.5);
-    -webkit-backdrop-filter: blur(12px) saturate(1.5);
-    color: #fff;
+    color: var(--foreground-color);
     padding: 0;
-    :global(svg) { width: 21px; height: 21px; }
+    :global(svg) { width: var(--icon); height: var(--icon); }
   }
 
   .nav-btn {
@@ -65,15 +62,14 @@
     transform: translateY(-50%);
     z-index: 10;
     cursor: pointer;
-    transition: opacity 0.2s, background 0.15s, transform 0.15s;
+    transition: opacity 0.2s, background-color 0.15s;
     animation: enter 0.18s ease;
 
     right: var(--lb-right);
     &.up { top: calc(50% - 3.5rem); }
     &.down { top: calc(50% + 3.5rem); }
-    &:hover { background: var(--lb-glass-hover); }
-    &:active { transform: translateY(-50%) scale(0.92); }
-    &:disabled { cursor: default; background: var(--lb-glass); opacity: 0.35; }
+    &:enabled:hover { --glass-floor: 58%; }
+    &:disabled { cursor: default; opacity: 0.35; }
   }
 
   .edge-spinner {
@@ -106,21 +102,18 @@
     &.right { right: 0; justify-content: flex-end; }
 
     .nav-face {
-      opacity: 0.55;
-      transition: opacity 0.2s, transform 0.2s var(--ease-out), background 0.15s;
+      transition: transform 0.2s var(--ease-out), background-color 0.15s;
     }
     &:hover .nav-face,
     &:focus-visible .nav-face {
-      opacity: 1;
-      background: var(--lb-glass-hover);
+      --glass-floor: 58%;
     }
-    &.left:hover .nav-face  { transform: translateX(-2px); }
-    &.right:hover .nav-face { transform: translateX(2px); }
+    &:where(.left:hover) .nav-face  { transform: translateX(-2px); }
+    &:where(.right:hover) .nav-face { transform: translateX(2px); }
     &:active .nav-face { transform: scale(0.92); }
 
     &:disabled { cursor: default; }
-    &:disabled .nav-face,
-    &:disabled:hover .nav-face { opacity: 0.25; transform: none; background: var(--lb-glass); }
+    &:disabled .nav-face { opacity: 0.25; transform: none; }
   }
 
   .btn-spinner {

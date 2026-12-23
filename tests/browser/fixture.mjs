@@ -31,9 +31,9 @@ export const rows = (count, prefix = 'sky') => Array.from({ length: count }, (_,
     url: 'https://images.example/' + prefix + i + '.svg' }
 }))
 
-export async function fixture(t, listing = () => rows(60), touch = false, directory = []) {
+export async function fixture(t, listing = () => rows(60), touch = false, directory = [], deviceScaleFactor = 1) {
   const context = await browser.newContext({
-    viewport: { width: 900, height: 650 }, reducedMotion: 'reduce', hasTouch: touch
+    viewport: { width: 900, height: 650 }, reducedMotion: 'reduce', hasTouch: touch, deviceScaleFactor
   })
   const page = await context.newPage()
   page.setDefaultTimeout(5000)

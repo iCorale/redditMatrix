@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { lens } from '@components/GlassLens.svelte'
   import type { Snippet } from 'svelte'
   import Play from '~icons/mdi/play'
   import Pause from '~icons/mdi/pause'
@@ -141,12 +142,12 @@
   </div>
   <div class="tools">
     <div class="details" class:compact={!!controls} class:off={preview !== null}>
-      <button type="button" aria-label={paused ? '播放' : '暂停'} onclick={ontoggle}>
+      <button {@attach lens} type="button" class="rm-press rm-glass-before" aria-label={paused ? '播放' : '暂停'} onclick={ontoggle}>
         {#if paused}<Play />{:else}<Pause />{/if}
       </button>
       <span class="time">{clock(time)} <span>/ {ready ? clock(Math.round(duration)) : '--:--'}</span></span>
       {#if controls}
-        <div class="playback-tools">{@render controls()}</div>
+        <div {@attach lens} class="playback-tools rm-glass-before">{@render controls()}</div>
       {/if}
     </div>
     <div class="scrub" bind:this={rail}
@@ -167,7 +168,7 @@
     <div class="line"><div class="fill"></div></div>
     <span class="thumb"></span>
     {#if preview !== null}
-      <div class="preview" style:--preview={preview * 100 + '%'} style:--lift={lift + 'px'}>
+      <div {@attach lens} class="preview rm-glass-before rm-hud" style:--fraction={preview} style:--lift={lift + 'px'}>
         <strong>{clock(preview * duration, true)} <span>/ {clock(Math.round(duration))}</span></strong>
         {#if drag}
           <small>{drag.gain === 1 ? '上移精调' : '精调 ×' + drag.gain}</small>
@@ -214,12 +215,15 @@
     &.off, .quiet:is(:not(:focus-within), .pointer-focus) & { opacity: 0; }
   }
   .tools {
+    --face-inset: calc((var(--tap) - var(--float-face)) / 2);
     position: relative;
     width: min(900px, calc(100% - 36px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px)));
     margin: 0 auto;
   }
   .details {
     position: relative;
+    // The rail's hit area overlaps by 6px. A press on a button is not a seek.
+    z-index: 1;
     display: flex;
     gap: 10px;
     align-items: center;
@@ -233,13 +237,20 @@
   }
   .details.compact {
     display: grid;
-    grid-template-columns: 44px minmax(0, 1fr) auto;
+    grid-template-columns: var(--tap) minmax(0, 1fr) auto;
     gap: 0 4px;
     .time { margin-left: 0; font-variant-numeric: tabular-nums; }
     &.off .playback-tools,
     .quiet:is(:not(:focus-within), .pointer-focus) & .playback-tools { visibility: hidden; }
   }
+  .playback-tools, .details button {
+    position: relative;
+    isolation: isolate;
+    &::before { inset: var(--face-inset); }
+  }
   .playback-tools {
+    color: var(--foreground-color);
+    border-radius: 999px;
     display: flex;
     align-items: center;
     pointer-events: auto;
@@ -247,21 +258,22 @@
   button {
     display: grid;
     place-items: center;
-    width: 44px;
-    height: 44px;
+    width: var(--tap);
+    height: var(--tap);
     padding: 0;
     border: 0;
     border-radius: 50%;
-    background: transparent;
-    color: inherit;
-    :global(svg) { width: 22px; height: 22px; }
+    background: none;
+    color: var(--foreground-color);
+    :global(svg) { width: var(--icon); height: var(--icon); }
     cursor: pointer;
     pointer-events: auto;
-    &:hover { background: rgb(255 255 255 / 14%); }
+    @media (hover: hover) { &:hover { --glass-floor: 55%; } }
   }
   .time { font-size: 13px; white-space: nowrap; }
-  .time span, .preview strong span { color: #eee; }
+  .time span { color: #eee; }
   .scrub {
+    container-type: inline-size;
     position: relative;
     display: flex;
     align-items: center;
@@ -307,17 +319,18 @@
     --room: calc(100dvh - var(--bottom) - env(safe-area-inset-top, 0px));
     position: absolute;
     bottom: calc(68px + clamp(0px, var(--lift), var(--room) - 120px));
-    left: clamp(48px, var(--preview), calc(100% - 48px));
-    transform: translateX(-50%);
+    --x: calc(100cqw * var(--fraction));
+    left: var(--x);
+    transform: translateX(clamp(calc(-1 * var(--x)), -50%, calc(100cqw - var(--x) - 100%)));
     width: max-content;
-    padding: 8px 10px;
-    border-radius: 12px;
+    padding: 10px 16px;
+    border-radius: 22px;
+    text-shadow: var(--glass-text-shadow);
+    color: var(--foreground-color);
     pointer-events: none;
-    background: #131315;
     text-align: center;
     font-size: 13px;
     white-space: nowrap;
-    box-shadow: 0 0 0 1px #ffffff40, 0 4px 16px #0006;
-    small { display: block; margin-top: 4px; color: #ddd; }
+    small { display: block; margin-top: 4px; font-weight: 550; }
   }
 </style>

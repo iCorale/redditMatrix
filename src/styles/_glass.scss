@@ -1,0 +1,74 @@
+// Apply each profile to the glass host, including hosts painted by ::before.
+.rm-navigation { --glass-floor: 54%; --glass-softness: 9px; }
+.rm-floating { --glass-floor: 42%; --glass-softness: 3px; }
+.rm-toolbar { --glass-floor: 53%; --glass-softness: 5px; }
+.rm-menu { --glass-floor: 54%; --glass-softness: 11px; }
+.rm-hud { --glass-floor: 62%; --glass-softness: 8px; }
+
+// The lens and its rim are independent of the hit box. No filter on content.
+.rm-glass, .rm-glass-before::before {
+  background-color: var(--glass-tint);
+  box-shadow: var(--glass-shadow, var(--control-shadow));
+  @supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+    --weight: var(--glass-weight);
+    --floor: calc(var(--glass-floor, 50%) + var(--glass-protection));
+    --tint: calc(var(--floor) + (94% - var(--floor)) * var(--weight));
+    --softness: var(--glass-softness, 5px);
+    --blur: calc(var(--softness) + (12px - var(--softness)) * var(--weight));
+    --glass-filter: blur(min(var(--glass-blur-limit, 12px), var(--blur))) saturate(1.75);
+    // Dark glass needs a visible body even over the black letterbox.
+    --body: color-mix(in srgb, var(--glass-body) calc(100% * var(--weight)), var(--glass-tint));
+    background-color: color-mix(in srgb, var(--body) var(--tint), transparent);
+    background-image: radial-gradient(ellipse 55px 17px at var(--flare-x, -80px) 0, var(--rim), transparent), var(--glints);
+    -webkit-backdrop-filter: var(--glass-filter);
+    backdrop-filter: var(--glass-filter);
+  }
+  // WebKit accepts url() in feature queries but cannot render the map.
+  @supports (backdrop-filter: url(#rm-refraction)) and (not (-webkit-backdrop-filter: blur(1px))) {
+    backdrop-filter: var(--glass-filter) var(--glass-refraction,);
+  }
+  @media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
+    background: var(--glass-tint);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    box-shadow: inset 0 0 0 1px var(--line-color);
+  }
+}
+
+// Repeated media badges keep the grid's original 4px blur ceiling.
+.rm-badge {
+  --glass-softness: 2px;
+  --glass-blur-limit: 4px;
+  --glass-floor: 60%;
+  --glass-shadow: inset 0 0 0 1px var(--lens-edge);
+  color: var(--foreground-color);
+}
+
+.rm-glass-before::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  z-index: -1;
+}
+// The crop sits behind the tint, so text keeps its contrast in WebKit
+// compositors that skip backdrop-filter. Bend before blurring: WebKit draws
+// a map applied after blur() about 13px off to the right and down.
+.rm-copy, .glass-sample span::after {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+  pointer-events: none;
+  z-index: -2;
+  filter: var(--glass-refraction) blur(min(5px, var(--glass-softness, 5px))) saturate(1.75);
+}
+// Forced colours drop the shadow edge. Never outrank a focus ring.
+@media (forced-colors: active) {
+  :where(.rm-glass), .rm-glass-before::before { outline: 1px solid; outline-offset: -1px; }
+}
+@media (prefers-contrast: more), (forced-colors: active), (prefers-reduced-transparency: reduce) {
+  .rm-copy, .glass-sample span::after { display: none; }
+}

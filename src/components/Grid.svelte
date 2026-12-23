@@ -469,7 +469,7 @@
 </div>
 
 {#if viewer.openingMessage}
-  <div class="opening" role="status">{viewer.openingMessage}</div>
+  <div class="opening rm-notice rm-glass" role="status">{viewer.openingMessage}</div>
 {/if}
 
 {#if Lightbox && lightboxIndex !== null}
@@ -495,9 +495,6 @@
     top: 50%;
     left: 50%;
     transform: translate(-50%, -50%);
-    padding: 0.5rem 1rem;
-    border-radius: var(--radius-s);
-    background: var(--surface-3);
     pointer-events: none;
   }
   .masonry { position: relative; overflow-anchor: none; }

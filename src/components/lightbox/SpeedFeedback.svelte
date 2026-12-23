@@ -4,7 +4,7 @@
   let { progress, confirmed, resetting }: { progress: number; confirmed: boolean; resetting: boolean } = $props()
 </script>
 
-<div class="badge" class:confirmed role="status"
+<div class="badge rm-glass rm-hud" class:confirmed role="status"
   aria-label={resetting ? '已恢复 1×' : confirmed ? '已锁定 2×' : progress === 1 ? '2× 松手锁定' : '2× 下滑锁定'}>
   <svg class="ring" viewBox="0 0 40 40" aria-hidden="true">
     <circle cx="20" cy="20" r="19" pathLength="100" stroke-dasharray="100"
@@ -17,23 +17,20 @@
 <style>
   .badge {
     position: relative;
-    width: 40px;
-    height: 40px;
+    width: var(--float-face);
+    height: var(--float-face);
     display: grid;
     place-items: center;
     border-radius: 999px;
-    color: white;
-    background: rgb(48 48 50 / 48%);
-    backdrop-filter: blur(14px);
-    -webkit-backdrop-filter: blur(14px);
-    font: 750 17px/1 var(--font-sans);
+    color: var(--foreground-color);
+    font: 750 15px/1 var(--font-sans);
     letter-spacing: -0.5px;
     user-select: none;
   }
   .badge > * { grid-area: 1 / 1; }
   .ring {
-    width: 40px;
-    height: 40px;
+    width: var(--float-face);
+    height: var(--float-face);
     transform: rotate(-90deg);
     fill: none;
     stroke: currentColor;
@@ -41,14 +38,14 @@
   }
   .lock {
     display: flex;
-    font-size: 19px;
+    :global(svg) { width: var(--icon-small); height: var(--icon-small); }
     opacity: 0;
     transform: translateX(-8px) scale(0.5);
   }
-  .confirmed { width: 76px; }
+  .confirmed { width: 68px; }
   .confirmed .ring { opacity: 0; }
-  .confirmed .lock { opacity: 1; transform: translateX(-12px); }
-  .confirmed .rate { transform: translateX(12px); }
+  .confirmed .lock { opacity: 1; transform: translateX(-11px); }
+  .confirmed .rate { transform: translateX(11px); }
 
   @media (prefers-reduced-motion: no-preference) {
     .badge {

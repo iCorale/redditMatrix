@@ -1,4 +1,6 @@
 <script lang="ts" generics="T extends string | boolean">
+  import { indicator } from './choiceIndicator'
+
   let { label, options, value, onchange }: {
     label: string
     options: readonly { value: T; label: string }[]
@@ -6,6 +8,7 @@
     onchange: (value: T) => void
   } = $props()
 
+  const selectedIndex = $derived(options.findIndex(option => option.value === value))
   let group: HTMLDivElement
 
   export function focusFirst() {
@@ -31,7 +34,10 @@
   }
 </script>
 
-<div class="segmented" role="radiogroup" aria-label={label} bind:this={group}>
+<div class="segmented rm-choices" role="radiogroup" aria-label={label} bind:this={group}>
+  {#if selectedIndex >= 0}
+    <span class="indicator" aria-hidden="true" {@attach indicator}></span>
+  {/if}
   {#each options as option, index (option.value)}
     {@const selected = value === option.value}
     <button
@@ -48,13 +54,18 @@
 
 <style lang="scss">
   .segmented {
+    position: relative;
     display: grid;
     grid-auto-flow: column;
     grid-auto-columns: 1fr;
-    padding: 0.25rem;
+    border: 0.25rem solid transparent;
     border-radius: 999px;
     background: var(--surface-2);
+    --choice-inset: 0;
+    --choice-color: light-dark(white, #494950);
     button {
+      position: relative;
+      min-width: 0;
       min-height: 2.75rem;
       border: 0;
       border-radius: 999px;
@@ -63,11 +74,10 @@
       font-size: 0.92rem;
       font-weight: 600;
       cursor: pointer;
-      transition: background 0.2s, color 0.2s;
+      &:active { color: var(--foreground-color); }
       &.active {
-        background: var(--background-color);
         color: var(--foreground-color);
-        box-shadow: 0 2px 10px rgb(var(--shadow-color) / 0.25);
+        font-weight: 700;
       }
     }
   }

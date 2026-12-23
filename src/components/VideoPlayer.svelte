@@ -439,7 +439,7 @@
 
 <div class="video-gestures" aria-hidden="true" use:gestures></div>
 {#if started && paused && !timelineActive && !clean}
-  <div class="paused-mark" aria-hidden="true">
+  <div class="paused-mark rm-glass" aria-hidden="true">
     <svg viewBox="0 0 24 24"><path d="M8 5.14v14l11-7-11-7z" /></svg>
   </div>
 {/if}
@@ -449,7 +449,7 @@
   </div>
 {/if}
 {#if videoUrl && videoError}
-  <div class="detail-error" role="alert">视频加载失败
+  <div class="detail-error rm-glass" role="alert">视频加载失败
     <button type="button" onclick={retryVideo}>重新加载</button>
   </div>
 {:else if videoUrl}
@@ -466,7 +466,7 @@
 <style lang="scss">
   .speed-feedback {
     position: fixed;
-    top: calc(var(--lb-top) + (var(--lb-btn) - 40px) / 2);
+    top: calc(var(--lb-top) + var(--face-inset));
     left: 50%;
     transform: translateX(-50%);
     pointer-events: none;
@@ -486,29 +486,30 @@
     position: absolute;
     left: 50%;
     top: 50%;
-    width: 40px;
-    height: 40px;
+    width: var(--float-face);
+    height: var(--float-face);
     transform: translate(-50%, -50%);
     border-radius: 50%;
-    background: rgba(0, 0, 0, 0.45);
+    color: var(--foreground-color);
     display: flex;
     align-items: center;
     justify-content: center;
     pointer-events: none;
 
     svg {
-      width: 20px;
-      height: 20px;
+      width: var(--icon-small);
+      height: var(--icon-small);
       margin-left: 0.15rem;
-      fill: #fff;
+      fill: currentColor;
     }
   }
 
   .detail-error {
-    color: #fff;
+    color: var(--foreground-color);
     text-align: center;
     z-index: 5;
   }
-  .detail-error button { min-height: 44px; color: inherit; padding: 0.5rem 0.8rem; background: none; border: 0; cursor: pointer; }
-  .detail-error { position: absolute; bottom: 12%; background: #222; padding: 0.5rem; border-radius: 0.5rem; }
+  // Same shape as the photo and Redgifs notices in Lightbox.
+  .detail-error button { min-height: var(--tap); color: inherit; padding: 0.5rem 0.8rem; background: none; border: 0; font: inherit; font-weight: 600; cursor: pointer; }
+  .detail-error { position: absolute; bottom: 12%; --glass-floor: 60%; padding: 0.75rem; border-radius: 0.8rem; font-size: 0.875rem; }
 </style>

@@ -210,6 +210,9 @@ async function pendingRefresh(t) {
   await page.locator('.refresh-seg').tap()
   const request = await started
   await page.waitForSelector('.refresh')
+  const header = await page.locator('header').boundingBox()
+  const notice = await page.locator('.refresh').boundingBox()
+  assert.ok(notice.y >= header.y + header.height, 'refresh notice must clear toolbar controls')
   async function finish(posts = rows(45, 'late')) {
     pending.resolve(posts)
     await (await request.response()).finished()

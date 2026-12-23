@@ -15,7 +15,7 @@
 
 <header>
   <strong>换帖测量</strong>
-  <button type="button" aria-label="关闭报告" onclick={onclose}>×</button>
+  <button class="rm-pill" type="button" aria-label="关闭报告" onclick={onclose}>×</button>
 </header>
 {#if !viewer}
   <button type="button" class="toggle" role="switch" aria-checked={measurement.enabled}
@@ -53,7 +53,7 @@
     <small>柱高按各组最大耗时缩放，从左至右由旧到新。</small>
     <div class="row">
       <b>最近记录</b>
-      <button type="button" aria-pressed={issues} onclick={() => issues = !issues}>{issues ? '✓ ' : ''}只看异常</button>
+      <button class="rm-pill" type="button" aria-pressed={issues} onclick={() => issues = !issues}>{issues ? '✓ ' : ''}只看异常</button>
     </div>
     {#each recent as sample, index (index)}
       {@const flagged = attention(sample)}
@@ -76,7 +76,7 @@
 </div>
 <footer>
   {#if records.removed || samples.length}
-    <button type="button" onclick={() => {
+    <button class="rm-pill" type="button" onclick={() => {
       if (records.removed) records.undo()
       else { records.clear(viewer); issues = false }
     }}>{records.removed ? '撤销清空（' + records.removed + ' 条）' : '清空记录'}</button>
@@ -94,21 +94,48 @@
   strong { font-size: 20px; }
   header button { width: 44px; font-size: 24px; }
   .toggle { padding: 0; }
-  .toggle i { display: flex; background: #515157; border-radius: 16px; width: 38px; padding: 3px; }
-  .toggle i::before { content: ''; background: white; border-radius: 50%; width: 20px; height: 20px; }
-  [aria-checked=true] i { justify-content: end; background: #198466; }
+  .toggle i {
+    box-sizing: content-box;
+    width: 38px;
+    flex: none;
+    background: #65656c;
+    border-radius: 16px;
+    padding: 3px;
+    box-shadow: inset 0 1px 3px #0004;
+    transition: background 160ms;
+  }
+  .toggle i::before {
+    content: '';
+    display: block;
+    background: white;
+    border-radius: 50%;
+    width: 20px;
+    height: 20px;
+    box-shadow: 0 1px 4px #0005;
+    transition: transform 300ms var(--ease-spring), scale 300ms var(--ease-spring);
+  }
+  .toggle:active i::before {
+    box-shadow: 0 1px 5px #0004;
+    scale: 1.18 1.08;
+  }
+  [aria-checked=true] i { background: var(--accent-color); box-shadow: inset 0 0 0 1px #ffffff40; }
+  [aria-checked=true] i::before { background: var(--on-solid-accent); transform: translateX(18px); }
+  @media (forced-colors: active) {
+    .toggle i { outline: 1px solid ButtonText; }
+    .toggle[aria-checked] i::before { forced-color-adjust: none; background: ButtonText; }
+  }
   .scroll { overflow: auto; flex: 1; overscroll-behavior: contain; padding-block: 8px; }
-  section { padding: 14px; background: #242429; border-radius: 16px; margin: 10px 0; }
-  small, details, p { font-size: 13px; color: #bcbcc6; }
-  .metrics { color: #bcbcc6; margin-top: 6px; }
-  .metrics b { font-size: 22px; color: white; }
-  .chart { height: 36px; display: flex; gap: 3px; align-items: end; margin: 6px 0; border-bottom: 1px solid #fff2; }
-  .chart i { flex: 1; max-width: 24px; min-height: 2px; border-radius: 3px 3px 0 0; background: #77dfc4; }
-  details { border-top: 1px solid #fff1; overflow-wrap: anywhere; }
+  section { padding: 14px; background: var(--surface-2); border-radius: 16px; margin: 10px 0; }
+  small, details, p { font-size: 13px; color: var(--muted-color); }
+  .metrics { color: var(--muted-color); margin-top: 6px; }
+  .metrics b { font-size: 22px; color: var(--foreground-color); }
+  .chart { height: 36px; display: flex; gap: 3px; align-items: end; margin: 6px 0; border-bottom: 1px solid var(--glass-line); }
+  .chart i { flex: 1; max-width: 24px; min-height: 2px; border-radius: 3px 3px 0 0; background: var(--status-good); }
+  details { border-top: 1px solid var(--line-color); overflow-wrap: anywhere; }
   details[open] { padding-bottom: 12px; }
-  summary { cursor: pointer; color: white; font-size: 14px; line-height: 46px; }
+  summary { cursor: pointer; color: var(--foreground-color); font-size: 14px; line-height: 46px; }
   summary small { display: inline-block; min-width: 30px; }
   summary b { float: right; }
-  .flagged, [aria-pressed=true] { color: #ffc570; }
-  footer:not(:empty) { padding-top: 10px; border-top: 1px solid #fff2; }
+  .flagged, [aria-pressed=true] { color: var(--status-warn); }
+  footer:not(:empty) { padding-top: 10px; border-top: 1px solid var(--glass-line); }
 </style>

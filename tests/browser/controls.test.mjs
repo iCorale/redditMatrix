@@ -1,0 +1,996 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { afterPaint, fixture, homeUrl, rows } from './fixture.mjs'
+
+test('control hit boxes stay fixed during an edge press and slide out', async t => {
+  const { page, open, calls } = await fixture(t)
+  await page.setViewportSize({ width: 320, height: 680 })
+  await open()
+  await page.waitForSelector('#card-0 .shown')
+  for (const target of [page.getByRole('tab').nth(1), page.locator('.refresh-seg')]) {
+    const box = await target.boundingBox()
+    await page.mouse.move(box.x + 2, box.y + box.height / 2)
+    await page.mouse.down()
+    await afterPaint(page)
+    assert.deepEqual(await target.boundingBox(), box)
+    if (await target.getAttribute('role') === 'tab') {
+      assert.equal(await target.evaluate(el => getComputedStyle(el, '::before').backgroundColor), 'rgba(0, 0, 0, 0)')
+    }
+    await page.mouse.move(160, 350)
+    await page.mouse.up()
+  }
+  assert.equal(calls.length, 1)
+  await page.getByRole('tab').nth(1).click()
+  await page.waitForSelector('[role="tab"]:nth-child(2)[aria-selected=true]')
+})
+
+test('glass indicator follows the last keyboard selection even when motion reverses', async t => {
+  const { page } = await fixture(t, undefined, true, [], 2)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await page.goto(homeUrl() + 'settings')
+  const group = page.getByRole('radiogroup', { name: '配色模式' })
+  const radios = group.getByRole('radio')
+  await radios.first().focus()
+  await page.keyboard.press('End')
+  await afterPaint(page)
+  await page.keyboard.press('Home')
+  await page.keyboard.press('ArrowRight')
+  const aligned = async index => {
+    const button = radios.nth(index)
+    assert.equal(await button.getAttribute('aria-checked'), 'true')
+    assert.ok(await button.evaluate(node => node === document.activeElement))
+    const box = await button.boundingBox()
+    const face = await group.locator('.indicator').boundingBox()
+    assert.ok(Math.abs(box.x - face.x) < 1 && Math.abs(box.width - face.width) < 1)
+  }
+  await group.evaluate(node => Promise.all(node.getAnimations({ subtree: true }).map(a => a.finished)))
+  await aligned(1)
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.keyboard.press('End')
+  await aligned(2)
+  await page.setViewportSize({ width: 844, height: 390 })
+  await afterPaint(page)
+  await aligned(2)
+})
+
+test('higher contrast replaces translucent toolbar and dock with solid surfaces', async t => {
+  const { page, open } = await fixture(t)
+  await open()
+  await page.waitForSelector('.refresh-seg')
+  const surfaces = () => page.evaluate(() => ['header', '.dock'].map(selector => {
+    const style = getComputedStyle(document.querySelector(selector), '::before')
+    return [style.backdropFilter, style.backgroundColor]
+  }))
+  for (const [filter] of await surfaces()) assert.match(filter, /blur/)
+  await page.emulateMedia({ contrast: 'more' })
+  await afterPaint(page)
+  for (const [filter, color] of await surfaces()) {
+    assert.equal(filter, 'none')
+    assert.match(color, /^rgb\(/)
+  }
+  assert.equal(await page.locator('header .rm-copy:visible, .dock .rm-copy:visible').count(), 0)
+})
+
+test('high DPR viewer follows both toolbar themes and leaves the photo unfiltered through rotation', async t => {
+  const { page, open } = await fixture(t, undefined, true, [], 2)
+  await page.emulateMedia({ reducedMotion: 'no-preference', colorScheme: 'light' })
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.route('**/*.svg', route => route.fulfill({
+    contentType: 'image/svg+xml',
+    body: '<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="900"><rect width="1200" height="900" fill="white"/><rect width="600" height="900"/></svg>'
+  }))
+  await open()
+  await page.waitForSelector('#card-0 .shown')
+  for (const top of [700, 1600, 700, 0]) {
+    await page.evaluate(y => window.scrollTo(0, y), top)
+    await afterPaint(page)
+  }
+  await page.locator('#card-0 .img').tap()
+  const close = page.locator('.close-btn')
+  await close.waitFor()
+  assert.match(await close.evaluate(el => getComputedStyle(el, '::before').backdropFilter), /blur/)
+  for (const [width, colorScheme] of [[390, 'light'], [844, 'dark'], [390, 'light']]) {
+    await page.emulateMedia({ contrast: 'more', colorScheme })
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 390 })
+    await afterPaint(page)
+    const box = await close.boundingBox()
+    assert.ok(box.width >= 44 && box.height >= 44)
+    const rgb = await close.evaluate(el => getComputedStyle(el, '::before').backgroundColor)
+    assert.match(rgb, /^rgb\(/)
+    const dark = colorScheme === 'dark'
+    const ink = await close.evaluate(el => getComputedStyle(el).color)
+    assert.ok(rgb.match(/\d+/g).every(c => dark ? Number(c) < 100 : Number(c) > 220), rgb)
+    assert.ok(ink.match(/\d+/g).every(c => dark ? Number(c) > 220 : Number(c) < 100), ink)
+    assert.equal(await page.locator('.overlay img[data-photo]').first().evaluate(el => getComputedStyle(el).filter), 'none')
+  }
+  await close.tap()
+  await page.waitForSelector('.overlay', { state: 'detached' })
+})
+
+async function checkIndicator(group, label) {
+  const choice = group.locator('[aria-selected=true], [aria-checked=true]')
+  assert.equal(await choice.innerText(), label)
+  const indicator = group.locator('.indicator')
+  assert.equal(await indicator.count(), 1)
+  await indicator.waitFor()
+  const rect = await indicator.boundingBox()
+  const button = await choice.boundingBox()
+  assert.ok(Math.abs(rect.x - button.x) < 1 && Math.abs(rect.width - button.width) < 1)
+  assert.equal(await indicator.evaluate(el => getComputedStyle(el).opacity), '1')
+  assert.notEqual(await indicator.evaluate(el => getComputedStyle(el, '::before').backgroundColor), 'rgba(0, 0, 0, 0)')
+  assert.equal(await group.locator('button').evaluateAll(nodes => nodes.every(el =>
+    getComputedStyle(el, '::after').content === 'none' &&
+    getComputedStyle(el, '::before').backgroundImage === 'none' &&
+    getComputedStyle(el, '::before').boxShadow === 'none')), true)
+}
+
+test('one persistent indicator follows each choice independently of focus and hover', async t => {
+  const { page, open } = await fixture(t)
+  await page.goto(homeUrl() + 'settings')
+  const schemes = page.getByRole('radiogroup', { name: '配色模式' })
+  await schemes.getByRole('radio').first().press('End')
+  await checkIndicator(schemes, '浅色')
+  await open()
+  const tabs = page.getByRole('tablist')
+  for (const index of [0, 1, 2, 0, 3]) {
+    const tab = tabs.getByRole('tab').nth(index)
+    await tab.click()
+    await tabs.getByRole('tab').nth((index + 1) % 3).focus()
+    await checkIndicator(tabs, await tab.innerText())
+  }
+  const ranges = page.getByRole('radiogroup', { name: '时间范围' })
+  await ranges.getByRole('radio').last().click()
+  await ranges.getByRole('radio').first().hover()
+  await checkIndicator(ranges, '全部')
+  await checkIndicator(tabs, '最受欢迎')
+  await page.setViewportSize({ width: 320, height: 690 })
+  await afterPaint(page)
+  await checkIndicator(ranges, '全部')
+  await checkIndicator(tabs, '最受欢迎')
+})
+
+test('accent action text remains legible at both ends of each preset gradient', async t => {
+  const { page } = await fixture(t)
+  await page.goto(homeUrl() + 'settings')
+  for (const scheme of ['深色', '浅色']) {
+    await page.getByRole('radio', { name: scheme }).click()
+    for (const swatch of await page.locator('button.swatch').all()) {
+      await swatch.click()
+      const ratios = await page.evaluate(() => {
+        const probe = document.body.appendChild(document.createElement('span'))
+        function light(name) {
+          probe.style.color = 'var(' + name + ')'
+          const [r, g, b] = getComputedStyle(probe).color.match(/\d+/g).map(channel => {
+            const c = Number(channel) / 255
+            return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
+          })
+          return 0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05
+        }
+        const ink = light('--on-accent')
+        const stops = [light('--accent-color'), light('--accent-2')]
+        probe.remove()
+        return stops.map(stop => Math.max(ink / stop, stop / ink))
+      })
+      assert.ok(ratios.every(value => value >= 4.5), scheme + await swatch.innerText() + ' ' + ratios)
+    }
+  }
+})
+
+test('scrubbing keeps video tools and the time preview in the selected theme', async t => {
+  const clip = { data: { name: 't3_clock', title: 'Clock', width: 1280, height: 720, url: 'https://images.example/clock.mp4' } }
+  const { page, open } = await fixture(t, () => [clip, ...rows(40)], true)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.route('**/clock.mp4', () => {})
+  await open()
+  await page.locator('#card-0 .img').tap()
+  await page.locator('video').evaluate(el => {
+    Object.defineProperty(el, 'duration', { value: 7200 })
+    el.dispatchEvent(new Event('loadedmetadata'))
+  })
+  const rail = page.getByRole('slider')
+  const { y } = await rail.boundingBox()
+  for (const colorScheme of ['dark', 'light']) {
+    await page.emulateMedia({ colorScheme })
+    await page.mouse.move(160, y + 28)
+    await page.mouse.down()
+    await page.mouse.move(235, y - 45)
+    const preview = rail.locator('.preview')
+    await preview.waitFor()
+    assert.match(await preview.innerText(), /精调/)
+    for (const selector of ['.preview', '.speed', '.playback-tools button', '.details > button']) {
+      const [ink, filter] = await page.locator(selector).first().evaluate(el => {
+        const surface = el.closest('.rm-glass, .rm-glass-before')
+        const face = surface.matches('.rm-glass-before') ? '::before' : null
+        return [getComputedStyle(el).color, getComputedStyle(surface, face).backdropFilter]
+      })
+      assert.match(filter, /blur/)
+      assert.ok(ink.match(/\d+/g).every(c => colorScheme === 'dark' ? Number(c) > 220 : Number(c) < 100), ink)
+    }
+    await page.mouse.up()
+    await page.mouse.move(120, 300)
+    await preview.waitFor({ state: 'hidden' })
+  }
+  await page.setViewportSize({ width: 320, height: 680 })
+  await afterPaint(page)
+  const box = await rail.boundingBox()
+  for (const x of [box.x + 1, box.x + box.width - 1]) {
+    await page.mouse.move(x, box.y + 28)
+    const hint = rail.locator('.preview')
+    await hint.waitFor()
+    const bounds = await hint.boundingBox()
+    assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= 320)
+    assert.match(await hint.innerText(), /120:00/)
+  }
+})
+
+test('glass weight previews before commit, survives reload and resets independently', async t => {
+  const { page, open } = await fixture(t, () => rows(2), true)
+  await page.setViewportSize({ width: 360, height: 720 })
+  await page.goto(homeUrl() + 'settings')
+  const slider = page.getByRole('slider', { name: '玻璃厚度' })
+  const surface = () => page.locator('header').evaluate(el => {
+    const style = getComputedStyle(el, '::before')
+    // Lens IDs depend on which controls mount first. Compare the actual
+    // displacement settings across pages and verify the header owns the map.
+    const filter = style.backdropFilter.replace(/url\("#([^"]+)"\)/, (_, id) => {
+      const lens = document.getElementById(id)
+      if (el.style.getPropertyValue('--glass-refraction') !== 'url(#' + id + ')' ||
+        !lens?.querySelector('feImage')?.getAttribute('href')) throw Error('Invalid header lens')
+      return lens.querySelector('feDisplacementMap').outerHTML
+    })
+    return [style.backgroundColor, filter]
+  })
+  await page.getByRole('radio', { name: '深色' }).tap()
+  assert.equal(await slider.inputValue(), '25')
+  const initial = await surface()
+  await slider.evaluate(el => {
+    el.value = '0'
+    el.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  const thin = await surface()
+  assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('CapacitorStorage.theme.v2'))?.glass), undefined)
+  assert.notEqual(thin[0], initial[0])
+  assert.notEqual(thin[1], initial[1])
+  await slider.dispatchEvent('pointercancel')
+  assert.deepEqual(await surface(), initial)
+  await slider.press('End')
+  const thick = await surface()
+  assert.notEqual(thick[0], thin[0])
+  await page.reload()
+  await page.waitForFunction(() => document.querySelector('input[type=range]')?.value === '100')
+  assert.deepEqual(await surface(), thick)
+  await open()
+  await page.waitForSelector('#card-1 .shown')
+  assert.deepEqual(await surface(), thick)
+  await page.goto(homeUrl() + 'settings')
+  await page.getByRole('button', { name: '重置玻璃厚度' }).tap()
+  assert.equal(await slider.inputValue(), '25')
+  assert.deepEqual(await surface(), initial)
+  await page.emulateMedia({ contrast: 'more' })
+  await slider.press('Home')
+  assert.equal((await surface())[1], 'none')
+  await page.emulateMedia({ contrast: 'no-preference' })
+  assert.deepEqual(await surface(), thin)
+  await page.getByRole('button', { name: '恢复默认' }).tap()
+  assert.equal(await slider.inputValue(), '25')
+  assert.equal(await page.locator('html').getAttribute('data-scheme'), null)
+})
+
+test('related communities share the adjustable dock glass without opaque chips or a coloured open mark', async t => {
+  const { page, open } = await fixture(t, undefined, true)
+  await page.setViewportSize({ width: 360, height: 720 })
+  await page.route('**/related.json*', route => route.fulfill({ json: { names: ['Moon', 'Sky', 'Stars', 'SpaceFlight', 'Telescope'] } }))
+  const hub = page.getByRole('button', { name: '相关版块' })
+  const row = page.locator('.related-row')
+  const samples = []
+  for (const key of ['Home', 'End']) {
+    await page.goto(homeUrl() + 'settings')
+    await page.getByRole('slider').press(key)
+    await page.waitForFunction(k => JSON.parse(localStorage.getItem('CapacitorStorage.theme.v2'))?.glass === k, key === 'Home' ? 0 : 100)
+    await open()
+    await hub.tap()
+    await row.waitFor()
+    assert.equal(await hub.getAttribute('aria-expanded'), 'true')
+    assert.equal(await hub.evaluate(el => getComputedStyle(el, '::after').boxShadow), 'none')
+    const first = row.locator('button').first()
+    assert.equal(await first.evaluate(el => getComputedStyle(el).backgroundColor), 'rgba(0, 0, 0, 0)')
+    assert.ok((await first.boundingBox()).height >= 44)
+    samples.push(await page.evaluate(() => ['.dock', '.related-row', 'header'].map(q =>
+      getComputedStyle(document.querySelector(q), '::before').backgroundColor)))
+    await row.locator('button').last().scrollIntoViewIfNeeded()
+    await hub.tap()
+    await row.waitFor({ state: 'detached' })
+    await hub.tap()
+    await page.touchscreen.tap(180, 300)
+    await row.waitFor({ state: 'detached' })
+    assert.equal(await page.locator('.overlay').count(), 0)
+  }
+  samples[0].forEach((color, i) => assert.notEqual(color, samples[1][i]))
+})
+
+test('a second settings tab updates open photo, menu, measurement and video surfaces', async t => {
+  const clip = { data: { name: 't3_clip', title: 'Clip', width: 1280, height: 720, url: 'https://images.example/clip.mp4' } }
+  const { page } = await fixture(t, () => [clip, ...rows(12)], true)
+  const prefs = await page.context().newPage()
+  prefs.setDefaultTimeout(5000)
+  await prefs.goto(homeUrl() + 'settings')
+  const slider = prefs.getByRole('slider')
+  await prefs.getByRole('radio', { name: '深色' }).tap()
+  await page.route('**/clip.mp4', route => route.fulfill({ path: 'tests/browser/white.mp4', contentType: 'video/mp4' }))
+  await page.goto(homeUrl() + 'r/space?debug=1')
+  const compare = async selectors => {
+    const samples = []
+    for (const key of ['Home', 'End']) {
+      await slider.press(key)
+      await page.waitForFunction(value => document.documentElement.style.getPropertyValue('--glass-weight') === value,
+        key === 'Home' ? '0' : '1')
+      await afterPaint(page)
+      samples.push(await page.evaluate(list => list.map(q => {
+        const node = document.querySelector(q)
+        const style = getComputedStyle(node, node.classList.contains('rm-glass-before') ? '::before' : null)
+        return style.backgroundColor
+      }), selectors))
+    }
+    selectors.forEach((selector, i) => assert.notEqual(samples[0][i], samples[1][i], selector))
+  }
+  await page.waitForSelector('#card-1 .shown')
+  await compare(['.play-badge', 'header', '.dock'])
+  await page.locator('#card-1 .img').tap()
+  await page.getByRole('button', { name: '更多', exact: true }).tap()
+  await compare(['.top-actions', '.close-btn', '.more-menu', '.brief span'])
+  await page.locator('.more-btn').tap()
+  await page.locator('.brief').tap()
+  await compare(['.diagnostics section'])
+  await page.keyboard.press('ArrowUp')
+  await page.locator('.playback-tools').waitFor()
+  await compare(['.playback-tools', '.details > button'])
+})
+
+test('glass lenses track their visible shape and release detached filters', async t => {
+  const { page, open } = await fixture(t)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await open()
+  await page.waitForSelector('.refresh-seg')
+  const lens = selector => page.locator(selector).evaluate(node => {
+    const ref = node.style.getPropertyValue('--glass-refraction')
+    const map = document.getElementById(ref.slice(5, -1))?.querySelector('feImage')
+    return map?.getAttribute('href')
+  })
+  await afterPaint(page)
+  const bar = await lens('header')
+  assert.match(bar ?? '', /^data:image\/png/)
+  assert.notEqual(await lens('.dock'), bar)
+  await page.getByRole('tab', { name: '最受欢迎' }).click()
+  await afterPaint(page)
+  assert.notEqual(await lens('header'), bar)
+  await page.getByRole('tab', { name: '最佳' }).click()
+  await afterPaint(page)
+  assert.equal(await lens('header'), bar)
+  const count = await page.locator('filter feDisplacementMap').count()
+  await page.locator('#card-0 .img').click()
+  await page.locator('.close-btn').waitFor()
+  await afterPaint(page)
+  assert.ok(await page.locator('filter feDisplacementMap').count() > count)
+  await page.locator('.close-btn').click()
+  await page.waitForSelector('.overlay', { state: 'detached' })
+  await afterPaint(page)
+  assert.equal(await page.locator('filter feDisplacementMap').count(), count)
+})
+
+test('sort and range indicators stay visible through reversals and settle on the last choice', async t => {
+  const { page, open } = await fixture(t)
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await open()
+  await page.waitForSelector('.refresh-seg')
+  const tabs = page.getByRole('tablist')
+  const ranges = page.getByRole('radiogroup', { name: '时间范围' })
+  for (const [group, first, last] of [[tabs, '热门', '最受欢迎'], [ranges, '本月', '本周']]) {
+    await group.getByText(first, { exact: true }).click()
+    await group.getByText(last, { exact: true }).click()
+    const highlight = group.locator('.indicator')
+    assert.equal(await highlight.count(), 1)
+    assert.ok(await highlight.evaluate(el => el.getAnimations().length) > 0)
+    await highlight.evaluate(el => Promise.all(el.getAnimations().map(a => a.finished)))
+    await checkIndicator(group, last)
+    assert.equal(await group.locator('.active').innerText(), last)
+  }
+  // Freeze mid-flight and reverse before the browser paints a new frame.
+  const jump = await tabs.evaluate(async row => {
+    const face = row.querySelector('.indicator')
+    row.querySelector('button').click()
+    await new Promise(requestAnimationFrame)
+    const first = face.getAnimations()[0]
+    first.pause()
+    first.currentTime = 75
+    const before = face.getBoundingClientRect()
+    row.querySelectorAll('button')[3].click()
+    await new Promise(requestAnimationFrame)
+    const reverse = face.getAnimations()[0]
+    reverse.pause()
+    reverse.currentTime = 0
+    const after = face.getBoundingClientRect()
+    return Math.max(Math.abs(before.left - after.left), Math.abs(before.right - after.right))
+  })
+  assert.ok(jump < 1, 'unexpected jump on reversal: ' + jump)
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await tabs.getByText('最佳').click()
+  assert.equal(await tabs.locator('.indicator').evaluate(el => el.getAnimations().length), 0)
+})
+
+test('the selection hops as it lands without leaving its row', async t => {
+  const { page, open } = await fixture(t)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  const hop = (group, from, to) => group.evaluate(async (row, [from, to]) => {
+    const face = row.querySelector('.indicator')
+    const buttons = row.querySelectorAll('button')
+    const settle = () => face.getAnimations().forEach(a => a.finish())
+    buttons[from].click()
+    await new Promise(requestAnimationFrame)
+    settle()
+    const height = face.getBoundingClientRect().height
+    const middle = () => { const r = face.getBoundingClientRect(); return r.left + r.width / 2 }
+    const start = middle()
+    buttons[to].click()
+    await new Promise(requestAnimationFrame)
+    const [motion] = face.getAnimations()
+    motion.pause()
+    const { duration } = motion.effect.getTiming()
+    // A custom property here would pull the movement off the compositor and
+    // stall it while the new list renders.
+    const animated = new Set(motion.effect.getKeyframes().flatMap(Object.keys))
+    const bounds = row.getBoundingClientRect()
+    const samples = []
+    for (let time = 0; time < duration; time += 5) {
+      motion.currentTime = time
+      const r = face.getBoundingClientRect()
+      samples.push({ grow: r.height / height, at: middle(), spill: Math.max(bounds.top - r.top, r.bottom - bounds.bottom) })
+    }
+    settle()
+    const end = middle()
+    const peak = samples.reduce((a, b) => b.grow > a.grow ? b : a)
+    return {
+      composited: animated.has('translate') && ![...animated].some(key => key.startsWith('--')),
+      grow: peak.grow,
+      left: Math.abs((end - peak.at) / (end - start)),
+      spill: Math.max(...samples.map(s => s.spill)),
+      settled: face.getBoundingClientRect().height / height
+    }
+  }, [from, to])
+  const check = (result, grow) => {
+    const detail = JSON.stringify(result)
+    assert.ok(result.composited, detail)
+    assert.ok(result.grow >= grow, detail)
+    assert.ok(result.left < 0.15, detail)
+    assert.ok(result.spill < 0.6, detail)
+    assert.ok(Math.abs(result.settled - 1) < 0.001, detail)
+  }
+  await page.goto(homeUrl() + 'settings')
+  check(await hop(page.getByRole('radiogroup', { name: '配色模式' }), 0, 2), 1.12)
+  await open()
+  const tabs = page.getByRole('tablist')
+  for (const [from, to] of [[0, 1], [1, 0], [0, 3]]) check(await hop(tabs, from, to), 1.22)
+  const ranges = page.getByRole('radiogroup', { name: '时间范围' })
+  for (const [from, to] of [[0, 1], [5, 0]]) check(await hop(ranges, from, to), 1.22)
+})
+
+test('clear glass softens busy navigation more than floating icons in both themes', async t => {
+  const { page, open } = await fixture(t, undefined, true)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.route('**/*.svg', route => route.fulfill({
+    contentType: 'image/svg+xml',
+    body: '<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="900"><pattern id="stars" width="37" height="31" patternUnits="userSpaceOnUse"><rect width="37" height="31" fill="#101224"/><circle cx="13" cy="10" r="3" fill="white"/></pattern><rect width="1200" height="900" fill="url(#stars)"/></svg>'
+  }))
+  await page.goto(homeUrl() + 'settings')
+  await page.getByRole('slider').press('Home')
+  await page.waitForFunction(() => JSON.parse(localStorage.getItem('CapacitorStorage.theme.v2'))?.glass === 0)
+  await open()
+  await page.waitForSelector('#card-0 .shown')
+  for (const y of [540, 450]) {
+    await page.evaluate(top => window.scrollTo(0, top), y)
+    await afterPaint(page)
+  }
+  for (const colorScheme of ['light', 'dark']) {
+    await page.emulateMedia({ colorScheme })
+    await afterPaint(page)
+    const [nav, dock] = await page.evaluate(() => ['header', '.dock'].map(q => {
+      const style = getComputedStyle(document.querySelector(q), '::before')
+      return parseFloat(style.backdropFilter.match(/blur\(([\d.]+)/)[1])
+    }))
+    assert.ok(nav >= 8 && nav > dock && dock >= 2, [nav, dock].join('/'))
+    // Computed backdrop-filter alone does not prove the compositor blurred
+    // anything. Compare an empty strip between the rows with bare stars.
+    const shot = await page.screenshot({ clip: { x: 0, y: 0, width: 390, height: 180 } })
+    const [glass, bare] = await page.evaluate(async data => {
+      const img = new Image()
+      img.src = 'data:image/png;base64,' + data
+      await img.decode()
+      const canvas = document.createElement('canvas')
+      canvas.width = img.width
+      canvas.height = img.height
+      const ctx = canvas.getContext('2d')
+      ctx.drawImage(img, 0, 0)
+      return [42, 140].map(y => {
+        const pixels = ctx.getImageData(130, y, 110, 14).data.filter((_, i) => i % 4 === 0)
+        return Math.max(...pixels) - Math.min(...pixels)
+      })
+    }, shot.toString('base64'))
+    assert.ok(bare > 120 && glass < bare / 3, [glass, bare].join('/'))
+  }
+})
+
+test('WebKit copies stay blurred but stop bending edges while the feed scrolls', async t => {
+  const { page, open } = await fixture(t, undefined, true)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await open()
+  await page.waitForSelector('#card-0 .shown')
+  const copy = page.locator('.dock .rm-copy')
+  if (!await page.evaluate(() => CSS.supports('-webkit-backdrop-filter', 'blur(1px)'))) {
+    assert.equal(await copy.count(), 0)
+    return
+  }
+  const filter = () => copy.evaluate(el => getComputedStyle(el).filter)
+  assert.match(await filter(), /url\(.*blur\(3px\)/)
+  const moving = await copy.evaluate(async el => {
+    const seen = []
+    for (let i = 0; i < 20; i++) {
+      window.scrollBy(0, 20)
+      await new Promise(requestAnimationFrame)
+      await new Promise(requestAnimationFrame)
+      seen.push(getComputedStyle(el).filter)
+    }
+    return seen
+  })
+  assert.ok(moving.every(value => /blur\(3px\)/.test(value) && !value.includes('url(')), moving[0])
+  await page.waitForFunction(() => getComputedStyle(document.querySelector('.dock .rm-copy')).filter.includes('url('))
+})
+
+test('an edge in the photo stays where it is under the header glass', async t => {
+  const { page, open } = await fixture(t, undefined, true)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.route('**/*.svg', route => route.fulfill({
+    contentType: 'image/svg+xml',
+    body: '<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="900"><rect width="1200" height="900" fill="white"/><rect width="600" height="900"/></svg>'
+  }))
+  await open()
+  await page.waitForSelector('#card-1 .shown')
+  for (const y of [540, 450]) {
+    await page.evaluate(top => window.scrollTo(0, top), y)
+    await afterPaint(page)
+  }
+  // Refraction returns once the feed has rested. Measure the finished glass.
+  await page.waitForFunction(() => document.querySelector('header').style.getPropertyValue('--glass-refraction') &&
+    !document.querySelector('header .rm-copy')?.style.getPropertyValue('--glass-refraction'))
+  await afterPaint(page)
+  const shot = await page.screenshot({ clip: { x: 0, y: 0, width: 390, height: 180 } })
+  const edges = await page.evaluate(async data => {
+    const img = new Image()
+    img.src = 'data:image/png;base64,' + data
+    await img.decode()
+    const canvas = document.createElement('canvas')
+    canvas.width = img.width
+    canvas.height = img.height
+    const ctx = canvas.getContext('2d')
+    ctx.drawImage(img, 0, 0)
+    // An empty strip between the rows, then the bare photo below the bar.
+    return [48, 150].map(y => {
+      const row = [...ctx.getImageData(130, y, 130, 1).data].filter((_, i) => i % 4 === 0)
+      const middle = (Math.min(...row) + Math.max(...row)) / 2
+      return 130 + row.findIndex(value => value > middle)
+    })
+  }, shot.toString('base64'))
+  assert.ok(Math.abs(edges[0] - edges[1]) <= 3, edges.join('/'))
+})
+
+test('text on the clearest and the default glass stays legible over black and white photos', async t => {
+  const { page } = await fixture(t, undefined, true)
+  await page.setViewportSize({ width: 390, height: 844 })
+  const ratio = (selector, host) => page.evaluate(([selector, host]) => {
+    const ctx = document.createElement('canvas').getContext('2d', { willReadFrequently: true })
+    const node = document.querySelector(selector)
+    const face = getComputedStyle(document.querySelector(host), '::before').backgroundColor
+    const { color, opacity } = getComputedStyle(node)
+    const light = () => {
+      const [r, g, b] = [...ctx.getImageData(0, 0, 1, 1).data].map(c => c / 255)
+        .map(c => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4)
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05
+    }
+    const fill = value => { ctx.fillStyle = value; ctx.fillRect(0, 0, 1, 1) }
+    return Math.min(...['black', 'white'].map(photo => {
+      ctx.globalAlpha = 1
+      fill(photo)
+      fill(face)
+      const surface = light()
+      ctx.globalAlpha = Number(opacity)
+      fill(color)
+      const ink = light()
+      return Math.max(ink / surface, surface / ink)
+    }))
+  }, [selector, host])
+  const low = []
+  for (const glass of [0, 25]) {
+    for (const scheme of ['深色', '浅色']) {
+      await page.goto(homeUrl() + 'settings')
+      await page.getByRole('radio', { name: scheme }).tap()
+      await page.getByRole('slider').fill(String(glass))
+      await page.waitForFunction(value => JSON.parse(localStorage.getItem('CapacitorStorage.theme.v2'))?.glass === value, glass)
+      await page.goto(homeUrl() + 'r/space?debug=1')
+      await page.waitForSelector('#card-0 .shown')
+      const check = async (selector, host, least) => {
+        const value = await ratio(selector, host)
+        if (value < least) low.push([glass, scheme, selector, value.toFixed(2)].join(' '))
+      }
+      // The prefix is secondary. Fading it keeps the name first.
+      await check('.name .prefix', 'header', glass ? 4.5 : 4)
+      await check('[role=tab]:not(.active)', 'header', 4.5)
+      await check('.bar-btn.measuring', 'header', 4.5)
+      await check('.dock button', '.dock', 3)
+      await page.locator('#card-0 .img').tap()
+      await page.waitForSelector('[data-photo].visible')
+      await check('[aria-label="1:1 原始大小"]', '.top-actions', 4.5)
+      await check('.close-btn', '.close-btn', 3)
+    }
+  }
+  assert.deepEqual(low, [])
+})
+
+test('a damaged saved glass weight falls back without losing the other choices', async t => {
+  const { page } = await fixture(t)
+  await page.goto(homeUrl() + 'settings')
+  for (const glass of [999, -1, 'x']) {
+    await page.evaluate(value => localStorage.setItem('CapacitorStorage.theme.v2',
+      JSON.stringify({ scheme: 'light', accent: 'sky', customAccent: '', glass: value })), glass)
+    await page.reload()
+    await page.waitForSelector('html[data-scheme=light]')
+    assert.equal(await page.getByRole('slider').inputValue(), '25')
+    assert.equal(await page.evaluate(() => document.documentElement.style.getPropertyValue('--glass-weight')), '0.25')
+  }
+})
+
+test('resetting the glass keeps keyboard focus on the slider', async t => {
+  const { page } = await fixture(t)
+  await page.goto(homeUrl() + 'settings')
+  const slider = page.getByRole('slider')
+  await slider.press('End')
+  await page.getByRole('button', { name: '重置玻璃厚度' }).press('Enter')
+  assert.equal(await slider.inputValue(), '25')
+  assert.ok(await slider.evaluate(el => el === document.activeElement))
+})
+
+test('an open measurement panel is not overprinted by the first-use hint', async t => {
+  const { page } = await fixture(t, undefined, true)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto(homeUrl() + 'r/space?debug=1')
+  await page.locator('#card-0 .img').tap()
+  const hint = page.locator('.hint')
+  await hint.waitFor()
+  await page.locator('.brief').tap()
+  await page.locator('.diagnostics section').waitFor()
+  assert.equal(await hint.evaluateAll(nodes => nodes.some(el => getComputedStyle(el).display !== 'none')), false)
+})
+
+test('forced colours keep a visible boundary around glass', async t => {
+  const { page, open } = await fixture(t)
+  await page.emulateMedia({ forcedColors: 'active' })
+  await open()
+  await page.waitForSelector('#card-0 .shown')
+  if (!await page.evaluate(() => matchMedia('(forced-colors: active)').matches)) return
+  for (const host of ['header', '.dock']) {
+    assert.equal(await page.locator(host).evaluate(el => getComputedStyle(el, '::before').outlineStyle), 'solid')
+  }
+})
+
+// Where the last borrowed photo was drawn, against where that photo is now.
+const recordCopies = page => page.addInitScript(() => {
+  const { drawImage } = CanvasRenderingContext2D.prototype
+  CanvasRenderingContext2D.prototype.drawImage = function(source, ...args) {
+    if (this.canvas.className === 'rm-copy') this.canvas.drawn = { source, args }
+    return drawImage.call(this, source, ...args)
+  }
+  window.copyOffset = host => {
+    const copy = document.querySelector(host + ' .rm-copy')
+    const { source, args: [x, y] } = copy.drawn
+    const box = copy.getBoundingClientRect(), photo = source.getBoundingClientRect()
+    return Math.max(Math.abs(box.left + x - photo.left), Math.abs(box.top + y - photo.top))
+  }
+})
+const borrowsPixels = page => page.evaluate(() => CSS.supports('-webkit-backdrop-filter', 'blur(1px)'))
+
+test('WebKit copies include photos the grid draws as resized canvases', async t => {
+  const { page, open } = await fixture(t, () => rows(40).map(({ data }) => ({
+    data: { ...data, width: 3000, height: 2250, url: data.url.replace('.svg', '.jpg') }
+  })), true)
+  await page.setViewportSize({ width: 390, height: 844 })
+  // A progressive JPEG header, with its resized browser decode simulated.
+  await page.route('**/*.jpg', route => route.fulfill({
+    contentType: 'image/jpeg', headers: { 'Access-Control-Allow-Origin': '*' },
+    body: Buffer.from([255, 216, 255, 194, 0, 11, 8, 8, 202, 11, 184, 1, 1, 17, 0, 255, 217])
+  }))
+  await page.addInitScript(() => {
+    const decode = window.createImageBitmap
+    window.createImageBitmap = (file, options) => {
+      if (file.type !== 'image/jpeg') return decode(file, options)
+      const canvas = document.createElement('canvas')
+      canvas.width = options.resizeWidth
+      canvas.height = options.resizeHeight
+      return decode(canvas)
+    }
+  })
+  await open()
+  if (!await borrowsPixels(page)) return
+  await page.locator('#card-1 .overview.shown canvas').waitFor()
+  await page.locator('.dock .rm-copy').waitFor({ state: 'visible' })
+})
+
+test('WebKit copies survive search and follow cards after the feed is replaced', async t => {
+  const { page, open } = await fixture(t, undefined, true)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await open()
+  if (!await borrowsPixels(page)) return
+  await page.waitForSelector('#card-0 .shown')
+  await page.evaluate(() => window.scrollTo(0, 600))
+  await afterPaint(page)
+  await page.evaluate(() => window.scrollBy(0, -120))
+  const copies = page.locator('header:has(.sorts) .rm-copy, .dock .rm-copy')
+  const visible = () => page.waitForFunction(() => {
+    const layers = [...document.querySelectorAll('header .rm-copy, .dock .rm-copy')]
+    return layers.length === 2 && layers.every(el => getComputedStyle(el).visibility === 'visible')
+  })
+  await visible()
+  await page.getByRole('button', { name: '在版块内搜索' }).tap()
+  await page.locator('dialog #searchbar').fill('moon')
+  await page.locator('dialog .clear').tap()
+  // Any finished transition repaints the copies while the dialog is up.
+  await page.locator('dialog').dispatchEvent('transitionend')
+  await afterPaint(page)
+  await page.keyboard.press('Escape')
+  await page.waitForSelector('dialog', { state: 'detached' })
+  await afterPaint(page)
+  assert.deepEqual(await copies.evaluateAll(nodes => nodes.map(el => getComputedStyle(el).visibility)), ['visible', 'visible'])
+
+  await page.getByRole('tab', { name: '热门' }).tap()
+  await page.waitForSelector('[role=tab]:nth-child(2)[aria-selected=true]')
+  await page.waitForSelector('#card-0 .shown')
+  await page.locator('.dock .rm-copy').waitFor({ state: 'visible' })
+  await page.getByRole('button', { name: '多选', exact: true }).tap()
+  await afterPaint(page)
+  // Selected cards are dimmed, so nothing is left for the dock to borrow.
+  await page.evaluate(() => {
+    const dock = document.querySelector('.dock').getBoundingClientRect()
+    for (const card of document.querySelectorAll('.masonry .img')) {
+      const r = card.getBoundingClientRect()
+      if (r.bottom > dock.top && r.top < dock.bottom && r.right > dock.left && r.left < dock.right) card.click()
+    }
+  })
+  await page.locator('.dock .rm-copy').waitFor({ state: 'hidden' })
+})
+
+test('WebKit copies track the photo while the header slides in and while it is pinched', async t => {
+  const { page, open } = await fixture(t, () => rows(30).map(({ data }) => ({
+    data: { ...data, width: 700, height: 1800 }
+  })), true)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.route('**/*.svg', route => route.fulfill({
+    contentType: 'image/svg+xml',
+    body: '<svg xmlns="http://www.w3.org/2000/svg" width="700" height="1800"><rect width="700" height="1800" fill="navy"/></svg>'
+  }))
+  await recordCopies(page)
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await open()
+  if (!await borrowsPixels(page)) return
+  await page.waitForSelector('#card-0 .shown')
+  const slides = count => page.waitForFunction(n =>
+    document.querySelector('header').getAnimations().length === n, count)
+  for (const y of [300, 700, 1100]) {
+    await page.evaluate(top => window.scrollTo(0, top), y)
+    await afterPaint(page)
+  }
+  await page.waitForSelector('header.hidden')
+  await slides(0)
+  const offsets = await page.evaluate(async () => {
+    const frame = () => new Promise(requestAnimationFrame)
+    const header = document.querySelector('header')
+    window.scrollBy(0, -80)
+    while (!header.getAnimations().length) await frame()
+    const [slide] = header.getAnimations()
+    slide.pause()
+    const seen = []
+    for (const time of [60, 120, 200]) {
+      slide.currentTime = time
+      await frame()
+      await frame()
+      seen.push(window.copyOffset('header'))
+    }
+    slide.finish()
+    return seen
+  })
+  assert.ok(offsets.every(value => value < 1), offsets.join())
+
+  await page.touchscreen.tap(160, 420)
+  await page.waitForSelector('img.fit.visible[data-photo]')
+  await page.waitForFunction(() => !document.querySelector('.img-wrap').matches('.moving, .settling'))
+  await page.locator('.close-btn .rm-copy').waitFor({ state: 'visible' })
+  await page.waitForFunction(() => !document.querySelector('.close-btn').getAnimations().length)
+  await afterPaint(page)
+  const layer = page.locator('.overlay')
+  const touches = span => [195 - span, 195 + span].map((clientX, identifier) => ({ clientX, clientY: 422, identifier }))
+  await layer.dispatchEvent('touchstart', { touches: touches(40) })
+  for (const span of [50, 60]) {
+    await layer.dispatchEvent('touchmove', { touches: touches(span) })
+    await afterPaint(page)
+    const offset = await page.evaluate(() => window.copyOffset('.close-btn'))
+    assert.ok(offset < 1, 'pinch ' + span + ': ' + offset)
+  }
+  await layer.dispatchEvent('touchcancel')
+})
+
+test('a fitted photo lends pixels to the toolbar and menu and releases them on return', async t => {
+  const { page, open } = await fixture(t, () => rows(12).map(({ data }) => ({
+    data: { ...data, width: 700, height: 1800 }
+  })), true)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.route('**/*.svg', route => route.fulfill({
+    contentType: 'image/svg+xml',
+    body: '<svg xmlns="http://www.w3.org/2000/svg" width="700" height="1800"><rect width="700" height="1800" fill="skyblue"/><path d="M0 0L700 720V1800H0" fill="navy"/></svg>'
+  }))
+  await open()
+  await page.waitForSelector('#card-0 .shown')
+  const copies = await page.evaluate(() => CSS.supports('-webkit-backdrop-filter', 'blur(1px)'))
+  await page.touchscreen.tap(160, 420)
+  await page.locator('.more-btn').tap()
+  await page.locator('.more-menu').waitFor()
+  await page.waitForSelector('img.fit.visible[data-photo]')
+  for (const host of ['.top-actions', '.close-btn', '.more-menu']) {
+    const target = page.locator(host)
+    assert.match(await target.evaluate(el => getComputedStyle(el, '::before').backdropFilter), /blur/)
+    if (copies) await target.locator('.rm-copy').waitFor({ state: 'visible' })
+  }
+  await page.setViewportSize({ width: 844, height: 390 })
+  if (copies) await page.locator('.close-btn .rm-copy').waitFor({ state: 'hidden' })
+  await page.setViewportSize({ width: 390, height: 844 })
+  if (copies) await page.locator('.close-btn .rm-copy').waitFor({ state: 'visible' })
+  await page.locator('.more-btn').tap()
+  await page.locator('.close-btn').tap()
+  await page.waitForSelector('.overlay', { state: 'detached' })
+  if (copies) await page.locator('.dock .rm-copy').waitFor({ state: 'visible' })
+})
+
+test('sort and range glass never use dark ink as a fill and clear during motion', async t => {
+  const { page, open } = await fixture(t)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.emulateMedia({ colorScheme: 'light', reducedMotion: 'no-preference' })
+  await open()
+  await page.getByRole('tab', { name: '最受欢迎' }).click()
+  const tabs = page.getByRole('tablist')
+  const ranges = page.getByRole('radiogroup', { name: '时间范围' })
+  await ranges.waitFor()
+  for (const group of [ranges, tabs]) {
+    const values = await group.evaluate(async row => {
+      const face = row.querySelector('.indicator')
+      const ctx = document.createElement('canvas').getContext('2d')
+      const sample = () => {
+        ctx.clearRect(0, 0, 1, 1)
+        ctx.fillStyle = getComputedStyle(face, '::before').backgroundColor
+        ctx.fillRect(0, 0, 1, 1)
+        return [...ctx.getImageData(0, 0, 1, 1).data]
+      }
+      face.getAnimations().forEach(a => a.finish())
+      const rest = sample()
+      row.querySelector('button:not(.active)').click()
+      await new Promise(requestAnimationFrame)
+      const animations = face.getAnimations()
+      for (const animation of animations) {
+        animation.pause()
+        animation.currentTime = 75
+      }
+      const moving = sample()
+      animations.forEach(a => a.finish())
+      return { rest, moving, settled: sample() }
+    })
+    assert.ok(values.rest.slice(0, 3).every(channel => channel > 240), JSON.stringify(values))
+    assert.ok(values.moving[3] < values.rest[3])
+    assert.deepEqual(values.settled, values.rest)
+  }
+})
+
+// Hit-test real points instead of reading boxes: a chip may extend its tap area
+// past its paint, and a neighbour may cover it. Native inputs are left out.
+async function smallTaps(page, root) {
+  await afterPaint(page)
+  return page.locator(root).first().evaluate(node => [...node.querySelectorAll('button, a[href], [role=menuitem]')].flatMap(el => {
+    const box = el.getBoundingClientRect()
+    const x = box.x + box.width / 2
+    const y = box.y + box.height / 2
+    if (!box.width || !el.checkVisibility({ visibilityProperty: true }) || !el.contains(document.elementFromPoint(x, y))) return []
+    const missed = [[-21, 0], [21, 0], [0, -21], [0, 21]].filter(([dx, dy]) => {
+      if (x + dx < 0 || x + dx >= innerWidth || y + dy < 0 || y + dy >= innerHeight) return false
+      return !el.contains(document.elementFromPoint(x + dx, y + dy))
+    })
+    return missed.length ? [(el.ariaLabel || el.innerText).trim() + ' ' + Math.round(box.width) + '×' + Math.round(box.height)] : []
+  }))
+}
+
+test('phone controls keep 44px taps while floating viewer glass stays at 36px', async t => {
+  const clip = { data: { name: 't3_size', title: 'Size', width: 1280, height: 720, url: 'https://images.example/size.mp4' } }
+  const { page } = await fixture(t, () => [rows(1)[0], clip, ...rows(40, 2)], true)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.route('**/size.mp4', () => {})
+  await page.goto(homeUrl() + 'settings')
+  await page.getByRole('slider').waitFor()
+  assert.deepEqual(await smallTaps(page, '#app'), [])
+
+  await page.goto(homeUrl() + 'r/space?q=a')
+  await page.waitForSelector('#card-0 .shown')
+  await page.locator('.query').waitFor()
+  for (const width of [390, 320]) {
+    await page.setViewportSize({ width, height: 844 })
+    assert.deepEqual(await smallTaps(page, 'header'), [], 'header at ' + width)
+    assert.deepEqual(await smallTaps(page, '.dock'), [], 'dock at ' + width)
+  }
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.getByRole('button', { name: '多选' }).tap()
+  await page.locator('#card-0 .img').tap()
+  assert.deepEqual(await smallTaps(page, 'header'), [], 'selection')
+  await page.keyboard.press('Escape')
+  await page.getByRole('button', { name: '在版块内搜索' }).tap()
+  await page.locator('dialog[open]').waitFor()
+  assert.deepEqual(await smallTaps(page, 'dialog[open]'), [], 'search')
+  await page.keyboard.press('Escape')
+  await page.getByRole('button', { name: '换帖测量' }).tap()
+  const report = page.getByRole('dialog', { name: '换帖测量' })
+  await report.getByRole('switch').tap()
+  assert.deepEqual(await smallTaps(page, 'dialog[open]'), [], 'report')
+  await report.getByRole('button', { name: '关闭报告' }).tap()
+
+  const faces = selectors => page.evaluate(list => list.map(selector => {
+    const node = document.querySelector(selector)
+    const inner = node.matches('.rm-glass-before')
+    const face = getComputedStyle(node, inner ? '::before' : null)
+    // A native button background would show as a ring around the smaller glass.
+    const ring = inner && getComputedStyle(node).backgroundColor !== 'rgba(0, 0, 0, 0)'
+    return selector + ' ' + parseFloat(face.height) + (ring ? ' ring' : '')
+  }), selectors)
+  await page.locator('#card-0 .img').tap()
+  await page.waitForSelector('[data-photo].visible')
+  assert.deepEqual(await faces(['.close-btn', '.top-actions']), ['.close-btn 36', '.top-actions 36'])
+  await page.locator('.brief').tap()
+  await page.getByText('查看报告').waitFor()
+  assert.deepEqual(await smallTaps(page, '.overlay'), [], 'panel')
+  await page.locator('.brief').tap()
+  await page.getByRole('button', { name: '更多' }).tap()
+  await page.locator('.more-menu').waitFor()
+  assert.deepEqual(await smallTaps(page, '.overlay'), [], 'menu')
+  await page.locator('.close-btn').tap()
+  await page.waitForSelector('.overlay', { state: 'detached' })
+  await page.locator('#card-1 .img').tap()
+  await page.locator('.playback-tools').waitFor()
+  assert.deepEqual(await smallTaps(page, '.overlay'), [])
+  assert.deepEqual(await faces(['.details > button', '.playback-tools']), ['.details > button 36', '.playback-tools 36'])
+
+  // The speed notice shares the top row. The measurement brief must not cover it.
+  const brief = page.locator('.brief')
+  const panel = page.locator('.video-gestures')
+  const badge = page.locator('.speed-feedback [role=status]')
+  const point = clientY => [{ clientX: 195, clientY, identifier: 0 }]
+  assert.ok(await brief.isVisible())
+  await panel.dispatchEvent('touchstart', { touches: point(300) })
+  await badge.waitFor()
+  assert.ok(!await brief.isVisible())
+  const row = await page.locator('.close-btn').boundingBox()
+  const box = await badge.boundingBox()
+  assert.equal(box.height, 36)
+  assert.equal(box.y + box.height / 2, row.y + row.height / 2)
+  await panel.dispatchEvent('touchmove', { touches: point(380) })
+  await panel.dispatchEvent('touchend', { changedTouches: point(380) })
+  const unlock = page.getByRole('button', { name: /^解锁倍速/ })
+  await unlock.waitFor()
+  await badge.waitFor({ state: 'detached' })
+  await brief.waitFor()
+  const lock = await unlock.locator('svg').boundingBox()
+  const tools = await page.locator('.playback-tools').boundingBox()
+  assert.ok(lock.x - (tools.x + 4) >= 5, 'the lock keeps clear of the rounded end')
+  await page.locator('.details > button').tap()
+  await page.locator('.paused-mark').waitFor()
+  assert.deepEqual(await faces(['.paused-mark']), ['.paused-mark 36'])
+})

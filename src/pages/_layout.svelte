@@ -2,6 +2,7 @@
   import type { Snippet } from 'svelte'
   import Navbar from '@components/Navbar.svelte'
   import ScrollButton from '@components/ScrollButton.svelte'
+  import GlassLens from '@components/GlassLens.svelte'
   import Toast from '@components/Toast.svelte'
   import { provideFeedControls } from '@store/feed.svelte'
   import { useNavigation } from '@utils/navigation.svelte'
@@ -19,6 +20,7 @@
   })
 </script>
 
+<GlassLens />
 <Navbar {children} />
 <ScrollButton />
 {#if !searching}

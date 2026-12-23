@@ -45,10 +45,10 @@
     </button>
   {/snippet}
   {#snippet title()}
-    <span>已选 <b>{feed.selectedCount}</b> 项{#if feed.selectedImages !== feed.selectedCount}{' · 共 '}{feed.selectedImages} 张{/if}</span>
+    <span>已选 <b class:empty={!feed.selectedCount}>{feed.selectedCount}</b> 项{#if feed.selectedImages !== feed.selectedCount}{' · 共 '}{feed.selectedImages} 张{/if}</span>
   {/snippet}
   {#snippet actions()}
-    <button type="button" class="copy" disabled={!feed.selectedCount} onclick={copy}>
+    <button type="button" class="copy rm-pill rm-press" disabled={!feed.selectedCount} onclick={copy}>
       <Copy />
       复制链接
     </button>
@@ -57,22 +57,29 @@
 
 <style>
   b {
-    color: var(--accent-color);
+    display: inline-block;
+    box-sizing: border-box;
+    min-width: 1.3em;
+    padding-inline: 0.2em;
+    &.empty { background: var(--surface-2); color: var(--foreground-color); }
+    text-align: center;
+    border-radius: 999px;
+    background: var(--accent-color);
+    color: var(--on-solid-accent);
+    font-variant-numeric: tabular-nums;
   }
-  .copy:disabled { opacity: 0.5; cursor: default; }
   .copy {
     display: inline-flex;
     align-items: center;
     gap: 0.4rem;
-    height: 2.4rem;
+    min-height: 2.75rem;
     margin-right: 0.35rem;
     padding: 0 1rem;
-    border: 0;
-    border-radius: 999px;
-    background: var(--accent-gradient);
-    color: var(--on-accent);
+    &:enabled {
+      background: var(--accent-gradient);
+      color: var(--on-accent);
+    }
     font-size: 0.9rem;
     font-weight: 600;
-    cursor: pointer;
   }
 </style>

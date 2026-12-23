@@ -13,7 +13,7 @@
 
 <div class="diagnostics" inert={hidden} class:hidden>
   <button class="brief" title="换帖测量详情" type="button" aria-expanded={expanded} onclick={() => expanded = !expanded}>
-    <span class:warn={live && !!attention(live)} class:bad={live?.outcome} class:ready={live?.frame !== undefined}>
+    <span class="rm-glass" class:warn={live && !!attention(live)} class:bad={live?.outcome} class:ready={live?.frame !== undefined}>
       {#if !live}等待换帖
       {:else if live.outcome}{live.outcome === 'failed' ? '加载失败' : '不可用'}
       {:else if live.frame === undefined}{photo ? '等待图片' : '等待首帧'}
@@ -21,7 +21,7 @@
     </span>
   </button>
   {#if expanded}
-    <section>
+    <section class="rm-glass">
       {#if live}
         <div class="live" title={describeSample(live)}>
           <div><strong>{KIND_LABEL[live.kind]} · #{Math.min(KEEP, records.samples.length + 1)}</strong>
@@ -41,16 +41,16 @@
         <p>上下换帖后开始计时</p>
       {/if}
       <footer>
-        <button type="button" onclick={() => report = true}>查看报告</button>
+        <button class="rm-pill" type="button" onclick={() => report = true}>查看报告</button>
         <!-- Opening the report invalidates any pending quick-copy result. -->
         {#if !report}
           <!-- Load before the gesture so Safari can copy synchronously. -->
           {#await import('./CopyReport.svelte')}
-            <button type="button" disabled>准备复制…</button>
+            <button class="rm-pill" type="button" disabled>准备复制…</button>
           {:then copy}
             <copy.default {live} />
           {:catch}
-            <button type="button" disabled>复制不可用</button>
+            <button class="rm-pill" type="button" disabled>复制不可用</button>
           {/await}
         {/if}
       </footer>
@@ -70,37 +70,39 @@
     z-index: 11;
     font: 13px/1.6 var(--font-sans);
     font-variant-numeric: tabular-nums;
-    color: white;
+    color: var(--foreground-color);
     pointer-events: none;
   }
-  .hidden { visibility: hidden; }
-  button { background: none; color: inherit; font: inherit; border: 0; min-height: 44px; cursor: pointer; pointer-events: auto; padding: 0; }
-  .brief { display: grid; place-items: center; width: 136px; }
+  /* The speed notice uses the same row, and an open panel would cover it too. */
+  .hidden, :global(.overlay:has(.speed-feedback)) .diagnostics { visibility: hidden; }
+  button { color: inherit; font: inherit; border: 0; min-height: 44px; cursor: pointer; pointer-events: auto; padding: 0; }
+  .brief { background: none; display: grid; place-items: center; width: 136px; }
   .brief span {
     display: flex;
     align-items: center;
     justify-content: center;
     gap: 7px;
     font-weight: 600;
-    background: #19191dda;
+    --glass-floor: 58%;
     width: 100%;
     height: 34px;
     border-radius: 30px;
     white-space: nowrap;
   }
-  span::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: #bbb; }
-  .ready::before { background: #75e3bc; }
-  .warn::before { background: #ffc570; }
-  .bad::before { background: #ff8585; }
-  span::after { content: ''; width: 5px; height: 5px; border: solid #ccc; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); }
+  .brief:active span { --glass-floor: 80%; }
+  span::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: var(--muted-color); }
+  .ready::before { background: var(--status-good); }
+  .warn::before { background: var(--status-warn); }
+  .bad::before { background: var(--status-bad); }
+  span::after { content: ''; width: 5px; height: 5px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); }
   [aria-expanded=true] span::after { transform: rotate(225deg); }
-  section { margin-top: 4px; background: #17171bf2; border-radius: 16px; width: 232px; text-align: center; }
-  .live { padding: 12px 16px; color: #c6c6cd; }
+  section { margin-top: 4px; --glass-floor: 68%; border-radius: 16px; width: 232px; text-align: center; }
+  .live { padding: 12px 16px; color: var(--muted-color); }
   .live div { display: flex; justify-content: space-between; }
-  b, strong { color: white; }
+  b, strong { color: var(--foreground-color); }
   small { display: block; text-align: left; font-size: 12px; }
   p { padding-top: 14px; }
-  footer { display: grid; grid-template-columns: 1fr 1fr; border-top: 1px solid #fff2; }
+  footer { display: grid; grid-template-columns: 1fr 1fr; border-top: 1px solid var(--line-color); }
   @media (pointer: coarse) {
     .brief { margin-left: 48px; width: clamp(104px, 100vw - 216px, 136px); }
   }

@@ -7,10 +7,10 @@
 </script>
 
 {#each toast ? [toast] : [] as item (item.id)}
-  <div class="toast" role="status" in:fly={{ y: 16, duration: reducedMotion() ? 0 : 220 }} out:fly={{ y: 8, duration: reducedMotion() ? 0 : 160 }}>
+  <div class="toast rm-glass" role="status" in:fly={{ y: 16, duration: reducedMotion() ? 0 : 220 }} out:fly={{ y: 8, duration: reducedMotion() ? 0 : 160 }}>
     <span>{item.message}</span>
     {#if item.action}
-      <button type="button" onclick={() => runToastAction(item.id)}>{item.action.label}</button>
+      <button class="rm-pill" type="button" onclick={() => runToastAction(item.id)}>{item.action.label}</button>
     {/if}
   </div>
 {/each}
@@ -30,11 +30,8 @@
     max-width: calc(100vw - 2rem);
     padding: 0.7rem 0.7rem 0.7rem 1.1rem;
     border-radius: 20px;
-    background: color-mix(in srgb, var(--glass-tint) 82%, transparent);
-    border: 1px solid var(--glass-line);
-    box-shadow: 0 12px 36px rgb(var(--shadow-color) / 0.35);
-    backdrop-filter: blur(24px) saturate(1.8);
-    -webkit-backdrop-filter: blur(24px) saturate(1.8);
+    --glass-floor: 62%;
+    --glass-shadow: var(--control-shadow), 0 12px 36px rgb(var(--shadow-color) / 0.22);
     color: var(--foreground-color);
     font-size: 0.9rem;
     overflow-wrap: anywhere;
@@ -47,13 +44,10 @@
   button {
     min-height: 44px;
     flex: none;
-    border: 0;
-    border-radius: 999px;
     padding: 0.35rem 0.85rem;
     background: var(--accent-gradient);
     color: var(--on-accent);
     font-size: 0.85rem;
     font-weight: 600;
-    cursor: pointer;
   }
 </style>

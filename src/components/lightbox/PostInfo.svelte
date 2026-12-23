@@ -31,7 +31,7 @@
   {#if gallery || hasMeta || count > 1}
     <div class="foot">
       <div class="line">
-        {#if gallery}<span class="album">图集 {gallery.at}/{gallery.count}</span>{/if}
+        {#if gallery}<span class="album rm-glass rm-badge">图集 {gallery.at}/{gallery.count}</span>{/if}
         {#if hasMeta}
           <p class="meta">
             {#if current.author}<span class="author">u/{current.author}</span>{/if}
@@ -145,8 +145,8 @@
     text-overflow: ellipsis;
     padding: 0 0.5rem;
     border-radius: 999px;
-    background: rgb(0 0 0 / 46%);
-    border: 1px solid rgb(255 255 255 / 32%);
+    text-shadow: none;
+    border: 1px solid var(--rim);
     font-weight: 700;
   }
   .counter {

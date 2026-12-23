@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { lens } from '@components/GlassLens.svelte'
   import type { Snippet } from 'svelte'
   import { feedControls } from '@store/feed.svelte'
 
@@ -53,9 +54,9 @@
 {#if mode === 'sticky'}
   <!-- A dialog scrolls independently. Keep its bar in flow so opening and
        closing the dialog never requires measuring a hidden header. -->
-  <header class="sticky">{@render content()}</header>
+  <header {@attach lens} class="sticky rm-glass-before rm-navigation">{@render content()}</header>
 {:else}
-  <header class:hidden={mode === 'auto' && hidden} bind:offsetHeight={height}>
+  <header {@attach lens} class="rm-glass-before rm-navigation" class:hidden={mode === 'auto' && hidden} bind:offsetHeight={height}>
     {@render content()}
   </header>
   <div class="spacer" style="height: {height}px"></div>
@@ -69,16 +70,24 @@
     right: 0;
     z-index: 600;
     padding-top: env(safe-area-inset-top);
-    background: var(--glass-color);
-    border-bottom: 1px solid var(--line-color);
-    backdrop-filter: blur(28px) saturate(1.8);
-    -webkit-backdrop-filter: blur(28px) saturate(1.8);
+    padding-bottom: 4px;
+    &:not(:has(:global(.sorts))) {
+      --glass-shadow: inset 0 1px var(--rim), 0 1px 4px rgb(var(--shadow-color) / 0.05);
+    }
+    &::before {
+      inset: calc(env(safe-area-inset-top) + 4px) max(5px, (100% - 81rem) / 2) 3px;
+      border-radius: 1.6rem;
+    }
+    @media (max-width: 22.5rem) {
+      &::before { inset-inline: 2px; }
+    }
     transition: transform 0.32s var(--ease-out);
+    :global(:focus-visible) { outline-color: currentColor; }
     &.sticky {
       position: sticky;
     }
     &.hidden {
-      transform: translateY(-100%);
+      transform: translateY(calc(-100% - 10px));
       &:has(:global(:focus-visible)) {
         transform: none;
         transition: none;
@@ -125,8 +134,8 @@
   header :global(.bar-btn) {
     display: grid;
     place-items: center;
-    width: 2.75rem;
-    height: 2.75rem;
+    width: var(--tap);
+    height: var(--tap);
     border: 0;
     border-radius: 50%;
     background: transparent;
@@ -134,11 +143,11 @@
     font-size: 1.35rem;
     cursor: pointer;
     transition: background 0.15s;
-    &:hover {
-      background: var(--surface-2);
+    @media (hover: hover) {
+      &:hover { background: var(--glass-line); }
     }
     &:active {
-      background: var(--surface-3);
+      background: color-mix(in srgb, currentColor 20%, transparent);
     }
   }
 </style>

@@ -7,7 +7,7 @@
 <main>
   <p class="code">404</p>
   <h1>这个页面不存在</h1>
-  <button type="button" onclick={() => navigate('/')}>回到首页</button>
+  <button class="rm-pill" type="button" onclick={() => navigate('/')}>回到首页</button>
 </main>
 
 <style>
@@ -38,16 +38,9 @@
     color: var(--muted-color);
   }
   button {
-    border: 0;
-    border-radius: 999px;
+    min-height: 44px;
     padding: 0.7rem 1.4rem;
-    background: var(--surface-2);
-    color: var(--foreground-color);
     font-size: 0.95rem;
     font-weight: 600;
-    cursor: pointer;
-  }
-  button:hover {
-    background: var(--surface-3);
   }
 </style>

@@ -576,3 +576,30 @@ test('UX first page errors expose an accessible status on a narrow screen', asyn
   assert.ok(await tabs.evaluateAll(nodes => nodes.every(node => node.getBoundingClientRect().height >= 44)))
   await page.getByRole('button', { name: '重新加载' }).waitFor()
 })
+
+test('UX a cancelled touch on a sort button does not commit or block the next tap', async t => {
+  const { page, open, calls } = await fixture(t, undefined, true)
+  await page.setViewportSize({ width: 360, height: 740 })
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await open()
+  await page.waitForSelector('#card-0 .shown')
+  const target = page.getByRole('tab').nth(1)
+  const box = await target.boundingBox()
+  const session = await page.context().newCDPSession(page)
+  await target.evaluate(node => {
+    for (const type of ['pointerdown', 'pointercancel']) {
+      node.addEventListener(type, () => { node.dataset.lastPointer = type }, { once: true })
+    }
+  })
+  await session.send('Input.dispatchTouchEvent', {
+    type: 'touchStart', touchPoints: [{ x: box.x + box.width / 2, y: box.y + box.height / 2 }]
+  })
+  await page.waitForSelector('[data-last-pointer=pointerdown]')
+  assert.deepEqual(await target.boundingBox(), box)
+  await session.send('Input.dispatchTouchEvent', { type: 'touchCancel', touchPoints: [] })
+  await page.waitForSelector('[data-last-pointer=pointercancel]')
+  assert.equal(await target.getAttribute('aria-selected'), 'false')
+  assert.equal(calls.length, 1)
+  await target.tap()
+  await page.waitForSelector('[role="tab"]:nth-child(2)[aria-selected=true]')
+})

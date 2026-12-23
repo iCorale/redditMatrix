@@ -41,8 +41,8 @@
     border: none;
     border-radius: 22px 22px 0 0;
     padding: 12px max(18px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(18px, env(safe-area-inset-left));
-    background: #17171b;
-    color: #fafafa;
+    background: var(--background-color);
+    color: var(--foreground-color);
     font: 14px/1.5 var(--font-sans);
     font-variant-numeric: tabular-nums;
     overscroll-behavior: contain;
@@ -54,11 +54,11 @@
   @media (max-width: 46rem) {
     dialog { margin-inline: auto; }
   }
+  dialog :global(button:not(.rm-pill)) { background: none; }
   dialog :global(button) {
     color: inherit;
     font: inherit;
     border: none;
-    background: transparent;
     cursor: pointer;
     min-height: 44px;
   }

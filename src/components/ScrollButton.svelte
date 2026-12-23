@@ -1,7 +1,9 @@
 <script lang="ts">
+  import { lens } from '@components/GlassLens.svelte'
   import { createRelatedCommunities } from '@store/related.svelte'
   import ChevronUp from '~icons/mdi/chevron-up'
   import ChevronDown from '~icons/mdi/chevron-down'
+  import Close from '~icons/mdi/close'
   import HubOutline from '~icons/mdi/hub-outline'
   import { reducedMotion } from '@utils/motion'
   import { useNavigation } from '@utils/navigation.svelte'
@@ -128,34 +130,35 @@
 />
 
 {#if open && related.length}
-  <div class="related-row" style="--segments: {segments}">
-    {#each related as name (name)}
-      <button type="button" onclick={() => openRelated(name)}>
-        <span class="prefix">r/</span>{name}
-      </button>
-    {/each}
+  <div {@attach lens} class="related-row rm-glass-before rm-menu" style="--segments: {segments}">
+    <div class="related-list">
+      {#each related as name (name)}
+        <button type="button" onclick={() => openRelated(name)}>
+          <span class="prefix">r/</span>{name}
+        </button>
+      {/each}
+    </div>
   </div>
 {/if}
 
 {#if segments}
-  <div class="dock">
+  <div {@attach lens} class="dock rm-glass-before rm-floating">
     {#if related.length}
       <button
         type="button"
-        class="seg related-seg"
-        class:on={open}
+        class="seg rm-press related-seg"
         aria-label="相关版块"
         aria-expanded={open}
         title="相关版块"
         onclick={() => (open = !open)}
       >
-        <HubOutline />
+        {#if open}<Close />{:else}<HubOutline />{/if}
       </button>
     {/if}
     {#if showRefresh}
       <button
         type="button"
-        class="seg refresh-seg"
+        class="seg rm-press refresh-seg"
         aria-label={refreshLabel}
         title={refreshLabel}
         aria-busy={refreshing}
@@ -174,7 +177,7 @@
     {/if}
     {#if showJump}
       <button
-        class="seg scroll-btn"
+        class="seg rm-press scroll-btn"
         onclick={handleClick}
         title={label}
         aria-label={label}
@@ -193,21 +196,18 @@
 {/if}
 
 <style lang="scss">
-  $size: 2.75rem;
+  $size: var(--tap);
   $edge: 1.25rem;
-
-  %glass {
-    background: color-mix(in srgb, var(--background-color) 42%, transparent);
-    border: 1px solid color-mix(in srgb, var(--foreground-color) 14%, transparent);
-    box-shadow:
-      0 4px 16px rgba(0, 0, 0, 0.14),
-      inset 0 1px 0 color-mix(in srgb, var(--foreground-color) 14%, transparent);
-    backdrop-filter: blur(18px) saturate(1.4);
-    -webkit-backdrop-filter: blur(18px) saturate(1.4);
-  }
 
   .dock {
     --dock-inset: 2px;
+    border-radius: 999px;
+    &::before, :global(.rm-copy) {
+      transition: scale 340ms var(--ease-spring);
+    }
+    &:has(.seg:active) {
+      &::before, :global(.rm-copy) { scale: 1.07 0.97; }
+    }
     position: fixed;
     bottom: calc(#{$edge} + env(safe-area-inset-bottom));
     right: 1.25rem;
@@ -221,13 +221,7 @@
     // Visible glass is 40px on a fine pointer and 42px on touch.
     // The tap target stays 44px.
     &::before {
-      @extend %glass;
-      content: '';
-      position: absolute;
       inset: var(--dock-inset);
-      z-index: 0;
-      border-radius: 999px;
-      pointer-events: none;
     }
   }
 
@@ -245,7 +239,7 @@
     padding: 0;
     border: none;
     background: transparent;
-    color: color-mix(in srgb, var(--foreground-color) 82%, transparent);
+    color: var(--foreground-color);
     font-size: 1.35rem;
     cursor: pointer;
     display: flex;
@@ -268,44 +262,28 @@
       background: color-mix(in srgb, var(--foreground-color) 16%, transparent);
     }
 
-    &:is(:hover, :active, .on)::after {
+    &::after {
       content: '';
       position: absolute;
       z-index: -1;
-      top: 0;
-      bottom: 0;
-      left: var(--dock-inset);
-      right: var(--dock-inset);
-      background: color-mix(in srgb, var(--foreground-color) 8%, transparent);
+      inset: 2px;
+      border-radius: 50%;
       pointer-events: none;
     }
-
-    &:first-child:is(:hover, :active, .on)::after {
-      top: var(--dock-inset);
-      border-radius: 999px 999px 0 0;
+    @media (hover: hover) {
+      &:hover::after { background: var(--glass-line); }
     }
-
-    &:last-child:is(:hover, :active, .on)::after {
-      bottom: var(--dock-inset);
-      border-radius: 0 0 999px 999px;
-    }
-
-    &:first-child:last-child:is(:hover, :active, .on)::after {
-      border-radius: 999px;
-    }
-
-    &:active::after,
-    &.on::after {
-      background: color-mix(in srgb, var(--foreground-color) 14%, transparent);
-    }
+    &:active::after { background: var(--glass-line); }
+    &:focus-visible { outline-color: currentColor; outline-offset: -4px; border-radius: 50%; }
+    &[aria-busy=true] .spin { border-top-color: var(--accent-color); }
   }
 
-  // 1.35rem matches the top-bar icon buttons. The hub fills its view box,
+  // The jump icon matches the top bar at 1.35rem. The hub fills its view box,
   // so it is drawn smaller; the chevron only occupies the middle.
   .refresh-seg {
     .refresh-icon {
-      width: 1.35rem;
-      height: 1.35rem;
+      width: var(--icon);
+      height: var(--icon);
       fill: none;
       stroke: currentColor;
       stroke-width: 1.85;
@@ -316,48 +294,60 @@
 
   .related-seg {
     font-size: 0.99rem;
+    &[aria-expanded=true] { font-size: 1.2rem; }
   }
 
   .related-row {
-    @extend %glass;
     position: fixed;
-    left: 0.75rem;
-    right: 0.75rem;
+    right: max(0.75rem, env(safe-area-inset-right));
+    width: max-content;
+    max-width: calc(100% - max(0.75rem, env(safe-area-inset-left)) - max(0.75rem, env(safe-area-inset-right)));
     bottom: calc(#{$edge} + env(safe-area-inset-bottom) + var(--segments) * #{$size} + 0.5rem);
     z-index: 500;
-    display: flex;
-    gap: 0.4rem;
-    padding: 0.35rem 0.45rem;
-    overflow-x: auto;
     border-radius: 999px;
     animation: dockIn 0.15s ease;
-    &::-webkit-scrollbar {
-      display: none;
-    }
+    text-shadow: var(--glass-text-shadow);
+  }
 
+  // Keep the lens edge stationary while the names scroll inside it.
+  .related-list {
+    display: flex;
+    overflow-x: auto;
+    scrollbar-width: none;
+    scroll-padding-inline: 10px;
+    border-radius: inherit;
+    mask-image: linear-gradient(to right, transparent, black 12px, black calc(100% - 12px), transparent);
+    padding: 3px 6px;
+    &::-webkit-scrollbar { display: none; }
     button {
+      position: relative;
       flex: none;
+      min-height: 44px;
+      padding: 0 0.85rem;
+      border: 0;
+      border-radius: 999px;
       background: transparent;
       color: var(--foreground-color);
-      border: 0;
-      background: var(--surface-2);
-      border-radius: 999px;
-      font: inherit;
-      font-size: 0.85rem;
-      font-weight: 600;
-      padding: 0.25rem 0.65rem;
+      text-shadow: inherit;
+      font: 600 0.875rem var(--font-sans);
       cursor: pointer;
       white-space: nowrap;
-      &:hover {
-        background: var(--accent-soft);
-        color: var(--accent-color);
+      -webkit-tap-highlight-color: transparent;
+      &:focus-visible { outline-color: currentColor; outline-offset: -4px; }
+      @media (hover: hover) {
+        &:hover { background: var(--glass-line); }
+      }
+      &:active { background: var(--glass-line); }
+      & + button::before {
+        content: '';
+        position: absolute;
+        inset: 30% auto 30% 0;
+        width: 1px;
+        background: currentColor;
+        opacity: 0.22;
       }
     }
-
-    .prefix {
-      opacity: 0.5;
-      font-weight: bold;
-    }
+    .prefix { opacity: 0.75; }
   }
 
   .spin {

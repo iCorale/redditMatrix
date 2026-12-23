@@ -68,13 +68,13 @@
   }
 </script>
 
-<button type="button" class:full onclick={copy}>{copied ? '已复制测量结果' : full ? '复制完整报告' : '复制'}</button>
+<button class="rm-pill" type="button" class:full onclick={copy}>{copied ? '已复制测量结果' : full ? '复制完整报告' : '复制'}</button>
 {#if manual}
   <MeasureDialog label="手动复制测量结果" onclose={() => manual = ''}>
     <div class="manual-copy">
       <p>浏览器不允许自动复制。长按文字，选「全选」后拷贝。</p>
       <textarea readonly value={manual} use:selectAll></textarea>
-      <button type="button" onclick={() => manual = ''}>完成</button>
+      <button class="rm-pill" type="button" onclick={() => manual = ''}>完成</button>
     </div>
   </MeasureDialog>
 {/if}
@@ -83,13 +83,12 @@
   button {
     min-height: 44px;
     border: 0;
-    background: transparent;
     color: inherit;
     font: inherit;
     cursor: pointer;
     pointer-events: auto;
   }
-  button.full { flex: 1; border-radius: 14px; background: #f3f3f5; color: #18181a; font-weight: 650; }
+  button.full { flex: 1; border-radius: 14px; background: var(--foreground-color); color: var(--background-color); font-weight: 650; }
   .manual-copy { display: flex; flex-direction: column; height: 100%; }
   textarea { flex: 1; min-height: 0; padding: 12px; font-size: 16px; user-select: text; -webkit-user-select: text; }
 </style>

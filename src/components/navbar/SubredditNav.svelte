@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { indicator } from '../choiceIndicator'
   import { tick } from 'svelte'
 
   // icons
@@ -86,7 +87,7 @@
       {#if searching}
         <button
           type="button"
-          class="query"
+          class="query rm-pill rm-press"
           title="清除搜索"
           aria-label={`清除搜索：${navigation.route.q}`}
           onclick={() => navigation.navigate(feedPath(navigation.route.subreddit))}
@@ -128,7 +129,7 @@
 
   {#snippet below()}
     <div class="below">
-      <div class="sorts" role="tablist" aria-label="排序">
+      <div class="sorts rm-choices" role="tablist" aria-label="排序">
         {#each SORTS as value (value)}
           <button
             type="button"
@@ -142,13 +143,15 @@
             {sortLabels[value]}
           </button>
         {/each}
+        <span class="indicator" aria-hidden="true" {@attach indicator}></span>
       </div>
       {#if showRange}
-        <div class="ranges" role="radiogroup" aria-label="时间范围" tabindex="-1" onkeydown={moveRange}>
+        <div class="ranges rm-choices" role="radiogroup" aria-label="时间范围" tabindex="-1" onkeydown={moveRange}>
           {#each TOP_RANGES as range (range)}
             <button
               type="button"
               role="radio"
+              class:active={ordering.topRange === range}
               aria-checked={ordering.topRange === range}
               tabindex={ordering.topRange === range ? 0 : -1}
               onclick={() => pickRange(range)}
@@ -156,9 +159,13 @@
               {rangeLabels[range]}
             </button>
           {/each}
+          <span class="indicator" aria-hidden="true" {@attach indicator}></span>
         </div>
       {/if}
     </div>
+    {#if feed.refreshing && feed.hasPosts}
+      <span class="refresh rm-notice rm-glass" role="status">正在刷新…</span>
+    {/if}
   {/snippet}
 </AppBar>
 
@@ -169,7 +176,6 @@
 <style lang="scss">
   .bar-btn.measuring {
     position: relative;
-    color: var(--accent-color);
     &::after {
       content: '';
       position: absolute;
@@ -178,7 +184,7 @@
       width: 0.375rem;
       height: 0.375rem;
       border-radius: 50%;
-      background: currentColor;
+      background: var(--accent-color);
     }
   }
   .title {
@@ -196,24 +202,25 @@
     white-space: nowrap;
   }
   .prefix {
-    color: var(--muted-color);
+    opacity: 0.85;
     font-weight: 600;
   }
   .query {
+    position: relative;
+    &::after {
+      content: '';
+      position: absolute;
+      inset: calc((100% - var(--tap)) / 2) 0;
+    }
     display: inline-flex;
     align-items: center;
     gap: 0.3rem;
     min-width: 0;
     max-width: max(6.5rem, 55%);
     flex: none;
-    border: 0;
-    border-radius: 999px;
     padding: 0.3rem 0.55rem;
-    background: var(--accent-soft);
-    color: var(--accent-color);
     font-size: 0.82rem;
     font-weight: 600;
-    cursor: pointer;
     span {
       overflow: hidden;
       text-overflow: ellipsis;
@@ -239,7 +246,6 @@
         max-width: 100%;
         min-height: 2rem;
         padding: 0.25rem 0.4rem;
-        color: var(--foreground-color);
       }
     }
   }
@@ -247,6 +253,18 @@
     .query :global(svg:first-child) {
       display: none;
     }
+  }
+  // Follow the header through height changes without moving the grid.
+  .refresh {
+    position: absolute;
+    top: calc(100% + 0.5rem);
+    left: 50%;
+    transform: translateX(-50%);
+    pointer-events: none;
+    width: max-content;
+  }
+  :global(header.hidden:not(:has(:focus-visible))) .refresh {
+    margin-top: calc(10px + env(safe-area-inset-top));
   }
   .below {
     max-width: 80rem;
@@ -256,100 +274,51 @@
     display: flex;
     flex-direction: column;
   }
-  .sorts {
+  .sorts, .ranges {
+    position: relative;
     display: flex;
-    gap: 0.35rem;
     overflow-x: auto;
     scrollbar-width: none;
-    button:focus-visible {
-      outline-offset: -3px;
-      border-radius: 6px;
-    }
-    &::-webkit-scrollbar {
-      display: none;
+    &::-webkit-scrollbar { display: none; }
+
+    button {
+      position: relative;
+      z-index: 1;
+      min-height: 44px;
+      background: transparent;
+      border: 0;
+      border-radius: 999px;
+      color: color-mix(in srgb, var(--foreground-color) 96%, var(--background-color));
+      font-weight: 600;
+      text-shadow: var(--glass-text-shadow);
+      white-space: nowrap;
+      cursor: pointer;
+      &:focus-visible { outline-offset: -3px; }
+
+      @media (hover: hover) { &:hover { color: var(--foreground-color); } }
+      &.active {
+        color: var(--foreground-color);
+        font-weight: 750;
+      }
     }
   }
+  .sorts { gap: 0.35rem; }
   .sort {
     flex: none;
     display: inline-flex;
     align-items: center;
-    min-height: 44px;
     padding: 0 0.95rem;
-    border: 0;
-    position: relative;
-    background: transparent;
-    color: var(--muted-color);
     font-size: 0.88rem;
-    font-weight: 600;
-    cursor: pointer;
-    white-space: nowrap;
-    transition:
-      background 0.2s,
-      color 0.2s,
-      transform 0.15s var(--ease-spring);
-
-    &:hover {
-      color: var(--foreground-color);
-    }
-    &:active {
-      transform: scale(0.96);
-    }
-    &.active {
-      color: var(--foreground-color);
-      &::after {
-        content: '';
-        position: absolute;
-        inset: auto 18% 0;
-        height: 3px;
-        border-radius: 3px;
-        background: var(--accent-color);
-      }
-    }
   }
   .ranges {
-    display: flex;
-    align-items: center;
     gap: 0.15rem;
-    min-height: 44px;
-    padding-bottom: 0.2rem;
+    --choice-color: light-dark(#ffffff60, #ffffff12);
+    margin-bottom: 0.2rem;
     button {
-      flex: 1 1 0;
-      min-width: 0;
-      min-height: 44px;
+      flex: 1 0 0;
+      min-width: min-content;
       padding: 0 0.15rem;
-      position: relative;
-      border: 0;
-      border-radius: 999px;
-      background: transparent;
-      color: var(--muted-color);
-      font: inherit;
       font-size: 0.82rem;
-      font-weight: 600;
-      white-space: nowrap;
-      cursor: pointer;
-      transition:
-        color 0.2s,
-        transform 0.15s var(--ease-spring);
-      &:hover {
-        color: var(--foreground-color);
-      }
-      &:active {
-        transform: scale(0.96);
-      }
-      &:focus-visible {
-        outline-offset: -3px;
-      }
-      &[aria-checked='true'] {
-        color: var(--foreground-color);
-        &::before {
-          content: '';
-          position: absolute;
-          z-index: -1;
-          inset: 7px 3px;
-          border-radius: 999px;
-          background: var(--surface-3);
-        }
-      }
     }
   }
   @media (min-width: 36.0625rem) {

@@ -7,10 +7,10 @@
 
 <MeasureDialog label="换帖测量" {onclose}>
   {#await import('./MeasurementReport.svelte')}
-    <button type="button" onclick={onclose}>正在加载… 取消</button>
+    <button class="rm-pill" type="button" onclick={onclose}>正在加载… 取消</button>
   {:then report}
     <report.default {viewer} {onclose} />
   {:catch}
-    <button type="button" onclick={onclose}>测量报告加载失败，点此关闭</button>
+    <button class="rm-pill" type="button" onclick={onclose}>测量报告加载失败，点此关闭</button>
   {/await}
 </MeasureDialog>
