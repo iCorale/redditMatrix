@@ -1,21 +1,21 @@
 {
-  "label": "1a707ba · 206.84 KiB",
+  "label": "8e9283a · 213.49 KiB",
   "modules": {
-    "CopyReport": 4639,
-    "Lightbox": 33725,
-    "MeasurementReport": 2940,
-    "_fallback": 670,
-    "_subreddit_": 30939,
-    "chevron-right": 347,
-    "diagnosticTools": 2805,
-    "index": 47538,
+    "CopyReport": 4649,
+    "Lightbox": 34064,
+    "MeasurementReport": 3171,
+    "_fallback": 631,
+    "_subreddit_": 29508,
+    "chevron-right": 349,
+    "diagnosticTools": 2857,
+    "index": 53803,
     "jpeg": 71797,
     "jpeg.worker": 1694,
-    "measurement.svelte": 2665,
-    "pages": 6188,
+    "measurement.svelte": 2670,
+    "pages": 6194,
     "png.worker": 1593,
     "posts": 505,
     "rolldown-runtime": 197,
-    "settings": 3565
+    "settings": 4934
   }
 }
