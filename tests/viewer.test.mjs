@@ -249,7 +249,7 @@ test('a viewer restores the document offset and only releases elements it made i
   const scrolls = []
   setGlobal(t, 'document', { body })
   setGlobal(t, 'window', { scrollY: 1830, scrollTo(...args) { scrolls.push(args) } })
-  const release = lockViewer(overlay)
+  const release = lockViewer(overlay, false)
   assert.deepEqual(body.children.map(el => el.inert), [true, true, false])
   assert.equal(body.style.top, '-1830px')
   release()

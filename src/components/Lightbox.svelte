@@ -649,7 +649,7 @@
   }
 
   onMount(() => {
-    const unlock = lockViewer(overlayEl)
+    const unlock = lockViewer(overlayEl, !finePointer)
     // These gestures must be able to cancel the browser's default scroll.
     const offMove = on(overlayEl, 'touchmove', swipeMove, { passive: false })
     const offWheel = on(overlayEl, 'wheel', e => wheel.handle(e, isZoomed, draggingTimeline), { passive: false })

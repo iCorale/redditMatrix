@@ -1109,6 +1109,53 @@ test('a vertical swipe with an initial sideways movement cannot dismiss the ligh
   await page.waitForSelector('#card-0[data-returned]')
 })
 
+test('a touch viewer keeps the page scrolled, so Safari has no reason to reopen its address bar', async t => {
+  const { page, open } = await fixture(t, undefined, true)
+  await page.setViewportSize({ width: 390, height: 700 })
+  await open()
+  await page.waitForSelector('#card-0 .shown')
+  await page.evaluate(() => scrollTo(0, 1200))
+  await page.waitForFunction(() => scrollY === 1200)
+  await afterPaint(page)
+  const index = await page.evaluate(() => [...document.querySelectorAll('[id^="card-"]')].find(card => {
+    const { top, bottom } = card.getBoundingClientRect()
+    return top >= 80 && bottom <= innerHeight
+  }).id)
+  await page.locator('#' + index + ' .img').tap()
+  await page.waitForSelector('[data-photo].visible')
+  await afterPaint(page)
+  assert.deepEqual(await page.evaluate(() => [scrollY, getComputedStyle(document.body).position]), [1200, 'static'])
+
+  // Tapping the iPhone status bar scrolls the page itself to the top.
+  await page.evaluate(() => scrollTo(0, 0))
+  await page.waitForFunction(() => scrollY === 1200)
+
+  // A zoomed photo pans on its own, also along an axis with nothing to scroll.
+  if (page.context().browser().browserType().name() === 'chromium') {
+    await page.locator('.zoom-btn').tap()
+    await page.waitForSelector('.img-wrap.zoomed')
+    await page.evaluate(() => {
+      window.pageScrolls = 0
+      addEventListener('scroll', () => window.pageScrolls++)
+    })
+    const cdp = await page.context().newCDPSession(page)
+    for (const yDistance of [-300, 300, 300, -300]) {
+      await cdp.send('Input.synthesizeScrollGesture', { x: 195, y: 350, yDistance, gestureSourceType: 'touch' })
+    }
+    await afterPaint(page)
+    assert.equal(await page.evaluate(() => window.pageScrolls), 0)
+  }
+
+  await page.locator('.close-btn').tap()
+  await page.waitForSelector('.overlay', { state: 'detached' })
+  await afterPaint(page)
+  assert.equal(await page.evaluate(() => scrollY), 1200)
+  // The page belongs to the reader again.
+  await page.evaluate(() => scrollTo(0, 1500))
+  await afterPaint(page)
+  assert.equal(await page.evaluate(() => scrollY), 1500)
+})
+
 test('tall native photos and the next slide fit the visible height when browser bars reduce innerHeight', async t => {
   const list = rows(40)
   for (const { data } of list) Object.assign(data, { width: 600, height: 1800 })
