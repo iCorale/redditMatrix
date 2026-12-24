@@ -88,6 +88,9 @@ export function syncTheme() {
   if (value.accent && value.accent !== 'rose') root.dataset.accent = value.accent
   else delete root.dataset.accent
   const background = getComputedStyle(root).getPropertyValue('--background-color').trim()
+  // The script can run before the stylesheets arrive. WebKit then reports no
+  // colours until every one of them is in, so wait for the whole page.
+  if (!background) window.addEventListener('load', syncTheme, { once: true })
   if (value.customAccent) {
     const accent = readableAccent(value.customAccent, background)
     const ink = solidText(accent)

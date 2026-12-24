@@ -174,6 +174,26 @@ test('the web build reads existing settings in place and persists edits across r
   assert.deepEqual(data, ['https://images.example/old.jpg', ['stars']])
 })
 
+test('colours match the theme when the stylesheet arrives after the script', async t => {
+  const { page } = await fixture(t)
+  await page.emulateMedia({ colorScheme: 'light' })
+  await page.addInitScript(() => localStorage.setItem('CapacitorStorage.theme.v2',
+    JSON.stringify({ scheme: 'system', accent: 'rose', customAccent: '#ffee00' })))
+  await page.route('**/*.css', async route => {
+    await new Promise(resolve => { setTimeout(resolve, 800) })
+    await route.continue()
+  })
+  await page.goto(homeUrl() + 'settings')
+  await page.getByRole('radio', { name: '跟随系统' }).waitFor()
+  await page.waitForLoadState('load')
+  const colours = await page.evaluate(() => {
+    const style = getComputedStyle(document.documentElement)
+    return [document.querySelector('meta[name="theme-color"]').content, style.getPropertyValue('--accent-color')]
+  })
+  // Bright yellow is unreadable on the light background, so it is darkened.
+  assert.deepEqual(colours, ['#f4f4f6', '#635d00'])
+})
+
 test('system theme follows the OS, manual choices stay fixed and reset restores live updates', async t => {
   const { page } = await fixture(t)
   const checkScheme = scheme => page.waitForFunction(expected => {
