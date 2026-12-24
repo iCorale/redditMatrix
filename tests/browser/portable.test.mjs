@@ -2391,7 +2391,11 @@ test('?debug=1 distinguishes a failed photo switch from an interrupted load', as
   assert.equal(await sheet.locator('summary').filter({ hasText: '失败' }).count(), 1)
   assert.equal(await sheet.locator('summary').filter({ hasText: '已中断' }).count(), 1)
   await sheet.getByText('只看异常').tap()
-  assert.equal(await sheet.locator('summary').count(), 1)
+  // A slow machine also records a wait or a long frame on the other switches,
+  // and the filter must keep those. Only unflagged records may disappear.
+  await sheet.locator('[aria-pressed=true]').waitFor()
+  assert.equal(await sheet.locator('summary').filter({ hasText: '失败' }).count(), 1)
+  assert.equal(await sheet.locator('summary:not(:has(.flagged))').count(), 0)
   await page.keyboard.press('Escape')
   assert.doesNotMatch(await page.locator('.diagnostics .live').innerText(), /失败/)
 })
@@ -2710,7 +2714,10 @@ test('a second touch on More closes the lightbox menu', async t => {
   await page.locator('.more-menu').waitFor()
   await page.locator('[data-photo].visible').tap()
   await page.locator('.more-menu').waitFor({ state: 'detached' })
-  if (await page.locator('.overlay.chrome-off').count()) await page.locator('[data-photo].visible').tap()
+  // The same tap hides the controls once a double tap is ruled out.
+  await page.waitForSelector('.overlay.chrome-off')
+  await page.locator('[data-photo].visible').tap()
+  await page.waitForSelector('.overlay:not(.chrome-off)')
   await more.tap()
   await page.locator('.more-menu').waitFor()
   assert.equal(await more.getAttribute('aria-expanded'), 'true')

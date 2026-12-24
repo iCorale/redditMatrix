@@ -37,6 +37,16 @@ export async function fixture(t, listing = () => rows(60), touch = false, direct
   })
   const page = await context.newPage()
   page.setDefaultTimeout(5000)
+  // Hold every frame this many milliseconds, to replay a runner without a GPU.
+  const jank = Number(process.env.MATRIX_JANK)
+  if (jank) await context.addInitScript(ms => {
+    const hold = () => {
+      const end = performance.now() + ms
+      while (performance.now() < end);
+      requestAnimationFrame(hold)
+    }
+    requestAnimationFrame(hold)
+  }, jank)
   const calls = [], errors = []
   context.on('weberror', error => errors.push(error.error().message))
   t.after(async () => {

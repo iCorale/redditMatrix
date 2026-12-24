@@ -387,10 +387,15 @@ test('sort and range indicators stay visible through reversals and settle on the
   const ranges = page.getByRole('radiogroup', { name: '时间范围' })
   for (const [group, first, last] of [[tabs, '热门', '最受欢迎'], [ranges, '本月', '本周']]) {
     await group.getByText(first, { exact: true }).click()
-    await group.getByText(last, { exact: true }).click()
     const highlight = group.locator('.indicator')
     assert.equal(await highlight.count(), 1)
-    assert.ok(await highlight.evaluate(el => el.getAnimations().length) > 0)
+    // Look in the frame after the click. A slow machine may finish the move
+    // before a separate call could see it.
+    assert.ok(await group.getByText(last, { exact: true }).evaluate(async (node, row) => {
+      node.click()
+      await new Promise(requestAnimationFrame)
+      return row.querySelector('.indicator').getAnimations().length
+    }, await group.elementHandle()) > 0)
     await highlight.evaluate(el => Promise.all(el.getAnimations().map(a => a.finished)))
     await checkIndicator(group, last)
     assert.equal(await group.locator('.active').innerText(), last)

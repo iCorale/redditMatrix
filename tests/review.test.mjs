@@ -21,12 +21,19 @@ test('review reports failures, runs independent checks and never reuses an old s
   writeFileSync(join(cwd, 'pnpm'), `#!/bin/sh
 set -eu
 echo "$2 $MATRIX_BROWSER $MATRIX_TEST_BUILD" >> steps
-if [ "$2" = "$FAIL" ]; then exit 1; fi
+if [ "$2" = "$FAIL" ]; then
+  if [ "$2" = test:chromium ]; then node --test broken.mjs; fi
+  exit 1
+fi
 if [ "$2" = build ]; then touch "$3/built"; fi
 if [ "$2" = report:ux ] && [ -f "$MATRIX_TEST_BUILD/built" ]; then
   echo 'measured the fresh build' >> "$GITHUB_STEP_SUMMARY"
 fi
 `, { mode: 0o755 })
+  writeFileSync(join(cwd, 'broken.mjs'), `import { test } from 'node:test'
+test('passes', () => {})
+test('closing the viewer', () => { throw Error('2 !== 1') })
+`)
   function review(fail) {
     writeFileSync(summary, '')
     writeFileSync(join(cwd, 'steps'), '')
@@ -42,8 +49,11 @@ fi
   const partial = review('test:chromium')
   assert.match(partial.steps, /test:portable webkit /)
   assert.match(partial.report, /measured the fresh build/)
+  assert.match(partial.report, /test:chromium\n\n- closing the viewer · `2 !== 1`\n/)
+  assert.doesNotMatch(partial.report, /- passes/)
   const { steps, report } = review('')
   assert.match(report, /measured the fresh build/)
+  assert.doesNotMatch(report, /失败的用例/)
   const site = steps.match(/test:portable webkit (.+)/)[1]
   assert.equal(steps.match(/report:paths chrome (.+)/)[1], site)
   assert.notEqual(site, 'stale')

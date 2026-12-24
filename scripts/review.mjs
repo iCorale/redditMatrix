@@ -2,6 +2,7 @@ import { execFileSync, spawnSync } from 'node:child_process'
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 const report = 'reports/review.md'
 const revision = execFileSync('git', ['rev-parse', '--short', 'HEAD'], { encoding: 'utf8' }).trim()
@@ -11,7 +12,10 @@ const soak = process.env.MATRIX_SOAK ?? '1'
 const work = mkdtempSync(join(tmpdir(), 'matrix-review-'))
 const site = join(work, 'site')
 const details = join(work, 'metrics.md')
+const failures = join(work, 'failures.md')
+const reporter = fileURLToPath(new URL('failures.mjs', import.meta.url))
 const results = []
+const failed = []
 
 function run(script, { args = [], env = {}, needsSite = false } = {}) {
   if (needsSite && !built) {
@@ -20,14 +24,20 @@ function run(script, { args = [], env = {}, needsSite = false } = {}) {
   }
   const start = performance.now()
   console.log('\n▶ ' + script)
+  writeFileSync(failures, '')
   const result = spawnSync('pnpm', ['run', script, ...args], {
     stdio: 'inherit',
-    env: { ...process.env, MATRIX_SOAK: soak, MATRIX_TEST_BUILD: site, GITHUB_STEP_SUMMARY: details, ...env }
+    env: { ...process.env, MATRIX_SOAK: soak, MATRIX_TEST_BUILD: site, GITHUB_STEP_SUMMARY: details,
+      // Keep the usual output, and list failed tests in a second file.
+      ...script.startsWith('test:') ? { NODE_OPTIONS: '--test-reporter=spec --test-reporter-destination=stdout' +
+        ` --test-reporter="${reporter}" --test-reporter-destination="${failures}"` } : {}, ...env }
   })
   if (result.error) console.error(result.error)
   const ok = result.status === 0
   results.push([script, ok ? '通过' : '失败', ((performance.now() - start) / 1000).toFixed(1)])
   if (!ok) process.exitCode = 1
+  const list = ok ? '' : readFileSync(failures, 'utf8')
+  if (list) failed.push(script + '\n\n' + list)
   if (result.signal) throw Error(script + ' interrupted by ' + result.signal)
   return ok
 }
@@ -58,7 +68,8 @@ try {
     '| 检查 | 状态 | 秒 |',
     '| --- | --- | ---: |',
     ...results.map(row => '| ' + row.join(' | ') + ' |'),
-    ''
+    '',
+    ...failed.length ? ['### 失败的用例', '', ...failed] : []
   ].join('\n')
   console.log('\n' + summary)
   const markdown = summary + '\n' + readFileSync(details, 'utf8')
