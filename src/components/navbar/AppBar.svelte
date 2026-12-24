@@ -66,8 +66,8 @@
   header {
     position: fixed;
     top: 0;
-    left: 0;
-    right: 0;
+    left: env(safe-area-inset-left);
+    right: env(safe-area-inset-right);
     z-index: 600;
     padding-top: env(safe-area-inset-top);
     padding-bottom: 4px;

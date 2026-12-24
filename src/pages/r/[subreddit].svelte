@@ -182,10 +182,12 @@
     <button class="rm-pill" type="button" disabled={!!busy} onclick={() => loadPage('gesture')}>重新加载</button>
   </div>
 {:else if empty}
-  <div class="skeleton" aria-busy="true" aria-label="正在加载">
-    {#each [1.25, 0.8, 1.5, 1, 1.33, 0.75] as ratio}
-      <div class="ghost" style="aspect-ratio: 1 / {ratio}"></div>
-    {/each}
+  <div class="loading">
+    <div class="skeleton" aria-busy="true" aria-label="正在加载">
+      {#each [1.25, 0.8, 1.5, 1, 1.33, 0.75] as ratio}
+        <div class="ghost" style="aspect-ratio: 1 / {ratio}"></div>
+      {/each}
+    </div>
   </div>
 {:else if busy === 'next' && !feedDone}
   <div class="foot" role="status" aria-label="正在加载更多"><span class="rm-spinner"></span></div>
@@ -253,6 +255,8 @@
       font-weight: 600;
     }
   }
+  /* Match the grid, which counts columns from the width between the insets. */
+  .loading { container-type: inline-size; }
   .skeleton {
     display: grid;
     grid-template-columns: repeat(var(--skeleton-columns, 1), minmax(0, 1fr));
@@ -260,9 +264,9 @@
     gap: 3px;
     padding: 0 3px;
   }
-  @media (min-width: 727px) { .skeleton { --skeleton-columns: 2; } }
-  @media (min-width: 1447px) { .skeleton { --skeleton-columns: 3; } }
-  @media (min-width: 2167px) { .skeleton { --skeleton-columns: 4; } }
+  @container (min-width: 727px) { .skeleton { --skeleton-columns: 2; } }
+  @container (min-width: 1447px) { .skeleton { --skeleton-columns: 3; } }
+  @container (min-width: 2167px) { .skeleton { --skeleton-columns: 4; } }
   .ghost {
     position: relative;
     overflow: hidden;

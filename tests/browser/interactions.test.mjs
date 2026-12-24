@@ -603,3 +603,45 @@ test('UX a cancelled touch on a sort button does not commit or block the next ta
   await target.tap()
   await page.waitForSelector('[role="tab"]:nth-child(2)[aria-selected=true]')
 })
+
+test('UX landscape keeps every page control clear of the notch and the home indicator', async t => {
+  const { page } = await fixture(t, () => rows(40), true)
+  const width = 852, height = 393, notch = 59, home = 21
+  await page.setViewportSize({ width, height })
+  // Only Chromium can simulate insets. WebKit always reports them as zero.
+  const session = await page.context().newCDPSession(page)
+  await session.send('Emulation.setSafeAreaInsetsOverride', { insets: { top: 0, bottom: home, left: notch, right: notch } })
+  const check = async (name, scope = 'body') => {
+    const hidden = await page.locator(scope).evaluate((root, [left, right, bottom]) =>
+      [...root.querySelectorAll('button, a, input, h1, h2, p')].filter(node => {
+        const box = node.getBoundingClientRect()
+        if (!box.width || !box.height || box.bottom < 0 || box.top > innerHeight) return false
+        if (!node.checkVisibility({ visibilityProperty: true }) || node.closest('[aria-hidden=true]')) return false
+        let fixed = false
+        for (let parent = node; parent; parent = parent.parentElement) fixed ||= getComputedStyle(parent).position === 'fixed'
+        return box.left < left - 0.5 || box.right > right + 0.5 || fixed && box.bottom > bottom + 0.5
+      }).map(node => node.getAttribute('aria-label') || node.textContent.trim().slice(0, 20)), [notch, width - notch, height - home])
+    assert.deepEqual(hidden, [], name)
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), name + ' scrolls sideways')
+  }
+  await page.goto(homeUrl())
+  await page.waitForSelector(homeInput)
+  await check('home')
+  await page.goto(homeUrl() + 'settings')
+  await page.waitForSelector('.swatch')
+  await check('settings')
+  await page.goto(homeUrl() + 'nope/x/y')
+  await page.waitForSelector('.code')
+  await check('missing page')
+  await page.goto(homeUrl() + 'r/space')
+  await page.waitForSelector('#card-0 .shown')
+  await check('grid')
+  await page.keyboard.press('/')
+  await page.waitForSelector('#searchbar:focus')
+  await check('search', 'dialog:modal')
+  await page.keyboard.press('Escape')
+  await page.waitForSelector('#searchbar', { state: 'detached' })
+  await page.locator('#card-0 .img').tap()
+  await page.waitForSelector('[data-photo].visible')
+  await check('viewer', '.overlay')
+})

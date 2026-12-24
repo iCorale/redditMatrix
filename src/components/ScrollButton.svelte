@@ -210,7 +210,7 @@
     }
     position: fixed;
     bottom: calc(#{$edge} + env(safe-area-inset-bottom));
-    right: 1.25rem;
+    right: max(#{$edge}, env(safe-area-inset-right));
     z-index: 500;
     width: $size;
     display: flex;
