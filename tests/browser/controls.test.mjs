@@ -995,6 +995,10 @@ test('phone controls keep 44px taps while floating viewer glass stays at 36px', 
   const lock = await unlock.locator('svg').boundingBox()
   const tools = await page.locator('.playback-tools').boundingBox()
   assert.ok(lock.x - (tools.x + 4) >= 5, 'the lock keeps clear of the rounded end')
+  // Devices without Apple's font draw wider digits. They must not push the lock.
+  await unlock.evaluate(node => { node.style.letterSpacing = '2px' })
+  assert.equal((await unlock.locator('svg').boundingBox()).x, lock.x)
+  await unlock.evaluate(node => { node.style.letterSpacing = '' })
   await page.locator('.details > button').tap()
   await page.locator('.paused-mark').waitFor()
   assert.deepEqual(await faces(['.paused-mark']), ['.paused-mark 36'])

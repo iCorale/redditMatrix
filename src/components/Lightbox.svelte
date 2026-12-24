@@ -1364,6 +1364,8 @@
     .speed { width: 50px; height: var(--tap); font-size: 15px; box-sizing: border-box; }
     // Centre the text in the visible glass, clear of its rounded end.
     .speed, .speed button { padding-left: var(--face-inset); }
+    // Pin the lock, so wider digits in another font cannot push it into that end.
+    .speed button { justify-content: flex-start; padding-left: calc(var(--face-inset) + 6px); }
     .icon-btn {
       width: var(--tap);
       height: var(--tap);
