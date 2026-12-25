@@ -14,6 +14,7 @@
     "test:core": "pnpm test",
     "test:browser": "node --test --test-concurrency=2 tests/browser/*.test.mjs",
     "test:portable": "node --test --test-concurrency=2 tests/browser/portable.test.mjs tests/browser/resilience.test.mjs tests/browser/navigation.test.mjs tests/browser/web.test.mjs tests/browser/controls.test.mjs",
+    "test:rest": "node --test --test-concurrency=2 tests/browser/feed.test.mjs tests/browser/grid.test.mjs tests/browser/interactions.test.mjs tests/browser/listing.test.mjs",
     "deploy": "./deploy.sh",
     "test:scale": "node --expose-gc --test tests/feed-scale.test.mjs",
     "test:chromium": "MATRIX_BROWSER=chromium pnpm run test:browser",

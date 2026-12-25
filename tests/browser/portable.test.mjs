@@ -672,18 +672,22 @@ test('touch holds work beyond a landscape clip and a locked speed survives navig
   assert.equal(await page.locator('.nav-btn:visible').count(), 0)
 })
 
+const tone = readFileSync('tests/browser/tone.mp4')
+function serveTone(route) {
+  const range = route.request().headers().range?.match(/(\d+)-(\d*)/)
+  if (!range) return route.fulfill({ body: tone, contentType: 'video/mp4', headers: { 'Access-Control-Allow-Origin': '*' } })
+  const start = Number(range[1]), end = Math.min(Number(range[2] || tone.length - 1), tone.length - 1)
+  return route.fulfill({ status: 206, contentType: 'video/mp4', body: tone.subarray(start, end + 1),
+    headers: { 'Accept-Ranges': 'bytes', 'Content-Range': `bytes ${start}-${end}/${tone.length}` } })
+}
+
 async function tonePlayer(t, sound, gate, measure = false) {
   const clip = { data: { name: 't3_tone', title: 'Tone', width: 160, height: 90, url: 'https://images.example/tone.mp4' } }
   const { page, open } = await fixture(t, () => [clip, { data: { ...clip.data, name: 't3_again', title: 'Again' } }, ...rows(40)], true)
   // Real decoding is the point: a mocked play() cannot show a rewind.
-  const body = readFileSync('tests/browser/tone.mp4')
   await page.route('**/tone.mp4', async route => {
     if (route.request().resourceType() === 'fetch') await gate
-    const range = route.request().headers().range?.match(/(\d+)-(\d*)/)
-    if (!range) return route.fulfill({ body, contentType: 'video/mp4', headers: { 'Access-Control-Allow-Origin': '*' } })
-    const start = Number(range[1]), end = Math.min(Number(range[2] || body.length - 1), body.length - 1)
-    return route.fulfill({ status: 206, contentType: 'video/mp4', body: body.subarray(start, end + 1),
-      headers: { 'Accept-Ranges': 'bytes', 'Content-Range': `bytes ${start}-${end}/${body.length}` } })
+    return serveTone(route)
   })
   if (sound) await page.addInitScript(() => localStorage.setItem('redditMatrix:sound', '1'))
   if (measure) await page.addInitScript(() => sessionStorage.setItem('redditMatrix:debug', '1'))
@@ -842,6 +846,42 @@ test('Safari keeps the soundtrack through pause, a scrub and a loop, and resets 
     await report.getByRole('button', { name: '关闭报告' }).tap()
     await page.keyboard.press('Escape')
     await page.waitForFunction(() => window.contexts[0].state === 'closed')
+  })
+
+test('on a slow network every swipe finds the next clips requested before the soundtrack',
+  { skip: !safari }, async t => {
+    const clips = Array.from({ length: 6 }, (_, i) => ({ data: { name: 't3_slow' + i, title: 'Slow ' + i, width: 160, height: 90, url: `https://images.example/slow${i}.mp4` } }))
+    const { page, open } = await fixture(t, () => [...clips, ...rows(40)], true)
+    await page.addInitScript(() => localStorage.setItem('redditMatrix:sound', '1'))
+    const log = []
+    await page.route('**/slow*.mp4', async route => {
+      const request = route.request()
+      const id = request.url().match(/slow(\d)/)[1]
+      // The soundtrack never arrives. It must not hold back any video.
+      if (request.resourceType() === 'fetch') return log.push('sound ' + id)
+      log.push('video ' + id)
+      await new Promise(resolve => { setTimeout(resolve, 400) })
+      await serveTone(route).catch(() => {})
+      // WebKit first asks for two bytes.
+      if (!request.headers().range?.endsWith('0-1')) log.push('loaded ' + id)
+    })
+    const logged = async entry => {
+      for (let i = 0; i < 100 && !log.includes(entry); i++) await page.waitForTimeout(50)
+      assert.ok(log.includes(entry), entry + ' missing in ' + log.join(', '))
+    }
+    await open()
+    await page.locator('#card-0 .img').tap()
+    for (let i = 0; i < 3; i++) {
+      await page.waitForFunction(i => {
+        const v = document.querySelector('.player video')
+        return v?.src.endsWith(`slow${i}.mp4`) && v.currentTime > 0.1
+      }, i)
+      await logged('sound ' + i)
+      await logged('video ' + (i + 2))
+      assert.ok(log.indexOf('loaded ' + (i + 1)) >= 0 && log.indexOf('loaded ' + (i + 1)) < log.indexOf('sound ' + i),
+        'the soundtrack went first: ' + log.join(', '))
+      await page.keyboard.press('ArrowDown')
+    }
   })
 
 test('Safari returns to audible native playback on processor failure',

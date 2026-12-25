@@ -9,6 +9,8 @@ const revision = execFileSync('git', ['rev-parse', '--short', 'HEAD'], { encodin
 const dirty = execFileSync('git', ['status', '--porcelain'], { encoding: 'utf8' }).length > 0
 const started = new Date().toISOString()
 const soak = process.env.MATRIX_SOAK ?? '1'
+// GitHub splits the review: Chromium and the static checks on Linux, WebKit on a Mac.
+const only = process.env.MATRIX_REVIEW
 const work = mkdtempSync(join(tmpdir(), 'matrix-review-'))
 const site = join(work, 'site')
 const details = join(work, 'metrics.md')
@@ -48,13 +50,15 @@ try {
   mkdirSync(site)
   writeFileSync(details, '')
   // Independent checks still provide evidence when an earlier check fails.
-  for (const script of ['validate', 'lint', 'format:check', 'test:coverage', 'test:scale']) run(script)
+  if (only !== 'webkit') for (const script of ['validate', 'lint', 'format:check', 'test:coverage', 'test:scale']) run(script)
   built = run('build', { args: [site] })
-  run('report:size', { args: [site], needsSite: true })
-  run('report:paths', { needsSite: true })
-  run('test:chromium', { needsSite: true })
-  run('test:portable', { needsSite: true, env: { MATRIX_BROWSER: 'webkit' } })
-  run('report:ux', { needsSite: true })
+  if (only !== 'webkit') {
+    run('report:size', { args: [site], needsSite: true })
+    run('report:paths', { needsSite: true })
+    run('test:chromium', { needsSite: true })
+  }
+  if (only !== 'chromium') run('test:portable', { needsSite: true, env: { MATRIX_BROWSER: 'webkit' } })
+  if (only !== 'webkit') run('report:ux', { needsSite: true })
 
   const summary = [
     '## Reddit Matrix · ' + (process.exitCode ? '检查失败' : '自动检查通过'),
@@ -63,7 +67,7 @@ try {
     '',
     '长滚动轮数 ' + (soak === '1' ? 10 : 1) + '。' +
       (process.env.MATRIX_PARSER ? '已指定外部解析器。' : '未设置 MATRIX_PARSER，外部解析器用例跳过。') +
-      '浏览器使用模拟素材，真机体验未验证。',
+      (only ? '只跑 ' + only + ' 部分。' : '') + '浏览器使用模拟素材，真机体验未验证。',
     '',
     '| 检查 | 状态 | 秒 |',
     '| --- | --- | ---: |',

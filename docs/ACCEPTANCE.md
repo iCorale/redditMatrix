@@ -19,6 +19,13 @@
 
 ## 运行测试
 
+| 时机 | 跑什么 |
+| --- | --- |
+| 平时改动 | 单元测试，加场景表里相关的 WebKit 用例 |
+| 部署 | `pnpm run deploy` 自带检查，每个浏览器用例跑一次，不用先跑审查 |
+| 推送到 GitHub | Linux 跑 Chromium，macOS 跑 WebKit |
+| 每周或较大改动 | `pnpm run review`，两个浏览器全跑，长滚动 10 轮 |
+
 先记录改前的表现，修复后用同一操作重跑，同时核对请求次数和资源等副作用。延迟用模拟响应控制，少用固定等待。
 
 ```sh
@@ -39,7 +46,7 @@ pnpm run review
 | 改动 | 用例 |
 | --- | --- |
 | 图片与视频来回滑 | `a mixed album and video round trip`、`mixed feed prepares a video across two photos` |
-| 视频预取与让位 | `a starved current video defers predictions`、`a second swipe takes over a pending prediction`、`cancelling a reverse drag preserves` |
+| 视频预取与让位 | `on a slow network every swipe finds the next clips`、`a starved current video defers predictions`、`a second swipe takes over a pending prediction`、`cancelling a reverse drag preserves` |
 | 封面与首帧交接 | `a delayed video cover survives release`、`late frames cannot clear a newer cover`、`an animated video swipe counts visible waiting` |
 | 图集预取与缓存 | `touch gallery downloads five ahead`、`the next warmed JPEG reaches 1:1`、`a promoted gallery neighbour retains` |
 | 1:1 平移 | `reversing a diagonal 1:1 pan`、`a diagonal pan without a JPEG row index`、`EXIF rotation survives JPEG pans` |
@@ -94,7 +101,7 @@ pnpm run review
 
 报告先写影响最大的问题：发生条件、最短操作、预期与实际、影响、复现次数、证据和建议补的测试。没有新问题就简短说明。报告和录屏不提交到仓库。
 
-[GitHub Actions](../.github/workflows/tests.yml) 在推送和拉取请求时运行同一命令。每周五上海时间 10 点的定时检查和手动触发，都要等工作流进入默认分支才生效。
+[GitHub Actions](../.github/workflows/tests.yml) 在推送和拉取请求时把同一命令分到 Linux（Chromium）和 macOS（WebKit）运行。每周五上海时间 10 点的定时检查和手动触发，都要等工作流进入默认分支才生效。
 
 ## 代码审查
 

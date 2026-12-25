@@ -34,10 +34,10 @@ fi
 test('passes', () => {})
 test('closing the viewer', () => { throw Error('2 !== 1') })
 `)
-  function review(fail) {
+  function review(fail, only) {
     writeFileSync(summary, '')
     writeFileSync(join(cwd, 'steps'), '')
-    const result = spawnSync(process.execPath, [resolve('scripts/review.mjs')], { cwd, env: { ...env, FAIL: fail } })
+    const result = spawnSync(process.execPath, [resolve('scripts/review.mjs')], { cwd, env: { ...env, FAIL: fail, ...only && { MATRIX_REVIEW: only } } })
     assert.equal(result.status, fail ? 1 : 0, result.stderr.toString())
     const report = readFileSync(join(cwd, 'reports/review.md'), 'utf8')
     assert.equal(readFileSync(summary, 'utf8'), report)
@@ -58,4 +58,8 @@ test('closing the viewer', () => { throw Error('2 !== 1') })
   assert.equal(steps.match(/report:paths chrome (.+)/)[1], site)
   assert.notEqual(site, 'stale')
   assert.equal(existsSync(site), false)
+  // The two halves together run every step, and only the build twice.
+  const names = text => text.trim().split('\n').map(line => line.split(' ')[0])
+  const halves = ['chromium', 'webkit'].flatMap(only => names(review('', only).steps))
+  assert.deepEqual(halves.sort(), [...names(steps), 'build'].sort())
 })

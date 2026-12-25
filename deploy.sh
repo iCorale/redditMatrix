@@ -16,11 +16,14 @@ tip=$(git ls-remote --refs "$remote" refs/heads/pages)
 expected=${tip%%[[:space:]]*}
 
 pnpm validate
+pnpm run lint
 pnpm test
 node scripts/build.mjs pages "$site"
 cp "$site/index.html" "$site/404.html"
 touch "$site/.nojekyll"
-MATRIX_TEST_BUILD="$site" pnpm run test:browser
+# Run every browser test once, in the engine closest to an iPhone when it can.
+MATRIX_BROWSER=webkit MATRIX_TEST_BUILD="$site" pnpm run test:portable
+MATRIX_BROWSER=chromium MATRIX_TEST_BUILD="$site" pnpm run test:rest
 
 git -C "$site" init -b pages
 git -C "$site" remote add origin "$remote"

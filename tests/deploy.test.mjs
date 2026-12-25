@@ -1,12 +1,19 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
-import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { promisify } from 'node:util'
 
 const exec = promisify(execFile)
+
+test('a deployment runs every browser test file exactly once', async () => {
+  const { scripts } = JSON.parse(await readFile('package.json', 'utf8'))
+  const listed = (scripts['test:portable'] + ' ' + scripts['test:rest']).match(/\S+\.test\.mjs/g)
+  const files = (await readdir('tests/browser')).filter(name => name.endsWith('.test.mjs')).map(name => 'tests/browser/' + name)
+  assert.deepEqual(listed.sort(), files.sort())
+})
 
 test('an older build cannot publish over a newer Pages deployment', { skip: process.platform === 'win32' }, async t => {
   const root = await mkdtemp(join(tmpdir(), 'matrix-publish-'))
@@ -23,7 +30,7 @@ test('an older build cannot publish over a newer Pages deployment', { skip: proc
   await writeFile(join(bin, 'node'), '#!/bin/sh\nprintf "%s" "$LABEL" > "$3/index.html"\n', { mode: 0o755 })
   await writeFile(join(bin, 'pnpm'), `#!/bin/sh
 set -eu
-if [ "$1" = run ] && [ "$2" = test:browser ] && [ "$LABEL" = older ]; then
+if [ "$1" = run ] && [ "$2" = test:portable ] && [ "$LABEL" = older ]; then
   LABEL=newer sh deploy.sh
 fi
 `, { mode: 0o755 })
