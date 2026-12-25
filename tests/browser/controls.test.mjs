@@ -830,6 +830,44 @@ test('WebKit copies track the photo while the header slides in and while it is p
   await layer.dispatchEvent('touchcancel')
 })
 
+test('video progress and speed changes leave the photo glass idle', async t => {
+  const clip = { data: { name: 't3_clock', title: 'Clock', width: 1280, height: 720, url: 'https://images.example/clock.mp4' } }
+  const { page, open } = await fixture(t, () => [clip, ...rows(40)], true)
+  if (!await borrowsPixels(page)) return t.skip('WebKit canvas copies only')
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.route('**/clock.mp4', () => {})
+  await open()
+  await page.locator('#card-0 .img').tap()
+  await page.locator('video').evaluate(video => {
+    Object.defineProperty(video, 'duration', { value: 60 })
+    Object.defineProperty(video, 'currentTime', { value: 15 })
+    video.dispatchEvent(new Event('loadedmetadata'))
+    video.dispatchEvent(new Event('play'))
+  })
+  await page.waitForFunction(() => document.querySelector('.close-btn .rm-copy') &&
+    !document.querySelector('.close-btn').getAnimations().length)
+  await afterPaint(page)
+  await page.evaluate(() => {
+    window.clears = 0
+    const clear = CanvasRenderingContext2D.prototype.clearRect
+    CanvasRenderingContext2D.prototype.clearRect = function (...args) {
+      if (this.canvas.matches('.overlay .rm-copy')) window.clears++
+      return clear.apply(this, args)
+    }
+    document.querySelector('video').dispatchEvent(new Event('timeupdate'))
+  })
+  await afterPaint(page)
+  assert.equal(await page.locator('.overlay .dock').evaluate(el => el.style.getPropertyValue('--position')), '25%')
+  await page.getByLabel('播放速度').selectOption({ label: '1.5×' })
+  const panel = page.locator('.video-gestures')
+  await panel.dispatchEvent('touchstart', { touches: [{ clientX: 180, clientY: 300, identifier: 0 }] })
+  await page.locator('.speed-feedback').waitFor()
+  await panel.dispatchEvent('touchcancel')
+  await page.locator('.speed-feedback').waitFor({ state: 'detached' })
+  await afterPaint(page)
+  assert.equal(await page.evaluate(() => window.clears), 0)
+})
+
 test('a fitted photo lends pixels to the toolbar and menu and releases them on return', async t => {
   const { page, open } = await fixture(t, () => rows(12).map(({ data }) => ({
     data: { ...data, width: 700, height: 1800 }

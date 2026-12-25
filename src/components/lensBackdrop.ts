@@ -72,7 +72,8 @@ export function backdrop(node: HTMLElement) {
   // Cards can be replaced, and the viewer closed, without a scroll or a load.
   // The feed outlives every grid. A pinch moves the photo by its inline style.
   const changes = new MutationObserver(schedule)
-  const sourceRoot = document.querySelector(photo ? '.overlay .stage' : '.feed')
+  // The sibling video timeline updates its inline position on every frame.
+  const sourceRoot = document.querySelector(photo ? '.overlay .img-wrap' : '.feed')
   if (!preview && sourceRoot) {
     changes.observe(sourceRoot, { childList: true, subtree: true, attributeFilter: photo ? ['class', 'style'] : ['class'] })
   }
