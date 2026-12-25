@@ -28,7 +28,7 @@ jobs:
             }
           - { browser: webkit, os: macos-26-intel, install: webkit }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 25
     env:
       MATRIX_REVIEW: ${{ matrix.browser }}
       # Ten laps of scrolling in the weekly and manual runs, one lap otherwise.
