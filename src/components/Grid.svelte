@@ -476,6 +476,7 @@
   <Lightbox
     bind:this={lightbox}
     tools={viewer.tools}
+    audio={viewer.audio}
     {catalog}
     {opened}
     offset={postOffset}

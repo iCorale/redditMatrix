@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { png } from '../support/png.mjs'
 import { greyJpeg } from '../support/jpeg.mjs'
@@ -544,6 +545,18 @@ test('touch holds work beyond a landscape clip and a locked speed survives navig
   await page.locator('#card-0 .img').tap()
   const panel = page.locator('.video-gestures')
   const speed = page.getByLabel('播放速度')
+  await page.locator('video').evaluate(video => {
+    window.rateWrites = []
+    for (const key of ['defaultPlaybackRate', 'playbackRate']) {
+      const { get, set } = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, key)
+      Object.defineProperty(video, key, {
+        get, set(value) {
+          window.rateWrites.push([key, value])
+          set.call(this, value)
+        }
+      })
+    }
+  })
   await speed.selectOption({ label: '1.5×' })
   const speedBox = await speed.boundingBox()
   const labelOutline = () => speed.evaluate(el => getComputedStyle(el.nextElementSibling).outlineStyle)
@@ -553,7 +566,8 @@ test('touch holds work beyond a landscape clip and a locked speed survives navig
   await page.keyboard.press('Shift')
   assert.equal(await labelOutline(), 'solid')
   await speed.blur()
-  const rate = () => page.locator('video').evaluate(el => el.playbackRate)
+  // Safari plays normal speed at 1.001×.
+  const rate = () => page.locator('video').evaluate(el => Math.round(el.playbackRate * 100) / 100)
   const point = (clientY, clientX = 180) => [{ clientX, clientY, identifier: 0 }]
   const move = y => panel.dispatchEvent('touchmove', { touches: point(y) })
   const release = y => panel.dispatchEvent('touchend', { changedTouches: point(y) })
@@ -604,6 +618,9 @@ test('touch holds work beyond a landscape clip and a locked speed survives navig
   assert.equal(await badge.locator('.lock').evaluate(el => getComputedStyle(el).opacity), '1')
   await badge.waitFor({ state: 'detached', timeout: 2000 })
   assert.equal(await rate(), 2)
+  // Selecting, releasing, cancelling and locking never write the same rate twice.
+  assert.deepEqual(await page.evaluate(() => window.rateWrites),
+    [1.5, 2, 1.5, 2, 1.5, 2].map(value => ['playbackRate', value]))
   assert.equal(await page.locator('.dock .locked').innerText(), '2×')
   assert.equal(await unlock.locator('svg').count(), 1)
   assert.deepEqual(await unlock.boundingBox(), speedBox)
@@ -642,6 +659,11 @@ test('touch holds work beyond a landscape clip and a locked speed survives navig
   await page.getByRole('button', { name: '暂停' }).waitFor()
   await speed.selectOption({ label: '1.25×' })
   assert.equal(await rate(), 1.25)
+  // A native reload restores the default rate, including after a manual change.
+  await page.locator('.rg-player').dispatchEvent('error')
+  await page.getByRole('button', { name: '重新加载', exact: true }).tap()
+  await speed.waitFor()
+  assert.equal(await rate(), 1.25)
   await page.locator('.close-btn').tap()
   await page.waitForSelector('.overlay', { state: 'detached' })
   await page.locator('#card-0 .img').tap()
@@ -649,6 +671,220 @@ test('touch holds work beyond a landscape clip and a locked speed survives navig
   assert.equal(await rate(), 1)
   assert.equal(await page.locator('.nav-btn:visible').count(), 0)
 })
+
+async function tonePlayer(t, sound, gate, measure = false) {
+  const clip = { data: { name: 't3_tone', title: 'Tone', width: 160, height: 90, url: 'https://images.example/tone.mp4' } }
+  const { page, open } = await fixture(t, () => [clip, { data: { ...clip.data, name: 't3_again', title: 'Again' } }, ...rows(40)], true)
+  // Real decoding is the point: a mocked play() cannot show a rewind.
+  const body = readFileSync('tests/browser/tone.mp4')
+  await page.route('**/tone.mp4', async route => {
+    if (route.request().resourceType() === 'fetch') await gate
+    const range = route.request().headers().range?.match(/(\d+)-(\d*)/)
+    if (!range) return route.fulfill({ body, contentType: 'video/mp4', headers: { 'Access-Control-Allow-Origin': '*' } })
+    const start = Number(range[1]), end = Math.min(Number(range[2] || body.length - 1), body.length - 1)
+    return route.fulfill({ status: 206, contentType: 'video/mp4', body: body.subarray(start, end + 1),
+      headers: { 'Accept-Ranges': 'bytes', 'Content-Range': `bytes ${start}-${end}/${body.length}` } })
+  })
+  if (sound) await page.addInitScript(() => localStorage.setItem('redditMatrix:sound', '1'))
+  if (measure) await page.addInitScript(() => sessionStorage.setItem('redditMatrix:debug', '1'))
+  await page.addInitScript(() => {
+    window.readyAudio = 0
+    window.contexts = []
+    if (!('audioTracks' in HTMLMediaElement.prototype)) return
+    window.AudioContext = class extends AudioContext {
+      constructor(...args) {
+        super(...args)
+        window.contexts.push(this)
+      }
+      async decodeAudioData(...args) {
+        try { return await super.decodeAudioData(...args) }
+        catch (error) { window.decodeFailure = error.name; throw error }
+      }
+    }
+    window.AudioWorkletNode = class extends AudioWorkletNode {
+      constructor(...args) {
+        super(...args)
+        window.processor = this
+        this.port.addEventListener('message', ({ data }) => {
+          if (data.type === 'ready') window.readyAudio++
+        })
+        this.port.start()
+        const send = this.port.postMessage.bind(this.port)
+        this.port.postMessage = (data, ...rest) => {
+          if (data.type === 'sync') window.following = data.playing
+          if (data.type === 'dispose') window.disposed = true
+          send(data, ...rest)
+        }
+      }
+    }
+  })
+  await open()
+  await page.locator('#card-0 .img').tap()
+  return page
+}
+
+async function audioReady(page, count = 1) {
+  await page.waitForFunction(n => window.readyAudio >= n || window.decodeFailure, count)
+  const failure = await page.evaluate(() => window.decodeFailure)
+  if (failure) {
+    assert.equal(process.platform, 'linux')
+    assert.equal(failure, 'EncodingError')
+  }
+  return !failure
+}
+
+for (const sound of [false, true]) test('speed changes never rewind or stall a playing clip, sound=' + sound, async t => {
+  const page = await tonePlayer(t, sound)
+  const video = page.locator('video')
+  const reach = time => page.waitForFunction(time => document.querySelector('video')?.currentTime > time, time)
+  await reach(1)
+  const safari = await video.evaluate(node => 'audioTracks' in node)
+  const prepared = safari && sound && await audioReady(page)
+  assert.equal(await page.evaluate(() => window.contexts.length), safari && sound ? 1 : 0)
+  if (safari) assert.ok(await video.evaluate(node => node.audioTracks.length && node.audioTracks[0].enabled))
+  await video.evaluate(node => {
+    window.rewind = 0
+    window.audibleWrites = 0
+    let last = 0
+    node.requestVideoFrameCallback(function frame(_, { mediaTime }) {
+      window.rewind = Math.max(window.rewind, last - mediaTime)
+      last = mediaTime
+      node.requestVideoFrameCallback(frame)
+    })
+    const { get, set } = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'playbackRate')
+    Object.defineProperty(node, 'playbackRate', { get, set(value) {
+      if (!node.muted && [...node.audioTracks ?? []].some(track => track.enabled)) window.audibleWrites++
+      set.call(node, value)
+    } })
+  })
+  const advance = async rate => {
+    await page.waitForFunction(rate => Math.abs(document.querySelector('video').playbackRate - rate) < 0.01, rate)
+    await reach(await video.evaluate(node => node.currentTime) + 0.6)
+    assert.deepEqual(await video.evaluate(node => [node.muted, [...node.audioTracks ?? []].every(track => track.enabled)]),
+      [!sound || prepared, !prepared])
+    if (prepared) assert.ok(await video.evaluate(node => [...node.audioTracks].every(track => !track.enabled)))
+  }
+  const panel = page.locator('.video-gestures')
+  const touches = [{ clientX: 180, clientY: 300, identifier: 0 }]
+  await panel.dispatchEvent('touchstart', { touches })
+  await advance(2)
+  await panel.dispatchEvent('touchend', { changedTouches: touches })
+  await advance(1)
+  await page.getByLabel('播放速度').selectOption({ label: '1.5×' })
+  await advance(1.5)
+  await page.getByLabel('播放速度').selectOption({ label: '1×' })
+  await advance(1)
+  // A release during the switch wins, and the sound always comes back.
+  await panel.dispatchEvent('touchstart', { touches })
+  await page.locator('.speed-feedback').waitFor()
+  await panel.dispatchEvent('touchend', { changedTouches: touches })
+  await advance(1)
+  assert.ok(await page.evaluate(() => window.rewind) < 0.05, 'frames only move forward')
+  assert.equal(await page.evaluate(() => window.audibleWrites), 0, 'Safari changes speed with the audio track off')
+})
+
+test('Safari keeps the soundtrack through pause, a scrub and a loop, and resets it on mute and a locked swipe',
+  { skip: process.env.MATRIX_BROWSER !== 'webkit' }, async t => {
+    const page = await tonePlayer(t, true, undefined, true)
+    const video = page.locator('video')
+    const rate = page.getByLabel('播放速度')
+    const prepared = await audioReady(page)
+    const native = () => page.waitForFunction(() => {
+      const v = document.querySelector('video')
+      return v && !v.paused && !v.muted && v.audioTracks[0]?.enabled && v.currentTime > 0
+    })
+    await native()
+    await rate.selectOption({ label: '1.5×' })
+    await page.waitForFunction(() => document.querySelector('video').playbackRate === 1.5)
+    if (!prepared) return native()
+    await page.getByRole('button', { name: '暂停' }).tap()
+    await page.waitForFunction(() => window.following === false)
+    assert.equal(await video.evaluate(v => v.muted && v.paused && !v.audioTracks[0].enabled), true)
+    await page.getByRole('button', { name: '播放', exact: true }).tap()
+    await page.waitForFunction(() => window.following)
+    const rail = await page.getByRole('slider', { name: '播放进度' }).boundingBox()
+    await page.mouse.move(rail.x + 30, rail.y + 28)
+    await page.mouse.down()
+    await page.mouse.move(rail.x + rail.width / 2, rail.y + 28)
+    await page.waitForFunction(() => !window.following)
+    await page.mouse.up()
+    await page.waitForFunction(() => {
+      const v = document.querySelector('video')
+      return window.following && !v.seeking && v.currentTime > v.duration * 0.45
+    })
+    await video.evaluate(v => { v.currentTime = v.duration - 0.35 })
+    await page.waitForFunction(() => window.following && document.querySelector('video').currentTime < 1)
+    assert.equal(await video.evaluate(v => v.muted && !v.audioTracks[0].enabled), true)
+    await page.getByRole('button', { name: '静音' }).tap()
+    await page.waitForFunction(() => window.disposed && window.contexts[0].state === 'suspended')
+    assert.equal(await video.evaluate(v => v.muted && v.audioTracks[0].enabled), true)
+    await page.getByRole('button', { name: '打开声音' }).tap()
+    await native()
+    await audioReady(page, 2)
+    const panel = page.locator('.video-gestures')
+    const point = clientY => [{ clientX: 180, clientY, identifier: 0 }]
+    await panel.dispatchEvent('touchstart', { touches: point(300) })
+    await page.waitForFunction(() => document.querySelector('video').playbackRate === 2)
+    await panel.dispatchEvent('touchmove', { touches: point(380) })
+    await panel.dispatchEvent('touchend', { changedTouches: point(380) })
+    await page.getByLabel('已锁定 2×').waitFor()
+    assert.equal(await video.evaluate(v => v.muted && !v.audioTracks[0].enabled), true)
+    await page.keyboard.press('ArrowDown')
+    await native()
+    assert.equal(await video.evaluate(v => v.playbackRate), 2)
+    await audioReady(page, 3)
+    await page.getByLabel('解锁倍速，恢复 1.5×').tap()
+    await page.waitForFunction(() => document.querySelector('video').playbackRate === 1.5)
+    assert.equal(await video.evaluate(v => v.muted && !v.audioTracks[0].enabled), true)
+    await page.keyboard.press('ArrowDown')
+    await page.waitForSelector('[data-photo].visible')
+    await page.waitForFunction(() => window.contexts[0].state === 'suspended')
+    await page.keyboard.press('ArrowUp')
+    await native()
+    await audioReady(page, 4)
+    assert.equal(await page.evaluate(() => window.contexts.length), 1)
+    await page.locator('.brief').tap()
+    await page.getByText('查看报告').tap()
+    const report = page.getByRole('dialog', { name: '换帖测量' })
+    await report.locator('details').filter({ hasText: /声音 \d+ 降级 0\/1 硬跳/ }).locator('summary').tap()
+    await report.getByRole('button', { name: '关闭报告' }).tap()
+    await page.keyboard.press('Escape')
+    await page.waitForFunction(() => window.contexts[0].state === 'closed')
+  })
+
+test('Safari returns to audible native playback on processor failure',
+  { skip: process.env.MATRIX_BROWSER !== 'webkit' }, async t => {
+    const page = await tonePlayer(t, true)
+    const prepared = await audioReady(page)
+    await page.getByLabel('播放速度').selectOption({ label: '1.5×' })
+    await page.waitForFunction(() => document.querySelector('video').playbackRate === 1.5)
+    const time = await page.locator('video').evaluate((v, prepared) => {
+      if (prepared && v.muted && !v.audioTracks[0].enabled) window.processor.dispatchEvent(new Event('processorerror'))
+      return v.currentTime
+    }, prepared)
+    await page.waitForFunction(({ time, prepared }) => {
+      const v = document.querySelector('video')
+      return (!prepared || window.disposed) && v.currentTime > time + 0.3 && !v.muted && v.audioTracks[0].enabled
+    }, { time, prepared })
+  })
+
+test('Safari falls back during a slow download and can take over on release',
+  { skip: process.env.MATRIX_BROWSER !== 'webkit' }, async t => {
+    const { promise, resolve } = Promise.withResolvers()
+    const page = await tonePlayer(t, true, promise)
+    const video = page.locator('video')
+    await page.waitForFunction(() => document.querySelector('video')?.currentTime > 0.5)
+    const panel = page.locator('.video-gestures')
+    const touches = [{ clientX: 180, clientY: 300, identifier: 0 }]
+    await panel.dispatchEvent('touchstart', { touches })
+    await page.waitForFunction(() => document.querySelector('video').playbackRate === 2)
+    assert.equal(await video.evaluate(v => !v.muted && v.audioTracks[0].enabled), true)
+    resolve()
+    const prepared = await audioReady(page)
+    await panel.dispatchEvent('touchend', { changedTouches: touches })
+    await page.waitForFunction(() => Math.abs(document.querySelector('video').playbackRate - 1) < 0.01)
+    assert.deepEqual(await video.evaluate(v => [v.muted, v.audioTracks[0].enabled]), [prepared, !prepared])
+  })
 
 test('both edge jumps skip intervening media and release images and video posters', async t => {
   const posts = rows(2000)

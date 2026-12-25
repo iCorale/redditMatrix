@@ -6,6 +6,9 @@
   import type { Post } from '@utils/feed/model'
   import { watchSeekFrame } from '@utils/seekFrame'
   import { createVideoHold } from '@utils/viewer/videoHold.svelte'
+  import type { AudioSession } from '@utils/viewer/audioSession'
+  import { createSoundtrack, type SoundEvent } from '@utils/viewer/soundtrack'
+  import { createRateSwitch, mediaRate, safari } from '@utils/viewer/playbackRate'
   import { fittedPixels } from '@utils/viewer/zoom'
   import VideoTimeline from './VideoTimeline.svelte'
 
@@ -23,6 +26,8 @@
     hidden: boolean
     clean: boolean
     controls?: Snippet
+    audio: AudioSession
+    measure?: (id: string, event: SoundEvent) => void
     soundOn: boolean
     rate: number
     rateLocked: boolean
@@ -40,7 +45,7 @@
   let {
     current, currentIndex, count, done, promoted, videoUrl, host, aspectWidth = 0, aspectHeight = 0,
     finePointer, hidden, clean,
-    controls, soundOn, rate, rateLocked, onreset, ondenied, onsound, onhold, onlock, ontogglechrome, onbegin, onwake, onreveal
+    controls, audio, measure, soundOn, rate, rateLocked, onreset, ondenied, onsound, onhold, onlock, ontogglechrome, onbegin, onwake, onreveal
   }: Props = $props()
   let timeline = $state.raw<ReturnType<typeof VideoTimeline>>()
   const departures = new WeakSet<HTMLVideoElement>()
@@ -70,6 +75,7 @@
     get boosting() { return hold.active },
     get lockProgress() { return hold.progress },
     get dragging() { return draggingTimeline },
+    get preparingSound() { return preparingSound },
     get blocked() { return blocked },
     get failed() { return videoError }
   }
@@ -109,24 +115,50 @@
   )
   const { gestures } = hold
 
-  $effect(() => {
-    if (!videoEl) return
-    videoEl.defaultPlaybackRate = rate
-    videoEl.playbackRate = hold.active ? 2 : rate
-  })
+  // Loading a source resets playbackRate to the default. Changing the default
+  // during playback would send an extra ratechange to the buffer scheduler.
+  function prepareLoad(node: HTMLVideoElement) {
+    const value = mediaRate(rate)
+    if (node.defaultPlaybackRate !== value) node.defaultPlaybackRate = value
+  }
+  const speed = createRateSwitch()
 
-  function applySound(node: HTMLVideoElement, enabled = soundOn) {
+  let soundtrack: ReturnType<typeof createSoundtrack> | undefined
+  let preparingSound = $state(false)
+
+  function releaseSound(node: HTMLVideoElement) {
+    if (soundtrack) soundtrack.dispose(true)
+    else {
+      node.pause()
+      speed.settle()
+    }
+    soundtrack = undefined
+  }
+
+  function applySound(node: HTMLVideoElement, enabled = soundOn && !blocked) {
+    if (soundtrack) {
+      if (enabled) return
+      soundtrack.dispose(false)
+      soundtrack = undefined
+      speed.set(node, hold.active ? 2 : rate)
+    }
     const muted = !enabled
     node.defaultMuted = muted
     node.muted = muted
     if (muted) node.setAttribute('muted', '')
     else node.removeAttribute('muted')
+    if (safari && enabled && !videoError) {
+      const id = current.id, report = measure
+      soundtrack = createSoundtrack(node, audio, speed, busy => { preparingSound = busy },
+        report && (event => report(id, event)))
+    }
   }
 
   export function toggleSound() {
     const enabled = blocked || !soundOn
     blocked = false
     playAttempt++
+    if (enabled) audio.activate()
     onsound(enabled)
     if (!videoEl) return
     const playing = !videoEl.paused
@@ -279,6 +311,8 @@
     hold.cancel()
     resumeOnRelease = false
     resumeAfterSeek = false
+    playAttempt++
+    releaseSound(videoEl)
     failedId = current.id
     if (clean) onreveal()
     timeline?.cancel()
@@ -289,7 +323,10 @@
     if (!videoEl) return
     decodedId = readyId = undefined
     failedId = undefined
+    if (soundOn && !blocked) audio.activate()
+    prepareLoad(videoEl)
     videoEl.load()
+    applySound(videoEl)
     start(videoEl)
   }
 
@@ -389,8 +426,11 @@
       paused = true
       if (!src) return
       applySound(node)
-      node.defaultPlaybackRate = node.playbackRate = rate
-      if (node.src !== src) node.src = src
+      if (node.src !== src) {
+        prepareLoad(node)
+        node.src = src
+      }
+      speed.set(node, rate)
       if (node.readyState >= 2) markDecoded(node)
       noteVideoSize()
       start(node)
@@ -399,11 +439,17 @@
       playAttempt++
       hold.cancel()
       clearSeekFeedback()
-      node.pause()
+      releaseSound(node)
       if (departures.has(node)) return
       node.removeAttribute('src')
       node.load()
     }
+  })
+
+  $effect(() => {
+    const node = videoEl, target = hold.active ? 2 : rate
+    if (soundtrack) soundtrack.set(target)
+    else speed.set(node, target)
   })
 
   // Data availability can precede the first composited frame. Scope the
@@ -428,7 +474,8 @@
   export function surface() { return videoEl }
   export function releaseSurface() {
     departures.add(videoEl)
-    videoEl.pause()
+    releaseSound(videoEl)
+    videoEl.muted = true
     return videoEl
   }
   export function cancelDrag() { timeline?.cancel() }

@@ -1,5 +1,5 @@
 import {
-  describeSample, KIND_LABEL, LOOKUP_LABEL, OUTCOME_LABEL, PATH_LABEL, REASON_LABEL, round, slowest,
+  describeSample, KIND_LABEL, LOOKUP_LABEL, OUTCOME_LABEL, PATH_LABEL, REASON_LABEL, round, slowest, soundCounts,
   type DetailSample, type Sample, type SampleKind
 } from './diagnostics'
 
@@ -98,6 +98,7 @@ export function summarize(samples: readonly Sample[]) {
     const reasons = tally(group.map(sample => sample.path === 'browser' && sample.reason && sample.reason !== 'read'
       ? REASON_LABEL[sample.reason] : undefined))
     const regional = group.filter(sample => sample.path === 'region')
+    const sounds = group.flatMap(sample => sample.sound ?? [])
     const detailed = group.filter(sample => sample.details?.length)
     lines.push([
       `${KIND_LABEL[kind]} ${group.length} 次，已备 ${prepared.length}${levels.length ? `（${levels.join(' ')}）` : ''}`,
@@ -116,6 +117,8 @@ export function summarize(samples: readonly Sample[]) {
       ...failures ? [`直读失败 ${failures}，浏览器 ${spread(browserLoads, 'decode')}`] : [],
       ...detailed.length ? [`细节首块 ${spread(detailed, sample => sample.details?.[0].ms)}，最慢 ${spread(detailed,
         sample => sample.details && slowest(sample.details))}`] : [],
+      ...sounds.length ? [`声音已备 ${sounds.filter(s => s.ready !== undefined).length}/${sounds.length}，耗时 ${spread(group, s => s.sound?.ready)}`,
+        soundCounts(sounds)] : [],
       `转圈 ${group.filter(sample => sample.spinner).length}`,
       `长帧 ${group.reduce((sum, sample) => sum + sample.longFrames, 0)}`,
       `卡 ${group.reduce((sum, sample) => sum + sample.stalls, 0)}`,
@@ -138,6 +141,7 @@ export function diagnosticsReport(samples: readonly Sample[], environment: strin
       + '灯箱平时显示由原文件生成的适屏画面，解=生成它的毫秒，括号里是分块解码器的等=排队、载=启动并载入文件、算=解码计算、编=编码成图片。'
       + '浏览器=改由浏览器解码整图的毫秒，括号里是原因。直读失败=读不到原文件的原因·图床，之后由浏览器自己下载解码。'
       + '细节=每次请求局部细节到绘制提交的毫秒（首块、最慢、块数，含适屏自动补细节）。',
+    ...samples.some(sample => sample.sound) ? ['声音=换帖到音轨备好的毫秒数，降级=临时关音轨次数/开声变速次数，硬跳=重新对位次数。'] : [],
     ...samples.some(sample => sample.details?.length) ? [
       '逐块明细按完成顺序排列。倍率按屏幕物理像素与原图像素之比计算，中心为请求时可见区域的横、纵百分比。'
       + 'JPEG 调度去程到 Worker 开始处理，含首次启动，回程含位图传回和主线程等待。载入含实例化与文件复制，准备含解码器初始化，跳行为跳至采样起行的耗时，'

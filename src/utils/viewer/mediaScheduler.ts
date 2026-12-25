@@ -14,6 +14,7 @@ type Demand = {
   player?: HTMLVideoElement
   unplayable: boolean
   sound: boolean
+  soundtrack?: boolean
   dragging: boolean
   swipe?: Post
   settled: boolean
@@ -87,7 +88,10 @@ export function createMediaScheduler(show: (frame?: ClipFrame) => void, resolved
     previous?.()
   }
 
-  function predict(...request: Prediction) {
+  function predict(next?: Post, extra?: Post, budget?: Prediction[2], room = false, rapid = false) {
+    // Even a tight buffer needs the second ID to retain an existing slot.
+    if (current?.soundtrack && next && next === current.window.videos[0]) extra = current.window.videos[1]
+    const request: Prediction = [next, extra, budget, room, rapid, current?.soundtrack]
     const previous = prediction
     if (previous && previous.length === request.length && request.every((value, i) => value === previous[i])) return
     prediction = request
@@ -98,6 +102,7 @@ export function createMediaScheduler(show: (frame?: ClipFrame) => void, resolved
     if (!current) return
     const { window, ready, failed, swipe, dragging, sound, unplayable } = current
     const { ahead, videos, photos, travel, catalog, index } = window
+    // The closest clip and an explicit swipe always keep their head start.
     const [first, second] = videos
     const pending = window.current?.embedUrl && !unplayable && !ready && !failed
     const available = !!window.current?.embedUrl || current.photoAvailable
@@ -109,7 +114,7 @@ export function createMediaScheduler(show: (frame?: ClipFrame) => void, resolved
     const crossing = dragging && !swipe && prediction?.[2] === 'swipe'
     const preview = clipSource(swipe)
     const room = spare || (buffer === undefined && ready && !unplayable)
-    const expand = eligible && room && travel.intent !== 'images'
+    const expand = !current.soundtrack && eligible && room && travel.intent !== 'images'
     const budget = buffer ?? 'healthy'
     const replenish = !!pending && rapidPosts && first === ahead && !!first
     if (preview && swipe === first && replenish) {
@@ -128,7 +133,7 @@ export function createMediaScheduler(show: (frame?: ClipFrame) => void, resolved
       else predict(first, !sound || room ? second : undefined, budget, room, rapidPosts)
     }
     if (!crossing) {
-      const keep = pending || !available || expand
+      const keep = pending || !available || expand || current.soundtrack
       clips.plan(keep && !failed && (!preview || swipe === first) ? videos : [], expand)
     }
     if (failed || buffer === 'blocked') gallery.clear()

@@ -18,6 +18,8 @@
   import Caption from './lightbox/Caption.svelte'
   import Navigation from './lightbox/Navigation.svelte'
   import { createViewerHints } from './lightbox/hints.svelte'
+  import { SOUND_KEY, type AudioSession } from '@utils/viewer/audioSession'
+  import { safari } from '@utils/viewer/playbackRate'
   import type { SampleKind } from '@utils/viewer/diagnostics'
   import type { Post } from '@utils/feed/model'
   import { createMediaScheduler } from '@utils/viewer/mediaScheduler'
@@ -46,6 +48,7 @@
   import { showToast } from '@store/toast.svelte'
 
   interface Props {
+    audio: AudioSession
     tools?: typeof import('./lightbox/diagnosticTools')
     catalog: PostIndex
     opened: ReadonlyMap<string, string>
@@ -59,7 +62,7 @@
   }
 
   let {
-    tools: providedTools, catalog, opened, offset, currentIndex, onindexchange,
+    audio, tools: providedTools, catalog, opened, offset, currentIndex, onindexchange,
     phase, busy, onedge, onclose
   }: Props = $props()
 
@@ -106,7 +109,6 @@
   let playbackSlug = ''
   let videoUrl = $state('')
   let posterUrl = $state('')
-  const SOUND_KEY = 'redditMatrix:sound'
   const KEYS_HINT_KEY = 'redditMatrix:hint:lightbox-keys-v2'
   const TOUCH_HINT_KEY = 'redditMatrix:hint:lightbox-touch-v2'
   const VIDEO_KEYS_HINT_KEY = 'redditMatrix:hint:lightbox-video-keys'
@@ -354,6 +356,9 @@
   let activeSlot = $state(0)
   const nativeVideo = $derived(!!embedUrl && !lookupFailed)
   $effect(() => {
+    if (!nativeVideo || !audible || videoError) audio.suspend()
+  })
+  $effect(() => {
     const node = departing
     if (!node) return
     return () => {
@@ -384,6 +389,7 @@
   $effect(() => {
     scheduler.sync({
       window: windowMedia, active: viewerActive, settled, dragging: draggingPost, swipe: swipeTarget,
+      soundtrack: player?.status.preparingSound,
       sound: soundOn, unplayable: lookupFailed, failed: videoError,
       photoAvailable: !!photo && photo.kind !== 'error',
       ready: embedUrl ? !!player?.status.decoded : imgLoaded,
@@ -649,6 +655,13 @@
   }
 
   onMount(() => {
+    const activation = new AbortController()
+    if (safari) {
+      for (const event of ['touchend', 'click', 'pointerup', 'keydown'])
+        window.addEventListener(event, e => {
+          if (e.isTrusted && nativeVideo && audible && !videoError) audio.activate()
+        }, { signal: activation.signal })
+    }
     const unlock = lockViewer(overlayEl, !finePointer)
     // These gestures must be able to cancel the browser's default scroll.
     const offMove = on(overlayEl, 'touchmove', swipeMove, { passive: false })
@@ -670,6 +683,7 @@
       hints.flash(() => gallery ? '上下换帖 · 左右浏览图集' : '上下换帖', 3000)
     }
     return () => {
+      activation.abort()
       offMove()
       offWheel()
       unlock()
@@ -975,7 +989,7 @@
     <div class="media-layer" class:concealed={concealVideo}
       style:top={(pager.verticalOffset ?? 0) + 'px'}
       style:bottom={-(pager.verticalOffset ?? 0) + 'px'}>
-      <VideoPlayer host={hosts[activeSlot]} bind:this={player} ondenied={restoreSoundPlayer} {promoted} {soundOn} {rateLocked} rate={rateLocked ? 2 : rate}
+      <VideoPlayer {audio} measure={diagnostics?.sound} host={hosts[activeSlot]} bind:this={player} ondenied={restoreSoundPlayer} {promoted} {soundOn} {rateLocked} rate={rateLocked ? 2 : rate}
         {videoUrl} {current} currentIndex={offset + postIndex} count={offset + catalog.count} {done}
         aspectWidth={current?.width ?? 0}
         aspectHeight={current?.height ?? 0}

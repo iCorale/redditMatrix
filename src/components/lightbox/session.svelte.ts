@@ -3,6 +3,8 @@ import { measurement } from '@store/diagnostics.svelte'
 import { feedControls } from '@store/feed.svelte'
 import { showToast } from '@store/toast.svelte'
 import { useNavigation } from '@utils/navigation.svelte'
+import { createAudioSession, SOUND_KEY } from '@utils/viewer/audioSession'
+import { readPreference } from '@utils/preferences'
 import type { PostIndex } from '@utils/viewer/posts'
 import type { PagePhase } from '@utils/feed/paging'
 import type { Layout } from '@utils/photo/window'
@@ -29,6 +31,7 @@ interface ViewerGrid {
 // planning, while the session owns pending imports, history, focus and motion.
 export function createViewerSession(grid: ViewerGrid) {
   const feed = feedControls()
+  const audio = createAudioSession()
   const returnAnchor = createReturnAnchor()
   let highlighted = $state<string>()
   let flashTimer: ReturnType<typeof setTimeout> | undefined
@@ -102,6 +105,7 @@ export function createViewerSession(grid: ViewerGrid) {
   }
 
   function hideViewer() {
+    audio.close()
     lightboxIndex = null
     feed.endViewer()
   }
@@ -137,12 +141,18 @@ export function createViewerSession(grid: ViewerGrid) {
     else if (openedIndex !== -1) void closeLightbox()
   }
 
-  async function openLightbox(index: number) {
+  async function openLightbox(index: number, gesture = false) {
     if (!viewer.sameFeed() || feed.mode !== 'idle') return
     const version = ++viewVersion
-    if (returning.length) {
+    const interrupt = returning.length > 0
+    if (interrupt) {
       cancelReturn()
       hideViewer()
+    }
+    // Cold imports can outlive Safari's activation. History restores have none.
+    if (gesture && grid.catalog.media[index]?.embedUrl && readPreference(SOUND_KEY) === '1') audio.activate()
+    else audio.suspend()
+    if (interrupt) {
       await tick()
       if (version !== viewVersion) return
     }
@@ -173,6 +183,7 @@ export function createViewerSession(grid: ViewerGrid) {
         if (measure && !loaded) showToast('测量加载失败，本次浏览不计时')
       } catch {
         if (version !== viewVersion) return
+        audio.close()
         viewer.close()
         showToast('查看器加载失败', { label: '重新加载', run: () => location.reload() })
         return
@@ -184,8 +195,9 @@ export function createViewerSession(grid: ViewerGrid) {
         }
       }
     }
-    if (!viewer.sameFeed()) return
+    if (!viewer.sameFeed()) return audio.close()
     if (!feed.startViewer()) {
+      audio.close()
       viewer.close()
       return
     }
@@ -313,6 +325,7 @@ export function createViewerSession(grid: ViewerGrid) {
   }
 
   onDestroy(() => {
+    audio.close()
     cancelReturn()
     viewVersion++
     clearTimeout(flashTimer)
@@ -329,7 +342,8 @@ export function createViewerSession(grid: ViewerGrid) {
     get active() { return openedIndex !== -1 },
     get returningTo() { return returningTo },
     anchor: returnAnchor,
-    open: openLightbox,
+    audio,
+    open: (index: number) => openLightbox(index, true),
     close: closeLightbox,
     change: changePhoto,
     trimPrefix,

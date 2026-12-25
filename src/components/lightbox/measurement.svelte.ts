@@ -1,4 +1,5 @@
-import { onDestroy } from 'svelte'
+import type { SoundEvent } from '@utils/viewer/soundtrack'
+import { onDestroy, untrack } from 'svelte'
 import { LONG_FRAME_MS, photoHandover, type DetailSample, type PhotoStages, type Sample } from '@utils/viewer/diagnostics'
 
 type Mark = 'content' | 'frame' | 'revealed' | 'spinner' | 'stall' | 'failed' | 'unavailable'
@@ -130,6 +131,21 @@ export function createViewerDiagnostics() {
     if (live && target === id) update(patch)
   }
 
+  function sound(target: string, event: SoundEvent) {
+    const sample = untrack(() => live)
+    if (!sample || target !== id) return
+    const stats: NonNullable<Sample['sound']> = { changes: 0, jumps: 0, fallback: {}, ...sample.sound }
+    if (event.type === 'prepare') stats.ready = undefined
+    if (event.type === 'ready') stats.ready = Math.round(performance.now() - at)
+    if (event.type === 'change') {
+      stats.changes++
+      const reason = event.reason
+      if (reason) stats.fallback = { ...stats.fallback, [reason]: (stats.fallback[reason] ?? 0) + 1 }
+    }
+    if (event.type === 'jump') stats.jumps++
+    live = { ...sample, sound: stats }
+  }
+
   /** One zoomed detail patch drawn while this post is current. */
   function detail(target: string, sample: DetailSample) {
     if (live && target === id) update({ details: [...live.details ?? [], sample] })
@@ -139,7 +155,7 @@ export function createViewerDiagnostics() {
 
   return {
     get live() { return live },
-    begin, mark, watch, note, detail, finish
+    begin, mark, watch, note, sound, detail, finish
   }
 }
 

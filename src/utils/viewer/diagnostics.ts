@@ -37,6 +37,7 @@ export interface Sample {
   cover?: boolean
   /** `waiting` events after the cover left. */
   stalls: number
+  sound?: { ready?: number; changes: number; fallback: Record<string, number>; jumps: number }
   outcome?: 'failed' | 'unavailable'
   /** Image only: how far its preparation got before the switch. */
   stage?: 'idle' | 'download' | 'decode' | 'ready'
@@ -209,6 +210,21 @@ function describeLookup(sample: Sample) {
   return `待查 ${LOOKUP_LABEL[sample.lookup]}${waited}`
 }
 
+export function soundCounts(samples: NonNullable<Sample['sound']>[]) {
+  const reasons = new Map<string, number>()
+  let changes = 0, jumps = 0, fallback = 0
+  for (const sound of samples) {
+    changes += sound.changes
+    jumps += sound.jumps
+    for (const [key, count] of Object.entries(sound.fallback)) {
+      reasons.set(key, (reasons.get(key) ?? 0) + count)
+      fallback += count
+    }
+  }
+  const why = [...reasons].map(([key, count]) => key + ' ' + count).join(' ')
+  return `降级 ${fallback}/${changes}${why ? `（${why}）` : ''} 硬跳 ${jumps}`
+}
+
 export function describeSample(sample: Sample) {
   const parts = [KIND_LABEL[sample.kind], sample.prepared ? '已备' : '未备']
   const stage = describeStage(sample)
@@ -225,6 +241,7 @@ export function describeSample(sample: Sample) {
   if (file) parts.push(file)
   const details = describeDetails(sample)
   if (details) parts.push(details)
+  if (sample.sound) parts.push(sample.sound.ready === undefined ? '声音未备' : '声音 ' + sample.sound.ready, soundCounts([sample.sound]))
   if (sample.stalls) parts.push(`卡 ${sample.stalls}`)
   if (sample.spinner) parts.push('转圈')
   if (sample.longFrames) parts.push(`长帧 ${sample.longFrames}·${sample.worstFrame}`)

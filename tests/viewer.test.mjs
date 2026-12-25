@@ -926,3 +926,78 @@ test('measurement trends preserve zero, skip pending frames and distinguish inte
     assert.ok(attention({ ...waiting, ...patch }))
   }
 })
+
+test('sound readiness, fallback reasons and corrections survive a copied video report', async () => {
+  const { diagnosticsReport } = await server.ssrLoadModule('/src/utils/viewer/report.ts')
+  const base = { kind: 'direct', prepared: true, spinner: false, longFrames: 0, worstFrame: 0, stalls: 0 }
+  const report = diagnosticsReport([
+    { ...base, sound: { ready: 450, changes: 3, fallback: { 未备好: 1 }, jumps: 0 } },
+    { ...base, sound: { changes: 2, fallback: { 超限: 2 }, jumps: 1 } }
+  ], 'Safari')
+  assert.match(report, /声音已备 1\/2.*降级 3\/5（未备好 1 超限 2）.*硬跳 1/)
+  assert.match(report, /声音 450 降级 1\/3（未备好 1） 硬跳 0/)
+  assert.match(report, /声音未备 降级 2\/2（超限 2） 硬跳 1/)
+})
+
+test('sound preparation defers distant video predictions only', async t => {
+  const { nodes, posts, view, scheduler, input } = await schedulerFixture(t)
+  input.window = view(posts)
+  scheduler.sync({ ...input, soundtrack: true, sound: true })
+  t.mock.timers.tick(500)
+  assert.deepEqual(nodes.map(n => n.src), [posts[2].embedUrl])
+  scheduler.sync({ ...input, soundtrack: false, sound: true })
+  t.mock.timers.tick(100)
+  assert.deepEqual(nodes.map(n => n.src), posts.slice(2).map(p => p.embedUrl))
+  assert.equal(nodes[0].loads, 1)
+  scheduler.clear()
+})
+
+test('audible swipes reuse far and reserve requests through soundtrack preparation', async t => {
+  const { nodes, posts, view, scheduler, input } = await schedulerFixture(t)
+  const media = view(posts)
+  const demand = { ...input, window: media, sound: true }
+  scheduler.sync(demand)
+  t.mock.timers.tick(100)
+  const [near, far, reserve] = nodes
+  assert.deepEqual(nodes.map(node => node.src), posts.slice(2).map(post => post.embedUrl))
+
+  scheduler.sync({ ...demand, soundtrack: true })
+  Object.assign(near, { readyState: 3, currentTime: 0, duration: 10, playbackRate: 1,
+    buffered: { length: 1, start: () => 0, end: () => 6 } })
+  near.dispatchEvent(new Event('progress'))
+  assert.equal(far.preload, 'metadata')
+  scheduler.sync(demand)
+  t.mock.timers.tick(100)
+  assert.equal(nodes.length, 3)
+  assert.equal(far.preload, 'auto')
+  assert.equal(scheduler.take('c', true), near)
+
+  const next = view(posts.slice(1))
+  next.travel = { ...next.travel, rapid: true, intent: 'posts' }
+  scheduler.sync({ ...demand, window: next, soundtrack: true })
+  assert.equal(far.preload, 'auto')
+  assert.equal(reserve.src, posts[4].embedUrl)
+  scheduler.sync({ ...demand, window: next })
+  assert.equal(scheduler.take('d', false), far)
+  scheduler.sync({ ...demand, window: view(posts.slice(2)), soundtrack: true })
+  assert.equal(scheduler.take('e', false), reserve)
+  assert.deepEqual(nodes.map(node => node.loads), [1, 1, 1])
+  scheduler.clear()
+})
+
+test('restarting a stalled neighbour during soundtrack preparation keeps distant requests', async t => {
+  const { nodes, posts, view, scheduler, input, player } = await schedulerFixture(t)
+  const demand = { ...input, window: view(posts), sound: true }
+  scheduler.sync(demand)
+  t.mock.timers.tick(100)
+  const [, far, reserve] = nodes
+  scheduler.sync({ ...demand, soundtrack: true })
+  player.dispatchEvent(new Event('waiting'))
+  assert.equal(nodes[0].src, '')
+  player.dispatchEvent(new Event('playing'))
+  assert.equal(nodes[3].src, posts[2].embedUrl)
+  assert.equal(far.src, posts[3].embedUrl)
+  assert.equal(reserve.src, posts[4].embedUrl)
+  assert.equal(scheduler.take('d', false), far)
+  scheduler.clear()
+})
