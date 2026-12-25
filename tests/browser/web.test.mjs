@@ -219,6 +219,8 @@ test('system theme follows the OS, manual choices stay fixed and reset restores 
   await page.waitForSelector('html:not([data-scheme]):not([data-accent])')
   await page.emulateMedia({ colorScheme: 'dark' })
   await checkScheme('dark')
+  // The page changes at once, the saved copy waits for a storage lock.
+  await page.waitForFunction(() => JSON.parse(localStorage.getItem('CapacitorStorage.theme.v2'))?.scheme === 'system')
   assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('CapacitorStorage.theme.v2'))),
     { scheme: 'system', accent: 'rose', customAccent: '' })
 })
