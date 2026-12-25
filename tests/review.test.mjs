@@ -13,7 +13,8 @@ test('review reports failures, runs independent checks and never reuses an old s
   const summary = join(cwd, 'summary.md')
   const env = {
     HOME: cwd, PATH: cwd + ':' + process.env.PATH, GIT_CONFIG_NOSYSTEM: '1',
-    GITHUB_STEP_SUMMARY: summary, MATRIX_TEST_BUILD: 'stale', MATRIX_BROWSER: 'chrome'
+    GITHUB_STEP_SUMMARY: summary, MATRIX_TEST_BUILD: 'stale', MATRIX_BROWSER: 'chrome',
+    GITHUB_ACTIONS: 'true'
   }
   execFileSync('git', ['init', '--quiet'], { cwd, env })
   execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
@@ -41,7 +42,7 @@ test('closing the viewer', () => { throw Error('2 !== 1') })
     assert.equal(result.status, fail ? 1 : 0, result.stderr.toString())
     const report = readFileSync(join(cwd, 'reports/review.md'), 'utf8')
     assert.equal(readFileSync(summary, 'utf8'), report)
-    return { report, steps: readFileSync(join(cwd, 'steps'), 'utf8') }
+    return { report, output: result.stdout.toString(), steps: readFileSync(join(cwd, 'steps'), 'utf8') }
   }
   const failed = review('build')
   assert.doesNotMatch(failed.steps, /test:chromium|test:portable|report:ux|report:size|report:paths/)
@@ -51,6 +52,9 @@ test('closing the viewer', () => { throw Error('2 !== 1') })
   assert.match(partial.report, /measured the fresh build/)
   assert.match(partial.report, /test:chromium\n\n- closing the viewer · `2 !== 1`\n/)
   assert.doesNotMatch(partial.report, /- passes/)
+  // Logs need a login on GitHub, annotations do not.
+  assert.match(partial.output, /^::error title=test:chromium::.*- closing the viewer · `2 !== 1`/m)
+  assert.match(failed.output, /^::error title=build::/m)
   const { steps, report } = review('')
   assert.match(report, /measured the fresh build/)
   assert.doesNotMatch(report, /失败的用例/)

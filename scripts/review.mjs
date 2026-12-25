@@ -40,6 +40,10 @@ function run(script, { args = [], env = {}, needsSite = false } = {}) {
   if (!ok) process.exitCode = 1
   const list = ok ? '' : readFileSync(failures, 'utf8')
   if (list) failed.push(script + '\n\n' + list)
+  // Reading a log on GitHub needs a login, reading an annotation does not.
+  if (!ok && process.env.GITHUB_ACTIONS) {
+    console.log(`::error title=${script}::` + (list || 'failed').trim().replaceAll('%', '%25').replaceAll('\n', '%0A'))
+  }
   if (result.signal) throw Error(script + ' interrupted by ' + result.signal)
   return ok
 }
