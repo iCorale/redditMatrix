@@ -492,16 +492,23 @@ test('animated transitions reuse the bounded overview without a second large ima
   await page.locator('#card-0 .img').tap()
   await page.waitForSelector('img[data-region-photo].visible')
   await page.emulateMedia({ reducedMotion: 'no-preference' })
-  await page.clock.install()
-  await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now() + 1000)))
+  // Catch the slide inside the page. It may be gone before a second call from here.
+  await page.evaluate(() => {
+    window.slide = new Promise(resolve => {
+      new MutationObserver((_, observer) => {
+        const img = document.querySelector('.page img')
+        if (!img) return
+        observer.disconnect()
+        const { src } = img
+        resolve(img.decode().then(() => ({ src, width: img.naturalWidth })))
+      }).observe(document.querySelector('.overlay'), { childList: true, subtree: true })
+    })
+  })
   await page.keyboard.press('ArrowDown')
-  const slide = page.locator('.page img')
-  await slide.waitFor({ state: 'attached' })
-  assert.match(await slide.getAttribute('src'), /^blob:/)
-  await slide.evaluate(img => img.decode())
-  assert.ok(await slide.evaluate(img => img.naturalWidth < 2048))
-  await page.clock.runFor(600)
-  assert.equal(await slide.count(), 0)
+  const slide = await page.evaluate(() => window.slide)
+  assert.match(slide.src, /^blob:/)
+  assert.ok(slide.width < 2048)
+  await page.locator('.page img').waitFor({ state: 'detached' })
   assert.deepEqual(requests, ['fetch'])
 })
 

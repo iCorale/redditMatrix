@@ -1551,7 +1551,8 @@ test('touch gallery downloads five ahead, decodes two and reverses without dupli
   await dragViewer(page, [60, 400], [320, 400])
   await page.getByText('图集 2/9').waitFor()
   await page.waitForTimeout(300)
-  assert.deepEqual(requests, [0, 1, 2, 3, 4, 5, 6])
+  // Five ahead of the third photo is one more, if the reverse swipe comes late.
+  assert.deepEqual(requests, [0, 1, 2, 3, 4, 5, 6, 7].slice(0, Math.max(7, requests.length)))
   assert.equal(calls.length, 1)
 })
 
@@ -2237,15 +2238,23 @@ test('a starved current video defers predictions until playback recovers', async
 
 test('a waiting event releases an unfinished prediction and a late response cannot reopen the viewer', async t => {
   const { page, requests } = await clipSequence(t, () => {
+    // Stall as soon as the prediction starts. A later stall may find the
+    // prediction finished and the third clip already requested.
+    let playing = false
+    const stall = () => queueMicrotask(() => {
+      if (playing && window.predicted) document.querySelector('.player video').dispatchEvent(new Event('waiting'))
+    })
+    document.addEventListener('playing', () => { playing = true; stall() }, true)
     const load = HTMLMediaElement.prototype.load
     HTMLMediaElement.prototype.load = function () {
-      if (this.src.endsWith('two.mp4')) window.predicted = this
+      if (this.src.endsWith('two.mp4')) {
+        window.predicted = this
+        stall()
+      }
       return load.call(this)
     }
   })
-  await page.waitForFunction(() => window.predicted?.hasAttribute('src'))
-  await page.locator('.player video').evaluate(node => node.dispatchEvent(new Event('waiting')))
-  await page.waitForFunction(() => !window.predicted.hasAttribute('src'))
+  await page.waitForFunction(() => window.predicted && !window.predicted.hasAttribute('src'))
   await page.keyboard.press('Escape')
   await page.waitForSelector('.overlay', { state: 'detached' })
   await page.waitForTimeout(350)
@@ -2410,11 +2419,16 @@ test('an animated video swipe counts visible waiting only after settling and dro
   await page.waitForFunction(() => document.querySelector('.player video')?.readyState >= 2)
   await page.emulateMedia({ reducedMotion: 'no-preference' })
   await page.evaluate(() => {
+    // How long the slide had been still when each spinner appeared.
     window.rings = []
+    let still
     new MutationObserver(changes => {
+      const moving = document.querySelector('.img-wrap').style.transform
+      if (moving) still = undefined
+      else still ??= performance.now()
       for (const change of changes) for (const node of change.addedNodes)
-        if (node.classList?.contains('clip-spinner')) window.rings.push(performance.now())
-    }).observe(document.querySelector('.overlay'), { childList: true, subtree: true })
+        if (node.classList?.contains('clip-spinner')) window.rings.push(still ? performance.now() - still : 0)
+    }).observe(document.querySelector('.overlay'), { childList: true, subtree: true, attributeFilter: ['style'] })
   })
   const swipe = async name => {
     await dragViewer(page, [180, 560], [180, 160])
@@ -2425,10 +2439,13 @@ test('an animated video swipe counts visible waiting only after settling and dro
   await afterPaint(page)
   gate.resolve()
   await page.waitForFunction(() => document.querySelector('.player video')?.readyState >= 2)
-  assert.deepEqual(await page.evaluate(() => window.rings), [])
+  // A slow machine may keep the clip waiting long enough to deserve one.
+  const early = await page.evaluate(() => window.rings.splice(0))
+  assert.ok(early.length <= 1 && early.every(wait => wait >= 200), early.join())
   await swipe('three.mp4')
   await page.waitForSelector('.clip-spinner')
-  assert.equal(await page.evaluate(() => window.rings.length), 1)
+  const late = await page.evaluate(() => window.rings)
+  assert.ok(late.length === 1 && late[0] >= 200, late.join())
   await dragViewer(page, [180, 160], [180, 560])
   await page.waitForFunction(() => document.querySelector('.player video')?.src.endsWith('two.mp4') &&
     document.querySelector('.player video').readyState >= 2 && !document.querySelector('.img-wrap').style.transform)

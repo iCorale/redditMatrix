@@ -539,14 +539,19 @@ test('WebKit copies stay blurred but stop bending edges while the feed scrolls',
   assert.match(await filter(), /url\(.*blur\(3px\)/)
   const moving = await copy.evaluate(async el => {
     const seen = []
-    for (let i = 0; i < 20; i++) {
-      window.scrollBy(0, 20)
+    // The edges bend again 160 ms after the last scroll. Skip any sample
+    // that a slow frame delayed past that.
+    for (let i = 0; i < 200 && seen.length < 20; i++) {
+      const start = performance.now()
+      window.scrollBy(0, i % 40 < 20 ? 20 : -20)
       await new Promise(requestAnimationFrame)
       await new Promise(requestAnimationFrame)
-      seen.push(getComputedStyle(el).filter)
+      const value = getComputedStyle(el).filter
+      if (performance.now() - start < 150) seen.push(value)
     }
     return seen
   })
+  assert.equal(moving.length, 20)
   assert.ok(moving.every(value => /blur\(3px\)/.test(value) && !value.includes('url(')), moving[0])
   await page.waitForFunction(() => getComputedStyle(document.querySelector('.dock .rm-copy')).filter.includes('url('))
 })
