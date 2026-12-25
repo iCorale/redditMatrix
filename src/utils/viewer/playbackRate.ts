@@ -3,8 +3,10 @@ export type Media = HTMLVideoElement & { audioTracks?: ArrayLike<AudioTrack> }
 
 // Safari uses one audio algorithm at exactly 1× and another at every other
 // speed. Swapping them while playing jumps back to a keyframe and stops the
-// clock, so normal speed stays just off 1×. Only Safari exposes audioTracks.
-export const safari = typeof HTMLMediaElement !== 'undefined' && 'audioTracks' in HTMLMediaElement.prototype
+// clock, so normal speed stays just off 1×. Only WebKit exposes audioTracks.
+// Its Linux port unmutes a video at any speed but 1×, so leave that one alone.
+export const safari = typeof HTMLMediaElement !== 'undefined' && 'audioTracks' in HTMLMediaElement.prototype &&
+  !navigator.platform.startsWith('Linux')
 export const mediaRate = (rate: number) => safari && rate === 1 ? 1.001 : rate
 
 // Safari also freezes the picture for up to 0.3s to restart audible sound at

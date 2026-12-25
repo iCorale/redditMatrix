@@ -696,10 +696,6 @@ async function tonePlayer(t, sound, gate, measure = false) {
         super(...args)
         window.contexts.push(this)
       }
-      async decodeAudioData(...args) {
-        try { return await super.decodeAudioData(...args) }
-        catch (error) { window.decodeFailure = error.name; throw error }
-      }
     }
     window.AudioWorkletNode = class extends AudioWorkletNode {
       constructor(...args) {
@@ -723,24 +719,21 @@ async function tonePlayer(t, sound, gate, measure = false) {
   return page
 }
 
-async function audioReady(page, count = 1) {
-  await page.waitForFunction(n => window.readyAudio >= n || window.decodeFailure, count)
-  const failure = await page.evaluate(() => window.decodeFailure)
-  if (failure) {
-    assert.equal(process.platform, 'linux')
-    assert.equal(failure, 'EncodingError')
-  }
-  return !failure
-}
+// The Linux port of WebKit is not Safari: it unmutes a video by itself at
+// any speed but 1×, so the app leaves its sound and normal speed alone.
+const linux = process.env.MATRIX_BROWSER === 'webkit' && process.platform === 'linux'
+const safari = process.env.MATRIX_BROWSER === 'webkit' && !linux
+
+const audioReady = (page, count = 1) => page.waitForFunction(n => window.readyAudio >= n, count)
 
 for (const sound of [false, true]) test('speed changes never rewind or stall a playing clip, sound=' + sound, async t => {
   const page = await tonePlayer(t, sound)
   const video = page.locator('video')
   const reach = time => page.waitForFunction(time => document.querySelector('video')?.currentTime > time, time)
   await reach(1)
-  const safari = await video.evaluate(node => 'audioTracks' in node)
-  const prepared = safari && sound && await audioReady(page)
-  assert.equal(await page.evaluate(() => window.contexts.length), safari && sound ? 1 : 0)
+  const prepared = safari && sound
+  if (prepared) await audioReady(page)
+  assert.equal(await page.evaluate(() => window.contexts.length), prepared ? 1 : 0)
   if (safari) assert.ok(await video.evaluate(node => node.audioTracks.length && node.audioTracks[0].enabled))
   await video.evaluate(node => {
     window.rewind = 0
@@ -761,7 +754,7 @@ for (const sound of [false, true]) test('speed changes never rewind or stall a p
     await page.waitForFunction(rate => Math.abs(document.querySelector('video').playbackRate - rate) < 0.01, rate)
     await reach(await video.evaluate(node => node.currentTime) + 0.6)
     assert.deepEqual(await video.evaluate(node => [node.muted, [...node.audioTracks ?? []].every(track => track.enabled)]),
-      [!sound || prepared, !prepared])
+      [(!sound && !linux) || prepared, !prepared])
     if (prepared) assert.ok(await video.evaluate(node => [...node.audioTracks].every(track => !track.enabled)))
   }
   const panel = page.locator('.video-gestures')
@@ -784,11 +777,11 @@ for (const sound of [false, true]) test('speed changes never rewind or stall a p
 })
 
 test('Safari keeps the soundtrack through pause, a scrub and a loop, and resets it on mute and a locked swipe',
-  { skip: process.env.MATRIX_BROWSER !== 'webkit' }, async t => {
+  { skip: !safari }, async t => {
     const page = await tonePlayer(t, true, undefined, true)
     const video = page.locator('video')
     const rate = page.getByLabel('播放速度')
-    const prepared = await audioReady(page)
+    await audioReady(page)
     const native = () => page.waitForFunction(() => {
       const v = document.querySelector('video')
       return v && !v.paused && !v.muted && v.audioTracks[0]?.enabled && v.currentTime > 0
@@ -796,7 +789,6 @@ test('Safari keeps the soundtrack through pause, a scrub and a loop, and resets 
     await native()
     await rate.selectOption({ label: '1.5×' })
     await page.waitForFunction(() => document.querySelector('video').playbackRate === 1.5)
-    if (!prepared) return native()
     await page.getByRole('button', { name: '暂停' }).tap()
     await page.waitForFunction(() => window.following === false)
     assert.equal(await video.evaluate(v => v.muted && v.paused && !v.audioTracks[0].enabled), true)
@@ -853,23 +845,23 @@ test('Safari keeps the soundtrack through pause, a scrub and a loop, and resets 
   })
 
 test('Safari returns to audible native playback on processor failure',
-  { skip: process.env.MATRIX_BROWSER !== 'webkit' }, async t => {
+  { skip: !safari }, async t => {
     const page = await tonePlayer(t, true)
-    const prepared = await audioReady(page)
+    await audioReady(page)
     await page.getByLabel('播放速度').selectOption({ label: '1.5×' })
     await page.waitForFunction(() => document.querySelector('video').playbackRate === 1.5)
-    const time = await page.locator('video').evaluate((v, prepared) => {
-      if (prepared && v.muted && !v.audioTracks[0].enabled) window.processor.dispatchEvent(new Event('processorerror'))
+    const time = await page.locator('video').evaluate(v => {
+      if (v.muted && !v.audioTracks[0].enabled) window.processor.dispatchEvent(new Event('processorerror'))
       return v.currentTime
-    }, prepared)
-    await page.waitForFunction(({ time, prepared }) => {
+    })
+    await page.waitForFunction(time => {
       const v = document.querySelector('video')
-      return (!prepared || window.disposed) && v.currentTime > time + 0.3 && !v.muted && v.audioTracks[0].enabled
-    }, { time, prepared })
+      return window.disposed && v.currentTime > time + 0.3 && !v.muted && v.audioTracks[0].enabled
+    }, time)
   })
 
 test('Safari falls back during a slow download and can take over on release',
-  { skip: process.env.MATRIX_BROWSER !== 'webkit' }, async t => {
+  { skip: !safari }, async t => {
     const { promise, resolve } = Promise.withResolvers()
     const page = await tonePlayer(t, true, promise)
     const video = page.locator('video')
@@ -880,10 +872,10 @@ test('Safari falls back during a slow download and can take over on release',
     await page.waitForFunction(() => document.querySelector('video').playbackRate === 2)
     assert.equal(await video.evaluate(v => !v.muted && v.audioTracks[0].enabled), true)
     resolve()
-    const prepared = await audioReady(page)
+    await audioReady(page)
     await panel.dispatchEvent('touchend', { changedTouches: touches })
     await page.waitForFunction(() => Math.abs(document.querySelector('video').playbackRate - 1) < 0.01)
-    assert.deepEqual(await video.evaluate(v => [v.muted, v.audioTracks[0].enabled]), [prepared, !prepared])
+    assert.deepEqual(await video.evaluate(v => [v.muted, v.audioTracks[0].enabled]), [true, false])
   })
 
 test('both edge jumps skip intervening media and release images and video posters', async t => {

@@ -20,6 +20,7 @@ class Video extends EventTarget {
 
 before(async () => {
   globalThis.HTMLMediaElement = class { get audioTracks() { return [] } }
+  Object.defineProperty(navigator, 'platform', { value: 'iPhone', configurable: true })
   server = await createModuleServer()
   const load = name => server.ssrLoadModule('/src/utils/viewer/' + name + '.ts')
   ;({ createRateSwitch, mediaRate } = await load('playbackRate'))
