@@ -53,7 +53,7 @@ export type SoundEvent = { type: 'prepare' | 'ready' | 'change' | 'jump'; reason
 // Each audible source owns its requests, messages and pending speed. A
 // promoted or reused element starts a fresh lifetime even for the same URL.
 export function createSoundtrack(video: Media, audio: AudioSession, speed: ReturnType<typeof createRateSwitch>,
-  reserve: (busy: boolean) => void, measure?: (event: SoundEvent) => void) {
+  nextVideo: () => HTMLVideoElement | undefined, measure?: (event: SoundEvent) => void) {
   audio.activate()
   const controller = new AbortController()
   const { signal } = controller
@@ -70,6 +70,10 @@ export function createSoundtrack(video: Media, audio: AudioSession, speed: Retur
   let large = 0
   let pending: number | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
+  let check: ReturnType<typeof setTimeout> | undefined
+  let deadline: ReturnType<typeof setTimeout> | undefined
+  let idle: { video: HTMLVideoElement; since: number } | undefined
+  let expired = false
   let watchdog: ReturnType<typeof setTimeout> | undefined
   let silenced: { enabled: boolean }[] = []
 
@@ -83,7 +87,8 @@ export function createSoundtrack(video: Media, audio: AudioSession, speed: Retur
     controller.abort()
     clearTimeout(timer)
     clearTimeout(watchdog)
-    reserve(false)
+    clearTimeout(check)
+    clearTimeout(deadline)
     // A live worklet needs its last render block to fade out.
     if (node) {
       node.onprocessorerror = node.port.onmessage = null
@@ -152,15 +157,40 @@ export function createSoundtrack(video: Media, audio: AudioSession, speed: Retur
     }
   }
 
+  function schedule() {
+    // The same event can give watchPlayback enough buffer to create or
+    // upgrade the neighbour. Check after all its listeners have run.
+    if (!context && running && video.audioTracks?.length) check ??= setTimeout(prepare, 0)
+  }
+
   function prepare() {
+    check = undefined
     if (signal.aborted || context || !video.audioTracks?.length || !(video.duration > 0)) return
     if (video.duration > MAX_SECONDS) return fail('超限')
     if (!audio.context || video.paused || video.seeking) return
-    // Reserve bandwidth before the scheduler sees loadeddata, but wait for
-    // actual playback before fetching. Empty ranges need an advancing clock.
-    reserve(true)
     if (!running || video.readyState < 3) return
-    if (video.buffered.length ? playableSeconds(video) < 2 : video.readyState < 4 || video.currentTime <= startTime) return
+    if (video.buffered.length ? playableSeconds(video) < 2 : video.readyState < 4 || video.currentTime <= startTime) {
+      idle = undefined
+      return
+    }
+    const next = nextVideo()
+    if (!expired && next && !next.error && next.readyState < 4) {
+      // WebKit selects the source asynchronously and can still report
+      // metadata's IDLE just after the upgrade to auto.
+      if (next.networkState !== 1 || next.preload !== 'auto') idle = undefined
+      else if (idle?.video !== next) idle = { video: next, since: performance.now() }
+      // Some iOS players never leave NETWORK_LOADING. Recheck playback
+      // at the deadline even if the video has stopped sending timeupdates.
+      deadline ??= setTimeout(() => {
+        expired = true
+        deadline = undefined
+        prepare()
+      }, 6000)
+      if (!idle || performance.now() - idle.since < 500) return
+    }
+    idle = undefined
+    clearTimeout(deadline)
+    deadline = undefined
     context = audio.context
     context.addEventListener('statechange', () => sync(), { signal })
     measure?.({ type: 'prepare' })
@@ -175,7 +205,6 @@ export function createSoundtrack(video: Media, audio: AudioSession, speed: Retur
         audio.load(workletUrl).catch(error => { reason = '处理器失败'; throw error })
       ])
       if (signal.aborted) return
-      reserve(false)
       reason = '解码失败'
       const buffer = await context.decodeAudioData(bytes)
       if (signal.aborted) return
@@ -199,21 +228,21 @@ export function createSoundtrack(video: Media, audio: AudioSession, speed: Retur
 
   function resume() {
     running = !video.paused && !video.seeking && video.readyState >= 3
-    prepare()
+    schedule()
     sync()
   }
   for (const event of ['playing', 'seeked', 'timeupdate']) video.addEventListener(event, resume, { signal })
   for (const event of ['waiting', 'pause', 'seeking', 'ended']) video.addEventListener(event, () => {
     if (event === 'pause' && !video.paused) return
     running = false
-    if (!context) reserve(false)
+    idle = undefined
     sync()
   }, { signal })
-  for (const event of ['loadedmetadata', 'loadeddata', 'progress']) video.addEventListener(event, prepare, { signal })
+  for (const event of ['loadedmetadata', 'loadeddata', 'progress']) video.addEventListener(event, schedule, { signal })
   video.addEventListener('ratechange', () => {
     if (ready && !ours) node?.port.postMessage({ type: 'rate', rate: video.playbackRate })
   }, { signal })
-  prepare()
+  schedule()
 
   function apply(rate: number) {
     speed.set(video, rate)
@@ -229,7 +258,8 @@ export function createSoundtrack(video: Media, audio: AudioSession, speed: Retur
     if (!ours) {
       if (same) return speed.settle()
       if (!ready || !following || context.state !== 'running') {
-        measure?.({ type: 'change', reason: failure || (audio.context?.state !== 'running' ? '音频未运行' : '未备好') })
+        const reason = deadline !== undefined ? '等下一条' : '未备好'
+        measure?.({ type: 'change', reason: failure || (audio.context?.state !== 'running' ? '音频未运行' : reason) })
         return speed.set(video, rate)
       }
       ours = true

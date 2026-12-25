@@ -3,7 +3,7 @@ import { after, before, test } from 'node:test'
 import { setImmediate as flush } from 'node:timers/promises'
 import { createModuleServer } from './support/modules.mjs'
 
-let server, createSoundtrack, createRateSwitch, createAudioSession, mediaRate
+let server, createSoundtrack, createRateSwitch, createAudioSession, mediaRate, watchPlayback
 class Video extends EventTarget {
   audioTracks = [{ enabled: true }]
   src = 'https://media.redgifs.com/Test.mp4?a=b'
@@ -24,6 +24,7 @@ before(async () => {
   server = await createModuleServer()
   const load = name => server.ssrLoadModule('/src/utils/viewer/' + name + '.ts')
   ;({ createRateSwitch, mediaRate } = await load('playbackRate'))
+  ;({ watchPlayback } = await load('clipQueue'))
   ;({ createAudioSession } = await load('audioSession'))
   ;({ createSoundtrack } = await load('soundtrack'))
 })
@@ -67,11 +68,12 @@ function setup(t, options = {}) {
   }
   const session = createAudioSession()
   session.activate()
-  const track = createSoundtrack(video, session, createRateSwitch(), () => {}, e => events.push(e))
+  const track = createSoundtrack(video, session, createRateSwitch(), options.nextVideo ?? (() => undefined), e => events.push(e))
   t.after(() => { track.dispose(true); session.close() })
   const receive = data => nodes.at(-1).port.onmessage({ data })
-  const ready = async () => { await flush(); receive({ type: 'ready' }) }
+  const ready = async () => { t.mock.timers.tick(0); await flush(); receive({ type: 'ready' }) }
   video.emit('playing')
+  t.mock.timers.tick(0)
   return { video, track, session, ctx: session.context, messages, events, requests, nodes, ramps, receive, ready }
 }
 
@@ -216,6 +218,7 @@ test('waiting and thin buffers postpone the request even as more bytes arrive', 
   video.emit('progress')
   assert.equal(requests.length, 0)
   video.emit('playing')
+  t.mock.timers.tick(0)
   await flush()
   assert.deepEqual(requests.map(r => r.url), [video.src])
 })
@@ -278,8 +281,9 @@ test('enabling sound with a late response from the same URL cannot revive an aba
   track.dispose(false)
   assert.ok(requests[0].signal.aborted && video.muted)
   video.muted = false
-  const next = createSoundtrack(video, session, createRateSwitch(), () => {})
+  const next = createSoundtrack(video, session, createRateSwitch(), () => undefined)
   t.after(() => next.dispose(true))
+  t.mock.timers.tick(0)
   resolve(new Response('only the live reader can consume this body'))
   await flush()
   assert.equal(nodes.length, 1)
@@ -329,7 +333,7 @@ test('a new audible source resumes the unlocked context without a gesture after 
   assert.equal(video.muted, false)
   track.dispose(true)
   const next = new Video()
-  const nextTrack = createSoundtrack(next, session, createRateSwitch(), () => {})
+  const nextTrack = createSoundtrack(next, session, createRateSwitch(), () => undefined)
   t.after(() => nextTrack.dispose(true))
   assert.equal(ctx.state, 'running')
   await ready()
@@ -368,4 +372,122 @@ for (const error of [false, true]) test('only a failed processor disconnects bef
   else track.dispose(false)
   assert.equal(!!node.disconnected, error)
   assert.equal(!!node.gain.disconnected, error)
+})
+
+test('the 2s crossing gives a later playback observer the first request and reports the wait', t => {
+  let end = 1.2, next
+  const { video, track, requests, events } = setup(t, {
+    video: { playbackRate: 1.5, buffered: { length: 1, start: () => 0, end: () => end } },
+    nextVideo: () => next
+  })
+  const stop = watchPlayback(video, level => {
+    if (level === 'healthy') next ??= { networkState: 2, readyState: 3 }
+  })
+  t.after(stop)
+  t.mock.timers.tick(7000)
+  assert.equal(requests.length, 0)
+  end = 4
+  video.emit('progress')
+  t.mock.timers.tick(0)
+  assert.ok(next)
+  assert.equal(requests.length, 0)
+  track.set(2)
+  assert.equal(events.at(-1).reason, '等下一条')
+  t.mock.timers.tick(100)
+  end = 6
+  next.readyState = 4
+  video.emit('timeupdate')
+  t.mock.timers.tick(0)
+  assert.equal(requests.length, 1)
+  next = { networkState: 2, readyState: 0 }
+  video.emit('progress')
+  track.set(1)
+  assert.equal(events.at(-1).reason, '未备好')
+  t.mock.timers.tick(6000)
+  assert.equal(requests.length, 1)
+  assert.equal(requests[0].signal.aborted, false)
+  track.dispose(true)
+  assert.equal(requests[0].signal.aborted, true)
+})
+
+for (const next of [undefined, { networkState: 2, readyState: 4 }, { networkState: 2, readyState: 0, error: {} }])
+  test('absent, ready or failed neighbour lets audio start immediately: ' + JSON.stringify(next), t => {
+    const { requests } = setup(t, { nextVideo: () => next })
+    assert.equal(requests.length, 1)
+  })
+
+for (const networkState of [0, 3]) test('audio waits while the neighbour selects a source, state=' + networkState, t => {
+  const next = { networkState, readyState: 0, preload: 'auto' }
+  const { video, requests } = setup(t, { nextVideo: () => next })
+  assert.equal(requests.length, 0)
+  next.networkState = 2
+  video.emit('progress')
+  t.mock.timers.tick(5999)
+  assert.equal(requests.length, 0)
+  t.mock.timers.tick(1)
+  assert.equal(requests.length, 1)
+})
+
+for (const change of ['loading', 'metadata', 'replacement']) test('auto needs 500ms of uninterrupted idle after ' + change, t => {
+  let now = 0
+  t.mock.method(performance, 'now', () => now)
+  let next = { networkState: 1, readyState: 1, preload: 'metadata' }
+  const { video, requests } = setup(t, { nextVideo: () => next })
+  function check(ms) {
+    now += ms
+    t.mock.timers.tick(ms)
+    video.emit('timeupdate')
+    t.mock.timers.tick(0)
+    return requests.length
+  }
+  assert.equal(check(600), 0)
+  next.preload = 'auto'
+  assert.equal(check(0), 0)
+  assert.equal(check(499), 0)
+  if (change === 'replacement') next = { ...next }
+  else if (change === 'loading') next.networkState = 2
+  else next.preload = 'metadata'
+  assert.equal(check(1), 0)
+  next.networkState = 1
+  next.preload = 'auto'
+  assert.equal(check(0), 0)
+  assert.equal(check(499), 0)
+  assert.equal(check(1), 1)
+})
+
+const loading = () => ({ networkState: 2, readyState: 3 })
+
+test('the six second deadline starts at eligibility and repeated progress does not extend it', t => {
+  const { video, requests } = setup(t, { nextVideo: loading, video: { readyState: 2 } })
+  t.mock.timers.tick(8000)
+  video.readyState = 4
+  video.emit('playing')
+  t.mock.timers.tick(0)
+  t.mock.timers.tick(3000)
+  video.emit('progress')
+  t.mock.timers.tick(2999)
+  assert.equal(requests.length, 0)
+  t.mock.timers.tick(1)
+  assert.equal(requests.length, 1)
+})
+
+for (const leaving of [true, false]) test('leaving or muting cancels the next video deadline, leaving=' + leaving, t => {
+  const { track, requests } = setup(t, { nextVideo: loading })
+  t.mock.timers.tick(5999)
+  track.dispose(leaving)
+  t.mock.timers.tick(1000)
+  assert.equal(requests.length, 0)
+})
+
+for (const event of ['pause', 'waiting']) test('deadline cannot start audio during ' + event, t => {
+  const { video, requests } = setup(t, { nextVideo: loading })
+  t.mock.timers.tick(5999)
+  if (event === 'pause') video.pause()
+  else video.emit(event)
+  t.mock.timers.tick(1)
+  assert.equal(requests.length, 0)
+  video.paused = false
+  video.emit('playing')
+  t.mock.timers.tick(0)
+  assert.equal(requests.length, 1)
 })

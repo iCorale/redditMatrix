@@ -389,7 +389,6 @@
   $effect(() => {
     scheduler.sync({
       window: windowMedia, active: viewerActive, settled, dragging: draggingPost, swipe: swipeTarget,
-      soundtrack: player?.status.preparingSound,
       sound: soundOn, unplayable: lookupFailed, failed: videoError,
       photoAvailable: !!photo && photo.kind !== 'error',
       ready: embedUrl ? !!player?.status.decoded : imgLoaded,
@@ -989,7 +988,7 @@
     <div class="media-layer" class:concealed={concealVideo}
       style:top={(pager.verticalOffset ?? 0) + 'px'}
       style:bottom={-(pager.verticalOffset ?? 0) + 'px'}>
-      <VideoPlayer {audio} measure={diagnostics?.sound} host={hosts[activeSlot]} bind:this={player} ondenied={restoreSoundPlayer} {promoted} {soundOn} {rateLocked} rate={rateLocked ? 2 : rate}
+      <VideoPlayer {audio} nextVideo={scheduler.nextVideo} measure={diagnostics?.sound} host={hosts[activeSlot]} bind:this={player} ondenied={restoreSoundPlayer} {promoted} {soundOn} {rateLocked} rate={rateLocked ? 2 : rate}
         {videoUrl} {current} currentIndex={offset + postIndex} count={offset + catalog.count} {done}
         aspectWidth={current?.width ?? 0}
         aspectHeight={current?.height ?? 0}

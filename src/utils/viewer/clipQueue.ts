@@ -112,8 +112,7 @@ export function createClipQueue(show: (frame?: ClipFrame) => void, ready: (id?: 
     ready()
   }
 
-  function sync(next?: Post, extra?: Post, budget?: PlaybackBudget | 'pending' | 'swipe',
-    spare = false, rapid = false, defer = false) {
+  function sync(next?: Post, extra?: Post, budget?: PlaybackBudget | 'pending' | 'swipe', spare = false, rapid = false) {
     const src = clipSource(next)
     if (!src || !next) {
       // An uncommitted drag over a poster cannot take a player.
@@ -130,14 +129,9 @@ export function createClipQueue(show: (frame?: ClipFrame) => void, ready: (id?: 
       const previous = near
       const swap = far?.id === id && far.src === src && !far.node.error
       near = swap ? far : claim(id, src)
-      if (swap) far = undefined
+      if (!swap) release(far)
       borrowed = budget === 'swipe' && !!previous && previous.id !== id && !previous.node.error
-      // A stall may have evicted only the neighbour. Check the distant
-      // slot against its own target below when the neighbour restarts.
-      if (borrowed || !defer) {
-        release(far)
-        far = borrowed ? previous : undefined
-      }
+      far = borrowed ? previous : undefined
       if (!borrowed) release(previous)
       show(near?.frame)
       ready()
@@ -146,14 +140,9 @@ export function createClipQueue(show: (frame?: ClipFrame) => void, ready: (id?: 
     // A fast second swipe may arrive before the promoted player has a
     // first frame. After repeated fast moves only, refill up to two
     // metadata slots so the requests do not start at the next release.
-    if (budget === 'pending' && !near && !rapid) {
-      if (!defer) clear()
-      return
-    }
+    if (budget === 'pending' && !near && !rapid) return clear()
     const healthy = budget === 'healthy' || budget === 'swipe' || budget === 'pending'
-    // During soundtrack preparation keep matching requests available for
-    // promotion, without starting or upgrading a distant download.
-    const second = (healthy || defer) && clipSource(extra)
+    const second = healthy && clipSource(extra)
     if (far && !borrowed && (far.id !== extra?.id || far.src !== second || !second)) {
       release(far)
       far = undefined
@@ -186,7 +175,7 @@ export function createClipQueue(show: (frame?: ClipFrame) => void, ready: (id?: 
       if (distant.preload !== hint) distant.preload = hint
     }
     const predict = () => {
-      if (defer || !active || !extra || !second || borrowed || node.error) return
+      if (!active || !extra || !second || borrowed || node.error) return
       if (budget === 'pending' && !rapid) return
       far ??= createSlot(extra.id, second, 'metadata')
       fill()
@@ -203,7 +192,7 @@ export function createClipQueue(show: (frame?: ClipFrame) => void, ready: (id?: 
     // Give the nearer request a head start. With ample playback in
     // reserve a slow response must not block the next quick swipe.
     if (rapid && (spare || budget === 'pending')) predict()
-    const lead = !defer && spare && second && !far ? setTimeout(predict, 100) : undefined
+    const lead = spare && second && !far ? setTimeout(predict, 100) : undefined
     let reported = false
     const observe = () => {
       if (!active || node.error) return
@@ -272,5 +261,5 @@ export function createClipQueue(show: (frame?: ClipFrame) => void, ready: (id?: 
   function prepared(item: Post) {
     return near?.id === item.id && !near.node.error && near.src === clipSource(item)
   }
-  return { sync, plan, prepared, take, clear }
+  return { sync, plan, prepared, take, clear, nextVideo: () => near?.node }
 }

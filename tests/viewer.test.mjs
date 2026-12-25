@@ -939,65 +939,50 @@ test('sound readiness, fallback reasons and corrections survive a copied video r
   assert.match(report, /声音未备 降级 2\/2（超限 2） 硬跳 1/)
 })
 
-test('sound preparation defers distant video predictions only', async t => {
-  const { nodes, posts, view, scheduler, input } = await schedulerFixture(t)
-  input.window = view(posts)
-  scheduler.sync({ ...input, soundtrack: true, sound: true })
-  t.mock.timers.tick(500)
-  assert.deepEqual(nodes.map(n => n.src), [posts[2].embedUrl])
-  scheduler.sync({ ...input, soundtrack: false, sound: true })
-  t.mock.timers.tick(100)
-  assert.deepEqual(nodes.map(n => n.src), posts.slice(2).map(p => p.embedUrl))
-  assert.equal(nodes[0].loads, 1)
-  scheduler.clear()
-})
-
-test('audible swipes reuse far and reserve requests through soundtrack preparation', async t => {
-  const { nodes, posts, view, scheduler, input } = await schedulerFixture(t)
-  const media = view(posts)
-  const demand = { ...input, window: media, sound: true }
+for (const sound of [false, true]) test('video predictions run at full depth with ample buffer, sound=' + sound, async t => {
+  const { nodes, posts, view, scheduler, input, player } = await schedulerFixture(t)
+  const demand = { ...input, window: view(posts), sound }
+  let download, track
+  if (sound) {
+    const { createSoundtrack } = await server.ssrLoadModule('/src/utils/viewer/soundtrack.ts')
+    const { createRateSwitch } = await server.ssrLoadModule('/src/utils/viewer/playbackRate.ts')
+    Object.assign(player, { src: posts[1].embedUrl, audioTracks: [{ enabled: true }] })
+    setGlobal(t, 'fetch', (_, { signal }) => {
+      download = signal
+      return new Promise(() => {})
+    })
+    const audio = { activate() {}, context: new EventTarget(), load: async () => {} }
+    track = createSoundtrack(player, audio, createRateSwitch(), scheduler.nextVideo)
+  }
   scheduler.sync(demand)
+  Object.assign(scheduler.nextVideo(), { readyState: 4, buffered: { length: 0 } })
   t.mock.timers.tick(100)
+  assert.equal(!!download, sound)
   const [near, far, reserve] = nodes
   assert.deepEqual(nodes.map(node => node.src), posts.slice(2).map(post => post.embedUrl))
-
-  scheduler.sync({ ...demand, soundtrack: true })
+  assert.deepEqual(nodes.map(node => node.preload), ['auto', 'metadata', 'metadata'])
+  assert.equal(scheduler.nextVideo(), near)
   Object.assign(near, { readyState: 3, currentTime: 0, duration: 10, playbackRate: 1,
     buffered: { length: 1, start: () => 0, end: () => 6 } })
   near.dispatchEvent(new Event('progress'))
-  assert.equal(far.preload, 'metadata')
-  scheduler.sync(demand)
-  t.mock.timers.tick(100)
-  assert.equal(nodes.length, 3)
   assert.equal(far.preload, 'auto')
+  assert.equal(reserve.preload, 'metadata')
+  if (sound) {
+    assert.equal(download.aborted, false)
+    track.dispose(false)
+    assert.equal(download.aborted, true)
+  }
   assert.equal(scheduler.take('c', true), near)
 
   const next = view(posts.slice(1))
   next.travel = { ...next.travel, rapid: true, intent: 'posts' }
-  scheduler.sync({ ...demand, window: next, soundtrack: true })
-  assert.equal(far.preload, 'auto')
-  assert.equal(reserve.src, posts[4].embedUrl)
   scheduler.sync({ ...demand, window: next })
+  assert.equal(scheduler.nextVideo(), far)
   assert.equal(scheduler.take('d', false), far)
-  scheduler.sync({ ...demand, window: view(posts.slice(2)), soundtrack: true })
-  assert.equal(scheduler.take('e', false), reserve)
+  scheduler.sync({ ...demand, window: view(posts.slice(2)) })
+  assert.equal(scheduler.nextVideo(), reserve)
   assert.deepEqual(nodes.map(node => node.loads), [1, 1, 1])
-  scheduler.clear()
-})
-
-test('restarting a stalled neighbour during soundtrack preparation keeps distant requests', async t => {
-  const { nodes, posts, view, scheduler, input, player } = await schedulerFixture(t)
-  const demand = { ...input, window: view(posts), sound: true }
-  scheduler.sync(demand)
-  t.mock.timers.tick(100)
-  const [, far, reserve] = nodes
-  scheduler.sync({ ...demand, soundtrack: true })
   player.dispatchEvent(new Event('waiting'))
-  assert.equal(nodes[0].src, '')
-  player.dispatchEvent(new Event('playing'))
-  assert.equal(nodes[3].src, posts[2].embedUrl)
-  assert.equal(far.src, posts[3].embedUrl)
-  assert.equal(reserve.src, posts[4].embedUrl)
-  assert.equal(scheduler.take('d', false), far)
+  assert.equal(scheduler.nextVideo(), undefined)
   scheduler.clear()
 })

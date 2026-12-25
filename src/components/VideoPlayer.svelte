@@ -27,6 +27,7 @@
     clean: boolean
     controls?: Snippet
     audio: AudioSession
+    nextVideo: () => HTMLVideoElement | undefined
     measure?: (id: string, event: SoundEvent) => void
     soundOn: boolean
     rate: number
@@ -45,7 +46,7 @@
   let {
     current, currentIndex, count, done, promoted, videoUrl, host, aspectWidth = 0, aspectHeight = 0,
     finePointer, hidden, clean,
-    controls, audio, measure, soundOn, rate, rateLocked, onreset, ondenied, onsound, onhold, onlock, ontogglechrome, onbegin, onwake, onreveal
+    controls, audio, nextVideo, measure, soundOn, rate, rateLocked, onreset, ondenied, onsound, onhold, onlock, ontogglechrome, onbegin, onwake, onreveal
   }: Props = $props()
   let timeline = $state.raw<ReturnType<typeof VideoTimeline>>()
   const departures = new WeakSet<HTMLVideoElement>()
@@ -75,7 +76,6 @@
     get boosting() { return hold.active },
     get lockProgress() { return hold.progress },
     get dragging() { return draggingTimeline },
-    get preparingSound() { return preparingSound },
     get blocked() { return blocked },
     get failed() { return videoError }
   }
@@ -124,7 +124,6 @@
   const speed = createRateSwitch()
 
   let soundtrack: ReturnType<typeof createSoundtrack> | undefined
-  let preparingSound = $state(false)
 
   function releaseSound(node: HTMLVideoElement) {
     if (soundtrack) soundtrack.dispose(true)
@@ -149,7 +148,7 @@
     else node.removeAttribute('muted')
     if (safari && enabled && !videoError) {
       const id = current.id, report = measure
-      soundtrack = createSoundtrack(node, audio, speed, busy => { preparingSound = busy },
+      soundtrack = createSoundtrack(node, audio, speed, nextVideo,
         report && (event => report(id, event)))
     }
   }
