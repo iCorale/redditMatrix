@@ -8,14 +8,14 @@
 
 | 场景 | 相关决策 | 主要代码入口 |
 | --- | --- | --- |
-| [A1 首页与搜索](UX.md#a1-首页排序搜索和刷新) | D08、D11、D15、D17、D18、D21、D22、D23、D30 | [首页](../src/pages/index.svelte)、[版块与刷新](../src/pages/r/%5Bsubreddit%5D.svelte)、[搜索](../src/utils/search.ts)、[外观](../src/pages/settings.svelte)、[测量](../src/store/diagnostics.svelte.ts) |
+| [A1 首页与搜索](UX.md#a1-首页排序搜索和刷新) | D08、D11、D15、D17、D18、D21、D22、D23、D30、D32 | [首页](../src/pages/index.svelte)、[版块与刷新](../src/pages/r/%5Bsubreddit%5D.svelte)、[搜索](../src/utils/search.ts)、[外观](../src/pages/settings.svelte)、[测量](../src/store/diagnostics.svelte.ts) |
 | [A2 滚动与跳跃](UX.md#a2-滚动与跳跃) | D01、D04、D09、D12、D16、D21、D22、D30 | [网格](../src/components/Grid.svelte)、[布局](../src/utils/photo/window.ts)、[滚动](../src/utils/feed/scroll.ts)、[跳跃](../src/store/jump.svelte.ts) |
-| [A3 灯箱进出](UX.md#a3-打开与关闭灯箱) | D05、D06、D13、D14、D29、D30 | [会话](../src/components/lightbox/session.svelte.ts)、[开图等待](../src/components/lightbox/openingInput.ts)、[灯箱](../src/components/Lightbox.svelte)、[工具栏](../src/components/lightbox/ViewerToolbar.svelte)、[返回](../src/utils/feed/return.ts) |
-| [A4 图集与换帖](UX.md#a4-图集与换帖) | D05、D09、D12、D13、D14、D16、D26、D30 | [换帖](../src/utils/viewer/pager.svelte.ts)、[手势](../src/utils/viewer/touch.svelte.ts)、[帖子](../src/utils/viewer/posts.ts)、[交互控制器](../src/components/lightbox/controls.svelte.ts) |
-| [A5 原图与缩放](UX.md#a5-原图与缩放) | D01、D02、D12、D14、D24、D30 | [缩放](../src/utils/viewer/photoZoom.svelte.ts)、[节点](../src/components/lightbox/photoStage.svelte.ts)、[绘制](../src/components/PhotoDetail.svelte)、[解码](../src/utils/photo/decode.ts) |
-| [A6 视频与输入焦点](UX.md#a6-视频与输入焦点) | D07、D12、D13、D21、D22、D24、D26、D27、D28、D30、D31 | [来源](../src/components/lightbox/videoLookup.svelte.ts)、[交接](../src/components/lightbox/videoStage.svelte.ts)、[播放](../src/components/VideoPlayer.svelte)、[进度](../src/components/VideoTimeline.svelte)、[调度](../src/utils/viewer/mediaScheduler.ts)、[声音](../src/utils/viewer/soundtrack.ts) |
+| [A3 灯箱进出](UX.md#a3-打开与关闭灯箱) | D05、D06、D13、D14、D29、D30、D32 | [会话](../src/components/lightbox/session.svelte.ts)、[开图等待](../src/components/lightbox/openingInput.ts)、[灯箱](../src/components/Lightbox.svelte)、[工具栏](../src/components/lightbox/ViewerToolbar.svelte)、[返回](../src/utils/feed/return.ts) |
+| [A4 图集与换帖](UX.md#a4-图集与换帖) | D05、D09、D12、D13、D14、D16、D26、D30、D32 | [换帖](../src/utils/viewer/pager.svelte.ts)、[手势](../src/utils/viewer/touch.svelte.ts)、[帖子](../src/utils/viewer/posts.ts)、[交互控制器](../src/components/lightbox/controls.svelte.ts) |
+| [A5 原图与缩放](UX.md#a5-原图与缩放) | D01、D02、D12、D14、D24、D30、D32 | [缩放](../src/utils/viewer/photoZoom.svelte.ts)、[节点](../src/components/lightbox/photoStage.svelte.ts)、[绘制](../src/components/PhotoDetail.svelte)、[解码](../src/utils/photo/decode.ts) |
+| [A6 视频与输入焦点](UX.md#a6-视频与输入焦点) | D07、D12、D13、D21、D22、D24、D26、D27、D28、D30、D31、D32 | [来源](../src/components/lightbox/videoLookup.svelte.ts)、[交接](../src/components/lightbox/videoStage.svelte.ts)、[播放](../src/components/VideoPlayer.svelte)、[进度](../src/components/VideoTimeline.svelte)、[调度](../src/utils/viewer/mediaScheduler.ts)、[声音](../src/utils/viewer/soundtrack.ts) |
 | [A7 翻页与弱网](UX.md#a7-翻页与弱网) | D03、D04、D15、D18 | [请求](../src/store/listing.svelte.ts)、[翻页](../src/utils/feed/paging.ts)、[重试](../src/utils/feed/retry.ts) |
-| [A8 返回与恢复](UX.md#a8-前进后退与恢复) | D06、D08、D09、D10、D17、D19 | [历史](../src/utils/history.ts)、[访问](../src/store/visits.ts)、[存储](../src/store/persistence.ts) |
+| [A8 返回与恢复](UX.md#a8-前进后退与恢复) | D06、D08、D09、D10、D17、D19、D32 | [历史](../src/utils/history.ts)、[访问](../src/store/visits.ts)、[存储](../src/store/persistence.ts) |
 
 ## 场景表
 
@@ -38,6 +38,7 @@
 
 | 场景 | 组合操作与预期 | 验证入口 |
 | --- | --- | --- |
+| A1、A3、A4、A5、A6、A8 | 开图中断再开，图集切图再跨帖，首次失败连试，循环后主动定位，开声回退遇到迟到响应。核对样本归属、筛选后完整复制、返回偏移及清空撤销 | [测量操作](../tests/browser/measurement.test.mjs)、[样本边界](../tests/measurement.test.mjs) |
 | A1、A8 | 搜索清空后遇到保存失败，另一个标签页新增词条。重试和撤销都保留新词。重新打开搜索后用键盘撤销，焦点回到新输入框，撤销期限不延长 | [搜索](../tests/browser/controls.test.mjs)、[计时](../tests/state.test.mjs) |
 | A1、A2、A7 | 短横屏展开时间范围后点相关版块。横滑不触发列表重试，外部滑动收起后键盘首次激活有效。回到网格纵滑只重试一次 | [控件](../tests/browser/controls.test.mjs)、[弱网](../tests/browser/resilience.test.mjs) |
 | A2、A3、A8 | 跳跃后立即反向，网格引导不跟进灯箱。长按卡片松手后再轻点。中段开图旋转后关闭并接管滚动。从搜索草稿或测量报告前进，核对访问、内容与位置 | [跳跃](../tests/browser/web.test.mjs)、[返回](../tests/browser/resilience.test.mjs)、[前进](../tests/browser/navigation.test.mjs) |
@@ -93,6 +94,9 @@ pnpm run review
 | 图集预取与缓存 | `touch gallery downloads five ahead`、`the next warmed JPEG reaches 1:1`、`a promoted gallery neighbour retains` |
 | 1:1 平移 | `reversing a diagonal 1:1 pan`、`a diagonal pan without a JPEG row index`、`EXIF rotation survives JPEG pans` |
 | 换帖测量 | `the feed controls measurement`、`measurement stays compact`、`ordinary lightbox skips measurement code` |
+| 测量控件 | `measurement sheet has no accent`、`measurement actions use`、`report filters share`、`a disabled copy target`、`the desktop idle timeout`、`large text keeps report` |
+| 计时与分组 | `measured time includes`、`retry recovery leaves`、`a native video loop`、`deferred permission denial`、`report separates a gallery` |
+| 深度诊断 | `deep mode records cancellation`、`deep mode observes a real swipe`、`deep clear detaches`、`deep report tracks` |
 
 ## 需要人看的部分
 
@@ -125,6 +129,7 @@ pnpm run review
 - 接管后拖动、取消、暂停再播，听一次循环接缝。锁速后上下换帖，经过图片再回视频，旧帖不漏声，新帖能出声。关声再开也要有声。
 - 拨到静音键开启再试听。锁屏解锁、接听来电再返回，恢复播放后确认有声、音画同步。
 - 用 320px 窄屏、放大字号和横屏安全区检查文字是否被裁。
+- 深度诊断下延迟开图、取消、重新进入、变速和返回，对照录屏核对首画面、回退与偏移。重复同一组操作并关闭测量，比较手感、发热和内存。
 - 从主屏幕打开，再用 Safari 横屏，逐页看首页、设置、网格、搜索和灯箱，按钮和文字不被刘海或底部横条挡住。浅色模式下打开灯箱，看状态栏那一条会不会留浅色。
 
 无法接触真机时，把这些列为未验证。DOM、堆内存和对象 URL 数量不能证明真机内存安全。

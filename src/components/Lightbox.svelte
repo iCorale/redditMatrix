@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, onMount } from 'svelte'
+  import { onDestroy, onMount, untrack } from 'svelte'
   import { on } from 'svelte/events'
 
   import Lock from '~icons/mdi/lock'
@@ -11,6 +11,8 @@
   import { safari } from '@utils/viewer/playbackRate'
   import { createMediaScheduler } from '@utils/viewer/mediaScheduler'
   import { createVideoStage } from './lightbox/videoStage.svelte'
+  import type { DeepVisit } from '@utils/viewer/deepVisit'
+  import type { SwitchInput } from '@utils/viewer/diagnostics'
   import { createVideoLookup } from './lightbox/videoLookup.svelte'
   import { advance, mediaWindow, type Travel } from '@utils/viewer/window'
   import { guardMediaTouch, releaseImage } from '@utils/actions'
@@ -36,6 +38,7 @@
   interface Props {
     clipboard: ClipboardSession
     audio: AudioSession
+    visit?: DeepVisit
     tools?: typeof import('./lightbox/diagnosticTools')
     catalog: PostIndex
     opened: ReadonlyMap<string, string>
@@ -49,10 +52,13 @@
   }
 
   let {
-    clipboard, audio, tools, catalog, opened, offset, currentIndex, onindexchange,
+    clipboard, audio, tools, visit: providedVisit, catalog, opened, offset, currentIndex, onindexchange,
     phase, busy, onedge, onclose
   }: Props = $props()
 
+  // The closing overlay and its successor can briefly coexist during a
+  // history traversal. Keep each attachment bound to its own visit.
+  const visit = untrack(() => providedVisit)
   const done = $derived(phase === 'ended')
   const posts = $derived(catalog.media)
   const postIndex = $derived(catalog.postOf[currentIndex])
@@ -81,7 +87,7 @@
   let detailView = $state.raw<ReturnType<typeof PhotoDetail>>()
   let detailFailed = $state(false)
   let pageVisible = $state(!document.hidden)
-  const photos = createPhotoStage(photoDisplayError)
+  const photos = createPhotoStage(photoDisplayError, visit?.summary)
   const { trackBox, trackImage, mountImage } = photos
   const photoBox = $derived(photos.box(current?.id))
   const surface = $derived(photos.surface(current?.id))
@@ -154,8 +160,8 @@
 
   const wheel = createWheel({
     markGesture,
-    image: dir => shiftImage(dir, true),
-    post: shiftPost
+    image: dir => shiftImage(dir, 'wheel'),
+    post: dir => shiftPost(dir, 'wheel')
   })
   function markGesture() {
     ignoreClickUntil = performance.now() + 400
@@ -188,40 +194,49 @@
     event.stopPropagation()
   }
 
-  function go(index: number, animateVideo: boolean) {
+  function go(index: number, animateVideo: boolean, input: SwitchInput) {
     const previous = currentIndex
     const previousPost = postIndex
     const wasReady = !!player?.status.ready
     // A closing session can reject a move. Its keyed image then stays
     // mounted and will never fire another load event.
+    const start = import.meta.env.DEV || diagnostics ? performance.now() : 0
     if (!onindexchange(index)) return false
+    visit?.switched()
     if (catalog.postOf[index] !== previousPost) hints.leavePost()
     const leaving = posts[previous]
     const target = posts[index]
+    const postDelta = catalog.postOf[index] - previousPost
     const transfer = stage.switchTo(leaving, target, animateVideo, wasReady, scheduler.take)
     const video = !!target.embedUrl
     const prepared = video ? !!transfer && transfer.readyState >= 2 : !!photos.surface(target.id)?.loaded
-    if (import.meta.env.DEV || diagnostics) handoff = { id: target.id, at: performance.now(), prepared, video }
-    if (tools && diagnostics) diagnostics.begin(target.id, tools.handover(target, {
+    if (import.meta.env.DEV || diagnostics) handoff = { id: target.id, at: start, prepared, video }
+    if (tools && diagnostics) diagnostics.begin(target.id, start, {
+      scope: postDelta ? 'post' : 'gallery', input,
+      direction: (postDelta || index - previous) > 0 ? 'next' : 'previous',
+      from: leaving.embedUrl ? 'video' : 'image',
+      viewport: `${viewW}×${viewH}@${pixelRatio}`
+    }, tools.handover(target, start, {
       prepared, node: transfer, visible: video ? !!incoming || paintedPoster(target.id) : prepared
     }))
-    travel = advance(travel, previous, index, catalog.postOf[index] - previousPost)
+    travel = advance(travel, previous, index, postDelta)
     controls.changed(video)
     zoomOut()
     return true
   }
 
-  function shiftImage(dir: -1 | 1, wheel = false) {
-    touch.step('x', dir, wheel)
+  function shiftImage(dir: -1 | 1, input: SwitchInput = 'button') {
+    touch.step('x', dir, input)
   }
 
-  function shiftPost(dir: -1 | 1) {
-    touch.step('y', dir)
+  function shiftPost(dir: -1 | 1, input: SwitchInput = 'button') {
+    touch.step('y', dir, input)
   }
 
   let pixelRatio = $state(1)
   let scrollContainer = $state.raw<HTMLDivElement>()
   const view = {
+    visit,
     get image() { return imgEl },
     get box() { return photoBox },
     get viewport() { return scrollContainer },
@@ -281,6 +296,7 @@
   const nativeVideo = $derived(!!embedUrl && !lookupFailed)
   const waitingVideo = $derived(nativeVideo && !videoError && !player?.status.ready)
   const stage = createVideoStage({
+    resources: visit?.summary,
     get id() { return current.id },
     get player() { return player },
     get sound() { return soundOn },
@@ -290,7 +306,7 @@
     revealed(id) { diagnostics?.mark(id, 'revealed') }
   })
   const { slot: activeSlot, departing, promoted, incoming, veiled } = $derived(stage)
-  const scheduler = createMediaScheduler(stage.warm, () => { knownClips++ })
+  const scheduler = createMediaScheduler(stage.warm, () => { knownClips++ }, visit?.summary)
   onDestroy(scheduler.clear)
   $effect(() => {
     if (!nativeVideo || !audible || videoError) audio.suspend()
@@ -352,19 +368,28 @@
     return () => clearTimeout(timer)
   })
 
+  if (visit) {
+    $effect(() => {
+      if (lookupFailed || videoError || photo?.kind === 'error') visit.firstFrame(true, false)
+      else if (embedUrl ? player?.status.ready : imgLoaded)
+        visit.firstFrame(false, !!embedUrl && typeof player?.surface().requestVideoFrameCallback !== 'function')
+    })
+  }
+
   // Local diagnostics only. Never log media identifiers, addresses or titles.
   // A late recorder starts empty. Only go() can begin a complete sample.
-  const diagnostics = $derived(tools?.createViewerDiagnostics())
+  const diagnostics = $derived(tools?.createViewerDiagnostics(!!visit))
   $effect(() => diagnostics?.finish)
   // A keyed preview that already loaded during the drag won't fire load again.
   function paintedPoster(id: string) {
     return scrollContainer?.querySelector<HTMLImageElement>('[data-preview-id].painted')?.dataset.previewId === id
   }
-  $effect(() => {
-    const node = diagnostics && player?.surface()
-    const id = current?.id
-    if (node && id) return on(node, 'waiting', () => diagnostics?.mark(id, 'stall'))
-  })
+  function startRetry(lookup = false) {
+    // Unmeasured first posts and switches before the optional import stay out.
+    if (diagnostics?.retry(current.id, !!embedUrl && !!scrollContainer?.querySelector('.loading-poster.painted'), lookup))
+      handoff = { id: current.id, at: performance.now(), prepared: false, video: !!embedUrl }
+  }
+
   let handoff = $state.raw<{ id: string; at: number; prepared: boolean; video: boolean }>()
   $effect(() => {
     const sample = handoff
@@ -374,7 +399,8 @@
       if (import.meta.env.DEV)
         console.debug('[viewer]', { event, preparedAtRelease: sample.prepared, elapsedMs: Math.round(performance.now() - sample.at) })
       if (sample.video && lookup.slug && tools) diagnostics?.note(sample.id, tools.lookupResult(lookup.slug))
-      diagnostics?.mark(sample.id, outcome ?? 'frame')
+      const source = sample.video && !outcome ? event === 'video-frame' ? 'presented' : 'data' : undefined
+      diagnostics?.mark(sample.id, outcome ?? 'frame', source)
       if (sample.video && player && !outcome) diagnostics?.watch(sample.id, player.surface())
       handoff = undefined
     }
@@ -397,6 +423,14 @@
     }
     // Development without measurement can use the player's own frame signal.
     if (player.status.ready) report(frames ? 'video-frame' : 'video-ready')
+  })
+
+  // A late autoplay denial can replace a promoted node after its first
+  // frame. Follow the authorized surface without starting a new attempt.
+  $effect(() => {
+    if (!diagnostics || !player?.status.ready) return
+    const node = player.surface(), id = current.id
+    untrack(() => diagnostics?.watch(id, node))
   })
 
   export function isRevealingGrid() {
@@ -511,15 +545,18 @@
       case 'mute': player?.toggleSound(); break
       case 'clean': toggleClean(); break
       case 'play': player?.togglePlay(); break
-      case 'image-prev': shiftImage(-1); break
-      case 'image-next': shiftImage(1); break
-      case 'post-prev': shiftPost(-1); break
-      case 'post-next': shiftPost(1); break
+      case 'image-prev': shiftImage(-1, 'keyboard'); break
+      case 'image-next': shiftImage(1, 'keyboard'); break
+      case 'post-prev': shiftPost(-1, 'keyboard'); break
+      case 'post-next': shiftPost(1, 'keyboard'); break
     }
   }
 </script>
 
-<svelte:document onvisibilitychange={() => pageVisible = !document.hidden} />
+<svelte:document onvisibilitychange={() => {
+  pageVisible = !document.hidden
+  diagnostics?.visibility(document.hidden)
+}} />
 <svelte:window
   bind:innerWidth={viewW}
   bind:innerHeight={viewH}
@@ -703,8 +740,9 @@
     <div class="media-layer" class:concealed={concealVideo}
       style:top={(pager.verticalOffset ?? 0) + 'px'}
       style:bottom={-(pager.verticalOffset ?? 0) + 'px'}>
-      <VideoPlayer {audio} pageProgress={progressOnTimeline ? pageProgress : undefined}
-        nextVideo={scheduler.nextVideo} measure={diagnostics?.sound} host={hosts[activeSlot]} bind:this={player} ondenied={stage.restoreSoundPlayer} {promoted} {soundOn} {rateLocked} rate={rateLocked ? 2 : rate}
+      <VideoPlayer {visit} {audio} pageProgress={progressOnTimeline ? pageProgress : undefined}
+        nextVideo={scheduler.nextVideo} measure={diagnostics}
+        onretry={startRetry} host={hosts[activeSlot]} bind:this={player} ondenied={stage.restoreSoundPlayer} {promoted} {soundOn} {rateLocked} rate={rateLocked ? 2 : rate}
         {videoUrl} {current} currentIndex={offset + postIndex} count={offset + catalog.count} {done}
         aspectWidth={current?.width ?? 0}
         aspectHeight={current?.height ?? 0}
@@ -724,10 +762,10 @@
     <div class="detail-error rm-glass" role="alert">
       {playback === 'failed' ? '视频加载失败' : '视频不可用，可能已被删除'}
       {#if playback !== 'gone'}
-        <button type="button" onclick={lookup.retry}>重新加载</button>
+        <button type="button" class="rm-glass-action" onclick={() => { startRetry(true); lookup.retry() }}>重新加载</button>
       {/if}
       {#if playback !== 'failed'}
-        <a href={shareUrl} target="_blank" rel="noopener noreferrer">在 Redgifs 打开</a>
+        <a class="rm-glass-action" href={shareUrl} target="_blank" rel="noopener noreferrer">在 Redgifs 打开</a>
       {/if}
     </div>
   {/if}
@@ -736,7 +774,7 @@
   {#if !embedUrl && photo?.kind === 'error' && !pager.moving}
     <div class="photo-error rm-glass" role="status">
       <span>{photo.message}</span>
-      <button class="rm-glass-action" type="button" onclick={() => retryPhoto(url)}>重新加载图片</button>
+      <button class="rm-glass-action" type="button" onclick={() => { startRetry(); retryPhoto(url) }}>重新加载图片</button>
     </div>
   {:else if spinnerFor && spinnerFor === current?.id && pendingMedia && !pager.moving}
     <div class="spinner" class:clip-spinner={!!embedUrl} role="status"
@@ -833,11 +871,15 @@
     border-radius: 50%;
     animation: spin 0.7s linear infinite;
   }
-  .detail-error button:not(.rm-glass-action), .detail-error a { min-height: var(--tap); color: inherit; padding: 0.5rem 0.8rem; background: none; border: 0; font: inherit; font-weight: 600; cursor: pointer; }
-  .detail-error a { display: inline-flex; align-items: center; text-decoration: none; }
+  .detail-error a { display: inline-flex; align-items: center; box-sizing: border-box; text-decoration: none; }
   .detail-error {
     position: absolute;
     bottom: 12%;
+    inset-inline: 0;
+    margin-inline: auto;
+    width: fit-content;
+    max-width: calc(100% - 2rem);
+    box-sizing: border-box;
   }
 
   .stage {

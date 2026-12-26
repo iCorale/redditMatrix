@@ -1,4 +1,5 @@
 import { onDestroy, tick, untrack } from 'svelte'
+import type { DeepVisit } from '@utils/viewer/deepVisit'
 import { measurement } from '@store/diagnostics.svelte'
 import { feedControls } from '@store/feed.svelte'
 import { showToast } from '@store/toast.svelte'
@@ -51,6 +52,7 @@ export function createViewerSession(grid: ViewerGrid) {
   let returningTo = $state<number | null>(null)
   let Lightbox = $state.raw<Viewer>()
   let tools = $state.raw<typeof import('./diagnosticTools')>()
+  let trace = $state.raw<DeepVisit>()
   let pending = $state.raw<ReturnType<typeof createOpeningInput>>()
   let notice: ReturnType<typeof setTimeout> | undefined
   let openingMessage = $state('')
@@ -130,6 +132,7 @@ export function createViewerSession(grid: ViewerGrid) {
   }
 
   function resetLightbox() {
+    trace?.interrupt()
     clipboard.cancel()
     grid.cancelJump()
     viewVersion++
@@ -167,6 +170,11 @@ export function createViewerSession(grid: ViewerGrid) {
     if (!viewer.sameFeed() || feed.mode !== 'idle') return
     const target = grid.catalog.media[index]
     if (!target) return
+    trace?.interrupt()
+    const visit = measurement.startVisit?.({
+      start: gesture ? 'tap' : 'history', warm: !!Lightbox, kind: target.embedUrl ? 'video' : 'image'
+    })
+    trace = visit
     const version = ++viewVersion
     // Forward can beat the first closing frame. Finish removing the old
     // overlay (including its body lock) before mounting a fresh session.
@@ -205,6 +213,7 @@ export function createViewerSession(grid: ViewerGrid) {
         if (version === viewVersion) openingMessage = target.embedUrl ? '正在打开视频…' : '正在打开图片…'
       }, 180)
       const module = await import('@components/Lightbox.svelte').catch(() => undefined)
+      if (module && version === viewVersion) visit?.loaded()
       // A confirmed click replaces or cancels this open. A cancelled press
       // leaves it intact. Either can happen while the module is arriving.
       if (version !== viewVersion) return
@@ -212,6 +221,7 @@ export function createViewerSession(grid: ViewerGrid) {
       if (version !== viewVersion) return
       finishOpening()
       if (!module) {
+        visit?.failed()
         audio.close()
         viewer.close()
         showToast('查看器加载失败', { label: '重新加载', run: () => location.reload() })
@@ -219,13 +229,18 @@ export function createViewerSession(grid: ViewerGrid) {
       }
       Lightbox = module.default
     }
-    if (!viewer.sameFeed()) return audio.close()
+    if (!viewer.sameFeed()) {
+      visit?.interrupt()
+      return audio.close()
+    }
     if (grid.catalog.media[index]?.id !== target.id) {
+      visit?.interrupt()
       audio.close()
       dropMissingLightbox()
       return
     }
     if (!feed.startViewer()) {
+      visit?.interrupt()
       audio.close()
       viewer.close()
       return
@@ -247,11 +262,13 @@ export function createViewerSession(grid: ViewerGrid) {
     opened = { origin: bounds && inViewport(bounds) ? grid.catalog.cards[openedIndex].id : undefined }
     const from = opened.origin && card && grid.catalog.first(openedIndex) === index ? card.querySelector('img') : null
     if (!canMorph(from, !!grid.catalog.media[index].embedUrl)) {
+      visit?.mounted(bounds?.top)
       lightboxIndex = index
       return
     }
     await morphPhoto(from, async () => {
       if (version !== viewVersion) return
+      visit?.mounted(bounds?.top)
       lightboxIndex = index
       await tick()
       return document.querySelector<HTMLImageElement>('img[data-photo]')
@@ -272,6 +289,7 @@ export function createViewerSession(grid: ViewerGrid) {
       const rect = card.getBoundingClientRect()
       const position = returnPosition(rect, original)
       if (position !== 'preserve') returnAnchor.hold(card, position === 'anchor' ? rect.top + rect.height / 2 : undefined)
+      trace?.returned(card, original)
       returningTo = null
       grid.refresh()
       await tick()
@@ -294,6 +312,8 @@ export function createViewerSession(grid: ViewerGrid) {
 
   async function closeLightbox(request?: { gesture?: 'wheel' | 'drag' }) {
     if (!opened) return
+    if (lightboxIndex === null) trace?.interrupt()
+    else trace?.closing()
     // Keep the exit surface, but stop its input and playback synchronously.
     clipboard.cancel()
     const { origin } = opened
@@ -344,6 +364,7 @@ export function createViewerSession(grid: ViewerGrid) {
     if (card && rect && position !== 'center') {
       returningTo = null
       if (position === 'anchor') returnAnchor.hold(card, rect.top + rect.height / 2)
+      trace?.returned(card, original)
       highlight(idx)
       grid.schedule()
       return
@@ -351,15 +372,18 @@ export function createViewerSession(grid: ViewerGrid) {
     returningTo = idx
     await scrollToCard(idx, () => version === viewVersion && returningTo === idx, el => {
       returnAnchor.hold(el)
+      trace?.returned(el, original)
       highlight(idx)
     })
     if (version === viewVersion) {
+      trace?.interrupt()
       returningTo = null
       grid.schedule()
     }
   }
 
   onDestroy(() => {
+    trace?.interrupt()
     clipboard.cancel()
     audio.close()
     cancelReturn()
@@ -373,6 +397,7 @@ export function createViewerSession(grid: ViewerGrid) {
   return {
     get highlighted() { return highlighted },
     get component() { return Lightbox },
+    get visit() { return trace },
     get tools() { return measurement.enabled ? tools : undefined },
     get openingInput() { return pending?.events },
     get openingMessage() { return openingMessage },

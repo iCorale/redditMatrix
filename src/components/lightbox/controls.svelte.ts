@@ -32,7 +32,9 @@ export function createViewerControls(view: Viewer) {
     if (view.draggingTimeline || (target instanceof Element &&
         target.closest('button:not(.nav-zone), select, a, .caption, .scrub'))) return
     idleTimer = setTimeout(() => {
-      if (mode !== 'visible') return
+      // The modal temporarily owns focus. Hiding its trigger can tear down
+      // a manual copy (including the selection) or lose the return target.
+      if (mode !== 'visible' || document.querySelector('dialog:modal')) return
       const focus = document.activeElement
       if (focus?.matches(':focus-visible') && focus.closest('.chrome, .diagnostics, .playback-tools')) return
       mode = 'hidden'

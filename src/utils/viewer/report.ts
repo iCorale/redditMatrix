@@ -1,6 +1,7 @@
+import type { VisitSummary } from './deepVisit'
 import {
-  describeSample, KIND_LABEL, LOOKUP_LABEL, OUTCOME_LABEL, PATH_LABEL, REASON_LABEL, round, slowest, soundCounts,
-  type DetailSample, type Sample, type SampleKind
+  describeSample, KIND_LABEL, SCOPE_LABEL, LOOKUP_LABEL, OUTCOME_LABEL, PATH_LABEL, REASON_LABEL, round, slowest, soundCounts,
+  type DetailSample, type Sample
 } from './diagnostics'
 
 function percentile(values: number[], rank: number) {
@@ -9,16 +10,29 @@ function percentile(values: number[], rank: number) {
   return sorted[Math.min(sorted.length - 1, Math.ceil(rank * sorted.length) - 1)]
 }
 
+type Measured = 'content' | 'frame' | 'revealed' | 'handoff' | 'size' | 'download' | 'decode' | 'lookupTime' | 'queue' | 'compute'
+type Metric = Measured | ((sample: Sample) => number | undefined)
+
+function readings(group: Sample[], key: Metric) {
+  return group.flatMap(sample => {
+    if (sample.background) {
+      const beforeHide = key === 'handoff' ? !!sample.visibleThrough : key === 'content' && sample.visibleThrough === 'content'
+      if (!beforeHide) return []
+    }
+    if (key === 'frame' && (sample.outcome || sample.frameSource === 'data')) return []
+    if (key === 'revealed' && sample.revealBackground) return []
+    const value = typeof key === 'function' ? key(sample) : sample[key]
+    return value === undefined ? [] : [value]
+  })
+}
+
 export function frameStats(group: Sample[]) {
-  const times = group.flatMap(s => s.frame === undefined ? [] : [s.frame])
+  const times = readings(group, 'frame')
   return { times, median: percentile(times, 0.5), p90: percentile(times, 0.9) }
 }
 
-type Measured = 'content' | 'frame' | 'revealed' | 'size' | 'download' | 'decode' | 'lookupTime' | 'queue' | 'compute'
-
-function spread(samples: Sample[], key: Measured | ((sample: Sample) => number | undefined)) {
-  const read = typeof key === 'function' ? key : (sample: Sample) => sample[key]
-  const values = samples.map(read).filter((value): value is number => value !== undefined)
+function spread(group: Sample[], key: Metric) {
+  const values = readings(group, key)
   const middle = percentile(values, 0.5)
   return middle === undefined ? '-' : `${middle}/${percentile(values, 0.9)}`
 }
@@ -26,7 +40,7 @@ function spread(samples: Sample[], key: Measured | ((sample: Sample) => number |
 export function describePatch(patch: DetailSample, index: number) {
   const { path, scale, x, y, ms, work, worker, denominator } = patch
   const zoom = scale === 1 ? '1:1' : `原图${round(scale * 100)}%`
-  const parts = [`  #${index + 1} ${PATH_LABEL[path]} ${patch.fit ? '适屏 ' : ''}${zoom} 中心 ${round(x * 100)}%,${round(y * 100)}% 总 ${ms}`]
+  const parts = [`  #${patch.ordinal ?? index + 1} ${PATH_LABEL[path]} ${patch.fit ? '适屏 ' : ''}${zoom} 中心 ${round(x * 100)}%,${round(y * 100)}% 总 ${ms}`]
   const time = (label: string, value?: number) => {
     if (value !== undefined) parts.push(`${label} ${Math.round(value)}`)
   }
@@ -67,89 +81,176 @@ export function describePatch(patch: DetailSample, index: number) {
   return parts.join(' ')
 }
 
-/** Medians and 90th percentiles per media kind, in milliseconds. */
+const soundReady = (sample: Sample) => sample.sound?.background ? undefined : sample.sound?.ready
+
+/** Medians and 90th percentiles per media kind and switch scope. */
 export function summarize(samples: readonly Sample[]) {
-  const lines: string[] = []
-  for (const kind of Object.keys(KIND_LABEL) as SampleKind[]) {
-    const group = samples.filter(sample => sample.kind === kind)
-    if (!group.length) continue
-    const dropped = group.reduce((sum, sample) => sum + (sample.dropped ?? 0), 0)
-    const presented = group.reduce((sum, sample) => sum + (sample.presented ?? 0), 0)
-    const prepared = group.filter(sample => sample.prepared)
-    const levels = [4, 3, 2].map(level => [level, prepared.filter(sample => sample.ready === level).length])
-      .filter(([, count]) => count).map(([level, count]) => `r${level} ${count}`)
-    const ahead = percentile(prepared.map(sample => sample.ahead).filter((value): value is number => value !== undefined), 0.5)
-    const count = (test: (sample: Sample) => boolean | undefined) => group.filter(test).length
-    const stages = (['idle', 'download', 'decode', 'ready'] as const)
-      .map(stage => [stage, count(sample => !sample.prepared && sample.stage === stage)] as const)
-      .filter(([, total]) => total)
-      .map(([stage, total]) => `${{ idle: '未开始', download: '下载中', decode: '解码中', ready: '已解码' }[stage]} ${total}`)
-    const files = group.filter(sample => sample.size !== undefined || sample.download !== undefined)
-    const tally = (values: (string | undefined)[]) => {
-      const totals = new Map<string, number>()
-      for (const value of values) if (value) totals.set(value, (totals.get(value) ?? 0) + 1)
-      return [...totals].map(([value, total]) => `${value} ${total}`).join(' ')
-    }
-    const failures = tally(group.map(sample => sample.failure && `${sample.failure}·${sample.host ?? 'other'}`))
-    const lookups = tally(group.map(sample => sample.known === false && sample.lookup ? LOOKUP_LABEL[sample.lookup] : undefined))
-    const lookupTimes = group.filter(sample => sample.lookupTime !== undefined)
-    const browserLoads = group.filter(sample => sample.failure && sample.decode !== undefined)
-    const paths = tally(group.map(sample => sample.path && PATH_LABEL[sample.path]))
-    const reasons = tally(group.map(sample => sample.path === 'browser' && sample.reason && sample.reason !== 'read'
-      ? REASON_LABEL[sample.reason] : undefined))
-    const regional = group.filter(sample => sample.path === 'region')
-    const sounds = group.flatMap(sample => sample.sound ?? [])
-    const detailed = group.filter(sample => sample.details?.length)
-    lines.push([
-      `${KIND_LABEL[kind]} ${group.length} 次，已备 ${prepared.length}${levels.length ? `（${levels.join(' ')}）` : ''}`,
-      ...ahead === undefined ? [] : [`已备缓冲中位 ${ahead}s`],
-      ...stages.length ? [`交接时${stages.join(' ')}`] : [],
-      ...count(sample => sample.known === false) ? [`待查 ${count(sample => sample.known === false)}${lookups ? `（${lookups}）` : ''}`] : [],
-      ...lookupTimes.length ? [`查 ${spread(lookupTimes, 'lookupTime')}`] : [],
-      ...count(sample => sample.cover === false) ? [`无封面 ${count(sample => sample.cover === false)}`] : [],
-      `见 ${spread(group, 'content')}`,
-      `${kind === 'image' ? '图' : '帧'} ${spread(group, 'frame')}`,
-      ...kind === 'image' || kind === 'embed' ? [] : [`撤 ${spread(group, 'revealed')}`],
-      ...files.length ? [`原文件 ${spread(files, 'size')}MB，下 ${spread(files, 'download')}，解 ${spread(files, 'decode')}`] : [],
-      ...paths ? [`解码 ${paths}${reasons ? `（${reasons}）` : ''}`] : [],
-      ...regional.some(sample => sample.compute !== undefined)
-        ? [`分块 等 ${spread(regional, 'queue')} 算 ${spread(regional, 'compute')}`] : [],
-      ...failures ? [`直读失败 ${failures}，浏览器 ${spread(browserLoads, 'decode')}`] : [],
-      ...detailed.length ? [`细节首块 ${spread(detailed, sample => sample.details?.[0].ms)}，最慢 ${spread(detailed,
-        sample => sample.details && slowest(sample.details))}`] : [],
-      ...sounds.length ? [`声音已备 ${sounds.filter(s => s.ready !== undefined).length}/${sounds.length}，耗时 ${spread(group, s => s.sound?.ready)}`,
-        soundCounts(sounds)] : [],
-      `转圈 ${group.filter(sample => sample.spinner).length}`,
-      `长帧 ${group.reduce((sum, sample) => sum + sample.longFrames, 0)}`,
-      `卡 ${group.reduce((sum, sample) => sum + sample.stalls, 0)}`,
-      ...presented ? [`丢 ${dropped}/${presented}`] : [],
-      ...(['failed', 'unavailable'] as const).filter(outcome => count(sample => sample.outcome === outcome))
-        .map(outcome => `${OUTCOME_LABEL[outcome]} ${count(sample => sample.outcome === outcome)}`)
-    ].join('，'))
-  }
-  return lines
+  const kinds = Object.keys(KIND_LABEL)
+  return groupStats(samples).sort((a, b) => kinds.indexOf(a.kind) - kinds.indexOf(b.kind)).map(describeGroup)
 }
 
-export function diagnosticsReport(samples: readonly Sample[], environment: string) {
+function describeGroup(stats: ReturnType<typeof groupStats>[number]) {
+  const { group, kind } = stats
+  const prepared = group.filter(sample => sample.prepared)
+  const levels = [4, 3, 2].map(level => [level, prepared.filter(sample => sample.ready === level).length])
+    .filter(([, count]) => count).map(([level, count]) => `r${level} ${count}`)
+  const ahead = percentile(prepared.map(sample => sample.ahead).filter((value): value is number => value !== undefined), 0.5)
+  const count = (test: (sample: Sample) => boolean | undefined) => group.filter(test).length
+  const stages = (['idle', 'download', 'decode', 'ready'] as const)
+    .map(stage => [stage, count(sample => !sample.prepared && sample.stage === stage)] as const)
+    .filter(([, total]) => total)
+    .map(([stage, total]) => `${{ idle: '未开始', download: '下载中', decode: '解码中', ready: '已解码' }[stage]} ${total}`)
+  const files = group.filter(sample => sample.size !== undefined || sample.download !== undefined)
+  const tally = (values: (string | undefined)[]) => {
+    const totals = new Map<string, number>()
+    for (const value of values) if (value) totals.set(value, (totals.get(value) ?? 0) + 1)
+    return [...totals].map(([value, total]) => `${value} ${total}`).join(' ')
+  }
+  const failures = tally(group.map(sample => sample.failure && `${sample.failure}·${sample.host ?? 'other'}`))
+  const lookups = tally(group.map(sample => sample.known === false && sample.lookup ? LOOKUP_LABEL[sample.lookup] : undefined))
+  const lookupTimes = group.filter(sample => sample.lookupTime !== undefined)
+  const browserLoads = group.filter(sample => sample.failure && sample.decode !== undefined)
+  const paths = tally(group.map(sample => sample.path && PATH_LABEL[sample.path]))
+  const reasons = tally(group.map(sample => sample.path === 'browser' && sample.reason && sample.reason !== 'read'
+    ? REASON_LABEL[sample.reason] : undefined))
+  const regional = group.filter(sample => sample.path === 'region')
+  const sounds = group.flatMap(sample => sample.sound ?? [])
+  const detailed = group.filter(sample => sample.details?.length)
   return [
-    `redditMatrix 换帖测量 · ${environment}`,
-    '中位/P90 毫秒，从提交换帖起算。见=首个画面（预备帧、封面或首帧），帧=视频首帧上屏，图=图片可用，'
-      + '撤=封面从视频下方移除，转圈=出现中央加载提示，长帧=头 1 秒超过 50 毫秒的帧，丢=停留期间丢帧/总帧。'
-      + 'r=交接时 readyState·播放点后已缓冲秒数，待查=Redgifs 文件地址尚未查到，卡=撤封面后等待数据次数。'
+    `${KIND_LABEL[kind]} ${group.length} 次，已备 ${prepared.length}${levels.length ? `（${levels.join(' ')}）` : ''}`,
+    ...ahead === undefined ? [] : [`已备缓冲中位 ${ahead}s`],
+    ...stages.length ? [`交接时${stages.join(' ')}`] : [],
+    ...count(sample => sample.known === false) ? [`待查 ${count(sample => sample.known === false)}${lookups ? `（${lookups}）` : ''}`] : [],
+    ...lookupTimes.length ? [`查 ${spread(lookupTimes, 'lookupTime')}`] : [],
+    ...count(sample => sample.cover === false) ? [`无封面 ${count(sample => sample.cover === false)}`] : [],
+    `见 ${spread(group, 'content')}`,
+    `${kind === 'image' ? '图' : '帧'} ${spread(group, 'frame')}`,
+    ...kind === 'image' || kind === 'embed' ? [] : [`撤 ${spread(group, 'revealed')}`],
+    ...files.length ? [`原文件 ${spread(files, 'size')}MB，下 ${spread(files, 'download')}，解 ${spread(files, 'decode')}`] : [],
+    ...paths ? [`解码 ${paths}${reasons ? `（${reasons}）` : ''}`] : [],
+    ...regional.some(sample => sample.compute !== undefined)
+      ? [`分块 等 ${spread(regional, 'queue')} 算 ${spread(regional, 'compute')}`] : [],
+    ...failures ? [`直读失败 ${failures}，浏览器 ${spread(browserLoads, 'decode')}`] : [],
+    ...detailed.length ? [`细节首块 ${spread(detailed, sample => sample.details?.[0].ms)}，最慢 ${spread(detailed,
+      sample => sample.slowestDetail ?? (sample.details && slowest(sample.details)))}`] : [],
+    ...sounds.length ? [`声音已备 ${readings(group, soundReady).length}/${sounds.length}，耗时 ${spread(group, soundReady)}`,
+      soundCounts(sounds)] : [],
+    `转圈 ${stats.spinners}`,
+    `长帧 ${stats.longFrames}`,
+    `卡 ${stats.stalls}`,
+    ...stats.presented ? [`丢 ${stats.dropped}/${stats.presented}`] : [],
+    ...(['failed', 'unavailable'] as const).filter(outcome => count(sample => sample.outcome === outcome))
+      .map(outcome => `${OUTCOME_LABEL[outcome]} ${count(sample => sample.outcome === outcome)}`)
+  ].join('，')
+}
+
+// One definition for the sheet and for exported denominators. Each switch
+// contributes at most one primary time, regardless of its retry count.
+export function groupStats(samples: readonly Sample[]) {
+  const groups = new Map<string, Sample[]>()
+  for (const sample of samples) {
+    const key = sample.kind + '-' + (sample.context?.scope ?? 'post')
+    if (!groups.has(key)) groups.set(key, [])
+    groups.get(key)!.push(sample)
+  }
+  return [...groups].map(([key, group]) => {
+    const { kind, context } = group[0]
+    const stats = frameStats(group)
+    const count = (test: (s: Sample) => unknown) => group.filter(test).length
+    const sum = (read: (s: Sample) => number | undefined) => group.reduce((n, s) => n + (read(s) ?? 0), 0)
+    const outcomes = [
+      ['等待中', count(s => s.frame === undefined && !s.outcome && !s.ended)],
+      ['已中断', count(s => s.frame === undefined && !s.outcome && s.ended)],
+      ['首次失败', count(s => s.outcome === 'failed')],
+      ['不可用', count(s => s.outcome === 'unavailable')],
+      ['跨后台', count(s => s.background || s.revealBackground || s.sound?.background)],
+      ['数据就绪回退', count(s => s.frameSource === 'data')],
+      ['帧数重置', count(s => s.qualityReset)],
+      ['播放故障', count(s => s.playbackFailed)],
+      ['重试', sum(s => s.retries)],
+      ['已恢复', sum(s => s.recoveries)],
+      ['重试中', count(s => s.retry && !s.ended && !s.retry.outcome && s.retry.frame === undefined)],
+      ['重试中断', count(s => s.retry && s.ended && !s.retry.outcome && s.retry.frame === undefined)],
+      ['最近重试失败', count(s => s.retry?.outcome || s.retry?.playbackFailed)]
+    ].filter(([, n]) => n).map(([label, n]) => label + ' ' + n).join(' · ')
+    return {
+      ...stats, key, kind, group, scope: SCOPE_LABEL[context?.scope ?? 'post'],
+      p95: percentile(stats.times, 0.95), max: stats.times.length ? Math.max(...stats.times) : undefined,
+      outcomes, prepared: count(s => s.prepared), spinners: count(s => s.spinner),
+      stalls: sum(s => s.stalls), stallMs: sum(s => s.stallMs), seeks: sum(s => s.seeks),
+      seekMs: sum(s => s.seekMs), dropped: sum(s => s.dropped), presented: sum(s => s.presented),
+      longFrames: sum(s => s.longFrames), content: readings(group, 'content').length,
+      revealed: readings(group, 'revealed').length, handoffs: readings(group, 'handoff').length,
+      handoff: spread(group, 'handoff')
+    }
+  })
+}
+
+function summaryLines(samples: readonly Sample[]) {
+  return groupStats(samples).flatMap(stats => {
+    const { scope, group, times, outcomes, max, p95 } = stats
+    const n = group.length
+    const line = [
+      `有效 ${times.length}/${n}`, `P95 ${p95 ?? '-'}，最慢 ${max ?? '-'}`,
+      `见 ${stats.content}/${n} 有值`,
+      ...stats.kind === 'image' ? [] : [`撤 ${stats.revealed}/${n} 有值`],
+      `交接 ${stats.handoff}（${stats.handoffs}/${n}）`,
+      ...stats.stalls ? [`停顿 ${stats.stallMs} ms`] : [],
+      ...stats.seeks ? [`定位 ${stats.seeks} 次·${stats.seekMs} ms`] : [],
+      ...outcomes ? [outcomes] : []
+    ]
+    return [scope + ' · ' + describeGroup(stats), line.join('，')]
+  })
+}
+
+export function diagnosticsReport(samples: readonly Sample[], environment: string, visits: readonly VisitSummary[] = []) {
+  return [
+    `redditMatrix 换帖测量 v2 · ${environment}`,
+    '首次尝试按跨帖/帖内和媒体分类。有效=前台首次成功，等待、中断、失败、跨后台、数据就绪回退和手动重试不参与首帧分位。各阶段仅统计有值样本。等待=截至复制、失败或中断时已等的毫秒数。手动重试从点按起算，只展开最近一次。'
+      + '中位/P90 毫秒，从提交换帖起算。交接=同步切换耗时，见=首个画面（预备帧、封面或首帧），帧=视频帧回调，图=图片可用，'
+      + '撤=封面从视频下方移除，转圈=出现中央加载提示，长帧=头 1 秒超过 50 毫秒的帧，丢=首帧后前台有效区间丢帧/总帧。'
+      + 'r=交接时 readyState·播放点后已缓冲秒数，待查=Redgifs 文件地址尚未查到，卡=撤封面后播放缓冲次数，主动定位单列。'
       + '待查后注明当时查询状态（未发、查询中·已等毫秒、失败过、无文件），查=这次地址查询毫秒。'
       + '图片未备时记交接时进度（未开始、下载中 百分比·已下载毫秒、解码中、已解码），原文件=下载的文件 MB·百万像素·格式，下=下载毫秒。'
       + '灯箱平时显示由原文件生成的适屏画面，解=生成它的毫秒，括号里是分块解码器的等=排队、载=启动并载入文件、算=解码计算、编=编码成图片。'
       + '浏览器=改由浏览器解码整图的毫秒，括号里是原因。直读失败=读不到原文件的原因·图床，之后由浏览器自己下载解码。'
       + '细节=每次请求局部细节到绘制提交的毫秒（首块、最慢、块数，含适屏自动补细节）。',
-    ...samples.some(sample => sample.sound) ? ['声音=换帖到音轨备好的毫秒数，降级=临时关音轨次数/开声变速次数，硬跳=重新对位次数。'] : [],
-    ...samples.some(sample => sample.details?.length) ? [
-      '逐块明细按完成顺序排列。倍率按屏幕物理像素与原图像素之比计算，中心为请求时可见区域的横、纵百分比。'
+    ...samples.some(sample => sample.sound || sample.retry?.sound) ? ['声音=换帖到音轨备好的毫秒数，降级=临时关音轨次数/开声变速次数，硬跳=重新对位次数。'] : [],
+    ...samples.some(sample => sample.details?.length || sample.retry?.details?.length) ? [
+      '逐块明细按完成顺序排列。日常保留首块和最近 15 块，深度保留首块和最近 63 块，总数和最慢值覆盖全部。倍率按屏幕物理像素与原图像素之比计算，中心为请求时可见区域的横、纵百分比。'
       + 'JPEG 调度去程到 Worker 开始处理，含首次启动，回程含位图传回和主线程等待。载入含实例化与文件复制，准备含解码器初始化，跳行为跳至采样起行的耗时，'
       + '解码含缩放，像素为复制局部像素，位图含旋转，绘制为画布提交。起行按文件方向和采样尺寸从 0 算，含预留边缘。索引命中为实际跳过的采样行数，可能只覆盖部分。'
       + '沿用为复用上块画布的面积比例，斜移列出两条补边的起行，耗时合计。浏览器记录等待原图和定位耗时。各段独立取整，不含屏幕合成。'
     ] : [],
-    ...summarize(samples),
+    ...summaryLines(samples),
     '',
-    ...samples.flatMap(sample => [describeSample(sample), ...sample.details?.map(describePatch) ?? []])
+    ...samples.flatMap(sample => [
+      (sample.sequence === undefined ? '' : '#' + sample.sequence + ' ') + describeSample(sample),
+      ...sample.details?.map(describePatch) ?? [],
+      ...sample.retry?.details?.length ? ['  最近重试细节', ...sample.retry.details.map(describePatch)] : []
+    ]),
+    ...visits.length ? ['', '深度诊断（独立访问，不计入换帖）', ...visits.flatMap(describeVisit)] : []
   ].join('\n')
+}
+
+export function describeVisit(v: VisitSummary) {
+  const status = { opening: '打开中', active: '浏览中', closing: '返回中', returned: '已返回',
+    cancelled: '已取消', interrupted: '已中断', failed: '打开失败' }
+  const back = v.backstep
+  return [
+    `访问 #${v.number} · ${v.start === 'tap' ? '点选' : '历史恢复'}${v.kind === 'image' ? '图片' : '视频'} · ${status[v.state]} · ${v.viewport}`,
+    [
+      v.warm ? '模块复用' : v.moduleMs === undefined ? '模块未就绪' : `模块 ${v.moduleMs} ms`,
+      v.cancelMs === undefined ? '' : `取消 ${v.cancelMs} ms`,
+      v.firstFailureMs !== undefined ? `首项失败 ${v.firstFailureMs} ms` : v.firstMs === undefined ? '未见首项'
+        : `首项${v.fallback ? '数据就绪' : '可用'} ${v.firstMs} ms`,
+      v.returnMs === undefined ? '' : `返回 ${v.returnMs} ms`,
+      v.drift === undefined ? '' : `偏移 ${v.drift} px`, v.background ? '跨后台' : ''
+    ].filter(Boolean).join(' · '),
+    `拖动 ${v.drags} 次，响应最慢 ${v.dragMs ?? '—'} ms · 动画 ${v.animations} 次，最大帧间隔 ${v.gap ?? '—'} ms`,
+    `变速 ${v.rates} 次` + (back ? `，最大回退 ${back.ms} ms（${back.from.toFixed(3)}→${back.to.toFixed(3)} s，${back.fromRate}→${back.toRate}×）` : '')
+      + (v.noFrameSignal ? ' · 无帧回调，无法判断回退' : ''),
+    `预热视频 ${v.created}，接管 ${v.taken}，已备 ${v.ready}，未用释放 ${v.unused}`,
+    `节点释放 / 挂载　图片 ${v.releasedPhotos}/${v.photos} · 视频 ${v.releasedVideos}/${v.videos}`
+  ]
 }

@@ -6,14 +6,14 @@ import pkg from '../package.json' with { type: 'json' }
 // Unit files are cheap. The browser subset opts in by prefix, e.g. [A4 A7].
 // Keep engine assignments in the same place as deploy.sh and the full review.
 export const units = {
-  A1: ['state', 'listing', 'viewer'],
+  A1: ['state', 'listing', 'viewer', 'measurement'],
   A2: ['state', 'feed-scale'],
-  A3: ['viewer', 'history'],
-  A4: ['viewer', 'listing'],
-  A5: ['state', 'photo-fallback', 'jpeg'],
-  A6: ['viewer', 'video-source', 'video-scrub', 'seek-frame', 'soundtrack', 'wsola'],
+  A3: ['viewer', 'history', 'measurement'],
+  A4: ['viewer', 'listing', 'measurement'],
+  A5: ['state', 'photo-fallback', 'jpeg', 'measurement'],
+  A6: ['viewer', 'video-source', 'video-scrub', 'seek-frame', 'soundtrack', 'wsola', 'measurement'],
   A7: ['listing', 'state', 'partial'],
-  A8: ['history', 'state', 'feed-scale', 'cleanup']
+  A8: ['history', 'state', 'feed-scale', 'cleanup', 'measurement']
 }
 
 const unitPath = name => name === 'jpeg' ? 'tools/jpeg/region.test.mjs' : 'tests/' + name + '.test.mjs'
@@ -91,6 +91,8 @@ const areas = [
   ['A1 A6 A7', 'utils/api.ts'],
   ['A1 A8', 'store/{persistence,user,theme}.ts', 'store/webValue.svelte.ts', 'utils/{preferences,routes}.ts'],
   ['A1 A4 A6', 'components/lightbox/{*Report*,*Measure*,diagnostic*,measurement*}', 'utils/viewer/{diagnostics,report}.ts'],
+  ['A1 A3 A4 A5 A6 A8', 'utils/viewer/deepVisit.ts', 'components/lightbox/Measurement*.svelte'],
+  ['A1 A4 A6', 'utils/viewer/videoMetrics.ts'],
   ['A2 A4', 'utils/feed/model.ts'],
   ['A2 A7', 'components/{Grid,ScrollButton}.svelte', 'store/jump.svelte.ts', 'utils/feed/{scheduler,scroll}.ts'],
   ['A2 A3 A8', 'utils/feed/{landing,position,return,visibility}.ts'],

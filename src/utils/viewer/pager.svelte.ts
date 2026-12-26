@@ -1,3 +1,5 @@
+import type { DeepVisit } from './deepVisit'
+import type { SwitchInput } from './diagnostics'
 import { tick } from 'svelte'
 import { reducedMotion } from '../motion'
 import { finishSwipe } from './transition'
@@ -16,12 +18,13 @@ type Motion = {
 }
 
 export interface PagerView {
+  readonly visit?: DeepVisit
   readonly index: number
   readonly width: number
   readonly height: number
   neighbor(axis: Axis, dir: Direction): number | null
   idAt(index: number): string | null
-  go(index: number, animateVideo: boolean): boolean
+  go(index: number, animateVideo: boolean, input: SwitchInput): boolean
   close(gesture: 'drag' | 'wheel'): void
   hitEdge(direction: Direction): void
   markGesture(): void
@@ -37,6 +40,7 @@ export function createPager(view: PagerView) {
   let neighbors: { prev: Target | null; next: Target | null } | null = null
 
   function reset() {
+    view.visit?.stopAnimation()
     version++
     for (const animation of animations) animation.cancel()
     animations = []
@@ -73,6 +77,7 @@ export function createPager(view: PagerView) {
     // Explicit keyframes start from the release coordinates without
     // waiting for two paints to establish a CSS transition.
     const distance = gesture ? Math.max(next.distance, view.width * 0.65) : 0
+    view.visit?.animate()
     animations = view.settle(next.axis, next.distance, distance)
     motion = { ...next, distance }
     await finishSwipe(animations)
@@ -83,29 +88,30 @@ export function createPager(view: PagerView) {
     void animate({ phase: 'dismiss', axis: 'x', distance, side: null, sideSign: -1, revealing: true }, gesture)
   }
 
-  function move(index: number, axis: Axis, dir: Direction, distance = 0) {
+  function move(index: number, axis: Axis, dir: Direction, input: SwitchInput, distance = 0) {
     const from = view.index
     const id = view.idAt(from)
     const size = axis === 'x' ? view.width : view.height
     const remaining = distance + dir * size
-    if (!id || !view.go(index, axis === 'y' && Math.abs(remaining) >= 1 && !reducedMotion())) return reset()
+    if (!id || !view.go(index, axis === 'y' && Math.abs(remaining) >= 1 && !reducedMotion(), input)) return reset()
     void animate({
       phase: 'enter', axis, distance: remaining,
       side: { id, delta: from - index }, sideSign: dir === 1 ? -1 : 1, revealing: false
     })
   }
 
-  function step(axis: Axis, dir: Direction, wheel = false) {
+  function step(axis: Axis, dir: Direction, input: SwitchInput) {
     const index = view.neighbor(axis, dir)
-    if (index != null) move(index, axis, dir)
+    if (index != null) move(index, axis, dir, input)
     else if (axis === 'y') view.hitEdge(dir)
-    else if (wheel && dir < 0) dismiss(0, 'wheel')
+    else if (input === 'wheel' && dir < 0) dismiss(0, 'wheel')
   }
 
   function drag(dx: number, dy: number) {
     if (motion && motion.phase !== 'drag') return
     const axis = motion?.axis ?? swipeAxis(dx, dy)
     if (!axis) return
+    if (!motion) view.visit?.drag()
     neighbors ??= { prev: target(view.neighbor(axis, -1)), next: target(view.neighbor(axis, 1)) }
     const offset = axis === 'x' ? dx : dy
     const side = offset < 0 ? neighbors.next : neighbors.prev
@@ -139,7 +145,7 @@ export function createPager(view: PagerView) {
     const index = resolve(motion.side)
     if (index != null) {
       view.markGesture()
-      return move(index, axis, dir, distance)
+      return move(index, axis, dir, 'touch', distance)
     }
     if (axis === 'y' && !motion.side && view.neighbor(axis, dir) == null) view.hitEdge(dir)
     cancel()

@@ -6,8 +6,10 @@
   import type { Post } from '@utils/feed/model'
   import { watchSeekFrame } from '@utils/seekFrame'
   import { createVideoHold } from '@utils/viewer/videoHold.svelte'
+  import type { DeepVisit } from '@utils/viewer/deepVisit'
   import type { AudioSession } from '@utils/viewer/audioSession'
-  import { createSoundtrack, type SoundEvent } from '@utils/viewer/soundtrack'
+  import { createSoundtrack } from '@utils/viewer/soundtrack'
+  import type { ViewerDiagnostics } from './lightbox/measurement.svelte'
   import { createRateSwitch, mediaRate, safari } from '@utils/viewer/playbackRate'
   import { fittedPixels } from '@utils/viewer/zoom'
   import VideoTimeline from './VideoTimeline.svelte'
@@ -27,9 +29,11 @@
     clean: boolean
     controls?: Snippet
     pageProgress?: Snippet
+    visit?: DeepVisit
     audio: AudioSession
     nextVideo: () => HTMLVideoElement | undefined
-    measure?: (id: string, event: SoundEvent) => void
+    measure?: Pick<ViewerDiagnostics, 'soundFor' | 'playbackError' | 'seeking' | 'detach'>
+    onretry: () => void
     soundOn: boolean
     rate: number
     rateLocked: boolean
@@ -47,7 +51,7 @@
   let {
     current, currentIndex, count, done, promoted, videoUrl, host, aspectWidth = 0, aspectHeight = 0,
     finePointer, hidden, clean, pageProgress,
-    controls, audio, nextVideo, measure, soundOn, rate, rateLocked, onreset, ondenied, onsound, onhold, onlock, ontogglechrome, onbegin, onwake, onreveal
+    controls, visit, audio, nextVideo, measure, onretry, soundOn, rate, rateLocked, onreset, ondenied, onsound, onhold, onlock, ontogglechrome, onbegin, onwake, onreveal
   }: Props = $props()
   let timeline = $state.raw<ReturnType<typeof VideoTimeline>>()
   const departures = new WeakSet<HTMLVideoElement>()
@@ -151,9 +155,7 @@
     if (muted) node.setAttribute('muted', '')
     else node.removeAttribute('muted')
     if (safari && enabled && !videoError) {
-      const id = current.id, report = measure
-      soundtrack = createSoundtrack(node, audio, speed, nextVideo,
-        report && (event => report(id, event)))
+      soundtrack = createSoundtrack(node, audio, speed, nextVideo, measure?.soundFor(current.id))
     }
   }
 
@@ -234,6 +236,7 @@
   }
 
   function settleSeek(video: HTMLVideoElement, time: number) {
+    measure?.seeking(video, false)
     currentTime = video.currentTime
     const play = seekIntent === 'play'
     seekIntent = undefined
@@ -262,11 +265,12 @@
 
   // Commit once, so decoding a new keyframe is never interrupted by a pointermove.
   // Playback waits until that frame is the one on screen.
-  function seekTo(target: number) {
+  function seekTo(target: number, committed = true) {
     const video = videoEl
     if (!video || !Number.isFinite(target)) return
     const time = mediaTime(target)
     clearSeekFeedback()
+    measure?.seeking(video, committed)
     seekIntent ??= video.paused ? 'pause' : 'play'
     seekAttempts = 0
     if (atMediaTime(video, time)) return settleSeek(video, time)
@@ -276,6 +280,7 @@
   function beginTimelineDrag() {
     if (!videoEl) return
     hold.cancel()
+    measure?.seeking(videoEl, false)
     draggingTimeline = true
     followTarget = null
     followIssued = -1
@@ -310,7 +315,8 @@
   }
 
   function onVideoError() {
-    if (!videoUrl) return
+    if (!videoUrl || ended) return
+    measure?.playbackError(current.id)
     hold.cancel()
     seekIntent = undefined
     playAttempt++
@@ -322,7 +328,8 @@
   }
 
   function retryVideo() {
-    if (!videoEl) return
+    if (!videoEl || ended) return
+    onretry()
     decodedId = readyId = undefined
     failedId = undefined
     if (soundOn && !blocked) audio.activate()
@@ -342,7 +349,7 @@
     if (ended || !videoEl || videoError) return
     // Only releasing at the loop tail chooses pause. Cancellation restores
     // the original position even if the clip was about to loop.
-    if (target === null) return seekTo(scrubFrom)
+    if (target === null) return seekTo(scrubFrom, false)
     if (videoEl.loop && videoEl.duration > END_GAP && target >= videoEl.duration - END_GAP) seekIntent = 'pause'
     seekTo(target)
   }
@@ -384,9 +391,17 @@
     node.playsInline = node.loop = true
     node.preload = 'auto'
     host.prepend(node)
+    if (visit) visit.summary.videos++
     const controller = new AbortController()
     const options = { signal: controller.signal }
     const decoded = () => { if (node === videoEl) markDecoded(node) }
+    if (visit) {
+      const trace = visit
+      if (typeof node.requestVideoFrameCallback !== 'function') trace.summary.noFrameSignal = true
+      node.addEventListener('ratechange', () => trace.rate(node), options)
+      for (const event of ['seeking', 'seeked', 'pause', 'emptied'])
+        node.addEventListener(event, visit.resetFrames, options)
+    }
     node.addEventListener('loadedmetadata', noteVideoSize, options)
     node.addEventListener('loadeddata', decoded, options)
     node.addEventListener('playing', decoded, options)
@@ -404,7 +419,12 @@
     }, options)
     return () => {
       controller.abort()
-      if (!departures.has(node)) node.remove()
+      measure?.detach(node)
+      visit?.resetFrames()
+      if (!departures.has(node)) {
+        node.remove()
+        if (visit) visit.summary.releasedVideos++
+      }
     }
   })
 
@@ -463,8 +483,9 @@
     if (!src || videoError || typeof node.requestVideoFrameCallback !== 'function') return
     let active = true
     let frameId = node.requestVideoFrameCallback(trackFrame)
-    function trackFrame() {
+    function trackFrame(_now: number, metadata: VideoFrameCallbackMetadata) {
       if (!active || node !== videoEl || id !== clipId || src !== videoUrl) return
+      if (visit && metadata && !draggingTimeline) visit.frame(node, metadata.mediaTime)
       if (node.readyState >= 2) decodedId = readyId = id
       if (!node.paused && !node.seeking && !draggingTimeline) currentTime = node.currentTime
       frameId = node.requestVideoFrameCallback(trackFrame)

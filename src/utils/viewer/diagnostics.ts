@@ -7,11 +7,32 @@ export type SampleKind = 'image' | 'direct' | 'redgifs' | 'embed'
 /** One finished patch, with screen pixels per original pixel and the visible centre. */
 export type DetailSample = RegionTimes & {
   ms: number; path: PhotoPath; fit: boolean; scale: number; x: number; y: number; denominator: number
+  ordinal?: number
   failed?: number; browser?: number
 }
 
-/** One committed post switch. Times are milliseconds after the commit. */
-export interface Sample {
+export type SwitchInput = 'touch' | 'wheel' | 'keyboard' | 'button'
+export type SwitchContext = {
+  scope: 'post' | 'gallery'
+  direction: 'next' | 'previous'
+  input: SwitchInput
+  from: 'image' | 'video'
+  viewport: string
+}
+
+/** The initial attempt supplies the timings for switch statistics. */
+export interface Sample extends Attempt {
+  sequence?: number
+  context?: SwitchContext
+  handoff?: number
+  retries?: number
+  recoveries?: number
+  retry?: Attempt
+  ended?: boolean
+}
+
+/** All times are relative to this attempt, including manual recovery. */
+export interface Attempt {
   kind: SampleKind
   /** A decoded element or image was ready when the switch committed. */
   prepared: boolean
@@ -19,8 +40,11 @@ export interface Sample {
   content?: number
   /** First presented video frame, or the image becoming available. */
   frame?: number
+  /** Elapsed wait at failure, interruption or live snapshot, without a frame. */
+  loadingMs?: number
   /** The cover left after the player presented on top. */
   revealed?: number
+  revealBackground?: boolean
   spinner: boolean
   /** Animation frames over 50 ms during the first second. */
   longFrames: number
@@ -35,9 +59,18 @@ export interface Sample {
   known?: boolean
   /** Video only: whether a cover address existed. */
   cover?: boolean
-  /** `waiting` events after the cover left. */
+  qualityReset?: boolean
+  playbackFailed?: boolean
+  background?: boolean
+  /** Stages already complete at the first hide while awaiting a frame. */
+  visibleThrough?: 'handoff' | 'content'
+  frameSource?: 'presented' | 'data'
+  seeks?: number
+  seekMs?: number
+  stallMs?: number
+  /** Buffering episodes after the cover left, excluding seeking. */
   stalls: number
-  sound?: { ready?: number; changes: number; fallback: Record<string, number>; jumps: number }
+  sound?: { ready?: number; background?: boolean; changes: number; fallback: Record<string, number>; jumps: number }
   outcome?: 'failed' | 'unavailable'
   /** Image only: how far its preparation got before the switch. */
   stage?: 'idle' | 'download' | 'decode' | 'ready'
@@ -61,6 +94,8 @@ export interface Sample {
   compute?: number
   encode?: number
   details?: DetailSample[]
+  detailCount?: number
+  slowestDetail?: number
   /** Redgifs only: the address lookup when the switch committed, and how long it took. */
   lookup?: 'none' | 'pending' | 'failed' | 'empty'
   waited?: number
@@ -144,19 +179,35 @@ export const LONG_FRAME_MS = 50
 export const KIND_LABEL: Record<SampleKind, string> = { image: '图片', direct: '直链', redgifs: 'Redgifs', embed: '嵌入' }
 export const OUTCOME_LABEL = { failed: '失败', unavailable: '不可用' } as const
 
+export function latest(sample: Sample): Attempt {
+  return sample.retry ?? sample
+}
+
 export function attention(sample: Sample) {
-  if (sample.outcome) return OUTCOME_LABEL[sample.outcome]
-  if (sample.stalls) return '卡顿'
-  if (sample.spinner) return '转圈'
-  if (sample.longFrames) return '长帧'
-  if (sample.dropped) return '丢帧'
-  if (sample.failure) return '直读失败'
-  return ''
+  const issues = []
+  if (sample.playbackFailed) issues.push('播放故障')
+  if (sample.background || sample.revealBackground || sample.sound?.background) issues.push('跨后台')
+  if (sample.qualityReset) issues.push('帧数重置')
+  if (sample.outcome) issues.push(OUTCOME_LABEL[sample.outcome])
+  if (sample.stalls) issues.push('卡顿')
+  if (sample.spinner) issues.push('转圈')
+  if (sample.longFrames) issues.push('长帧')
+  if (sample.dropped) issues.push('丢帧')
+  if (sample.failure) issues.push('直读失败')
+  return issues.join('、')
 }
 
 export function resultLabel(sample: Sample, live: boolean) {
+  if (sample.retry) {
+    const retry = sample.retry
+    if (retry.playbackFailed) return '播放故障'
+    if (retry.outcome) return '重试' + OUTCOME_LABEL[retry.outcome]
+    if (retry.frame !== undefined) return (retry.frameSource === 'data' ? '恢复就绪 ' : '恢复 ') + retry.frame + ' ms'
+    return live ? '重试中' : '重试中断'
+  }
+  if (sample.playbackFailed) return '播放故障'
   if (sample.outcome) return OUTCOME_LABEL[sample.outcome]
-  if (sample.frame !== undefined) return sample.frame + ' ms'
+  if (sample.frame !== undefined) return (sample.frameSource === 'data' ? '就绪 ' : '') + sample.frame + ' ms'
   return live ? '等待中' : '已中断'
 }
 
@@ -193,12 +244,12 @@ export function slowest(details: DetailSample[]) {
   return details.reduce((max, patch) => Math.max(max, patch.ms), 0)
 }
 
-function describeDetails({ details }: Sample) {
+function describeDetails({ details, detailCount, slowestDetail }: Attempt) {
   if (!details?.length) return
   const first = details[0]
   const label = details.some(patch => patch.path !== first.path) ? '分块转浏览器' : PATH_LABEL[first.path]
   if (details.length === 1) return `细节 ${label} ${first.ms}`
-  return `细节 ${label} 首 ${first.ms} 慢 ${slowest(details)} 共 ${details.length}`
+  return `细节 ${label} 首 ${first.ms} 慢 ${slowestDetail ?? slowest(details)} 共 ${detailCount ?? details.length}${detailCount && detailCount > details.length ? `（保留 ${details.length}）` : ''}`
 }
 
 export const LOOKUP_LABEL = { none: '未发', pending: '查询中', failed: '失败过', empty: '无文件' } as const
@@ -225,17 +276,17 @@ export function soundCounts(samples: NonNullable<Sample['sound']>[]) {
   return `降级 ${fallback}/${changes}${why ? `（${why}）` : ''} 硬跳 ${jumps}`
 }
 
-export function describeSample(sample: Sample) {
+function describeAttempt(sample: Attempt) {
   const parts = [KIND_LABEL[sample.kind], sample.prepared ? '已备' : '未备']
   const stage = describeStage(sample)
   if (stage) parts.push(stage)
-  if (sample.ready !== undefined) parts.push(`r${sample.ready}·${sample.ahead ?? 0}s`)
+  if (sample.ready !== undefined) parts.push(`r${sample.ready}·${sample.ahead ?? '—'}s`)
   const lookup = describeLookup(sample)
   if (lookup) parts.push(lookup)
   if (sample.cover === false) parts.push('无封面')
   if (sample.lookupTime !== undefined) parts.push(`查 ${sample.lookupTime}`)
   if (sample.content !== undefined) parts.push(`见 ${sample.content}`)
-  if (sample.frame !== undefined) parts.push(`${sample.kind === 'image' ? '图' : '帧'} ${sample.frame}`)
+  if (sample.frame !== undefined) parts.push(`${sample.kind === 'image' ? '图' : sample.frameSource === 'data' ? '就绪' : '帧'} ${sample.frame}`)
   if (sample.revealed !== undefined) parts.push(`撤 ${sample.revealed}`)
   const file = describeFile(sample)
   if (file) parts.push(file)
@@ -247,5 +298,39 @@ export function describeSample(sample: Sample) {
   if (sample.longFrames) parts.push(`长帧 ${sample.longFrames}·${sample.worstFrame}`)
   if (sample.presented) parts.push(`丢 ${sample.dropped ?? 0}/${sample.presented}`)
   if (sample.outcome) parts.push(OUTCOME_LABEL[sample.outcome])
+  if (sample.loadingMs !== undefined) parts.push(`等待 ${sample.loadingMs} ms`)
+  if (sample.frameSource === 'data') parts.push('数据就绪回退')
+  if (sample.playbackFailed) parts.push('播放故障')
+  if (sample.background) parts.push('跨后台')
+  if (sample.revealBackground) parts.push('撤封面跨后台')
+  if (sample.sound?.background) parts.push('声音跨后台')
+  if (sample.qualityReset) parts.push('帧数重置')
+  if (sample.stalls && sample.stallMs !== undefined) parts.push(`停顿 ${sample.stallMs} ms`)
+  if (sample.seeks) parts.push(`定位 ${sample.seeks} 次·${sample.seekMs ?? 0} ms`)
+  return parts.join(' ')
+}
+
+export const INPUT_LABEL: Record<SwitchInput, string> = { touch: '触摸', wheel: '滚轮', button: '按钮', keyboard: '键盘' }
+export const SCOPE_LABEL = { post: '跨帖', gallery: '帖内' }
+
+export function describeSample(sample: Sample) {
+  const parts = [describeAttempt(sample)]
+  if (sample.handoff !== undefined) parts.push('交接 ' + sample.handoff)
+  const context = sample.context
+  if (context) {
+    const source = context.from === 'video' ? '视频' : '图片'
+    const target = sample.kind === 'image' ? '图片' : '视频'
+    parts.push(SCOPE_LABEL[context.scope], context.direction === 'next' ? '前进' : '返回',
+      INPUT_LABEL[context.input], `${source}→${target}`, context.viewport)
+  }
+  if (sample.retry) {
+    if (sample.outcome) parts.push('首次' + OUTCOME_LABEL[sample.outcome])
+    parts.push(`重试 ${sample.retries} 次`)
+    if (sample.recoveries) parts.push(`已恢复 ${sample.recoveries} 次`)
+    parts.push('最近重试', describeAttempt(sample.retry))
+    if (!sample.retry.outcome && sample.retry.frame === undefined) parts.push(sample.ended ? '重试中断' : '重试中')
+  } else if (sample.sequence !== undefined && sample.frame === undefined && !sample.outcome) {
+    parts.push(sample.ended ? '已中断' : '等待中')
+  }
   return parts.join(' ')
 }

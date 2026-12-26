@@ -20,7 +20,9 @@
 | `src/components/Grid.svelte`、`Card.svelte` | 挂载附近卡片，按原图地址加载图片，报告真实尺寸和用户操作 |
 | `src/utils/photo/file.ts`、`scheduler.ts`、`cache.ts`、`photos.ts` | 分别处理原文件读取、下载与解码排队、缓存预算与资源释放、图片准备与订阅 |
 | [diagnostics.svelte.ts](../src/store/diagnostics.svelte.ts) | 应用挂载前从地址或标签页存储初始化换帖测量开关。版块测量面板和灯箱共用这份状态 |
-| [diagnosticTools.ts](../src/components/lightbox/diagnosticTools.ts)、[measurement.svelte.ts](../src/components/lightbox/measurement.svelte.ts)、[diagnostics.ts](../src/utils/viewer/diagnostics.ts) | 开启测量后，采样和简报与灯箱并行加载。仅当前会话接入测量，从下一次完整切换开始记录。提交时同步读取准备情况，播放器换节点时撤销旧帧监听。展开详情时准备[复制](../src/components/lightbox/CopyReport.svelte)，首次查看时加载[报告界面](../src/components/lightbox/MeasurementReport.svelte)。统计和文本格式见 [report.ts](../src/utils/viewer/report.ts) |
+| [diagnosticTools.ts](../src/components/lightbox/diagnosticTools.ts)、[measurement.svelte.ts](../src/components/lightbox/measurement.svelte.ts) | 开关开启才与灯箱并行加载。会话决定切换，采样器从就绪后下一次完整切换开始记录，管理首试、手动重试、历史和撤销。仅活动会话能接入，测量失败不阻塞浏览 |
+| [videoMetrics.ts](../src/utils/viewer/videoMetrics.ts)、[deepVisit.ts](../src/utils/viewer/deepVisit.ts) | 前者跟随已出帧的播放器，按节点和前台片段采集质量、等待和定位。后者由测量面板显式启用，从打开到返回独立汇总。记录里不保留节点、资源或帖子引用 |
+| [diagnostics.ts](../src/utils/viewer/diagnostics.ts)、[report.ts](../src/utils/viewer/report.ts) | 简报和记录共用状态文案。[复制](../src/components/lightbox/CopyReport.svelte)与[报告面板](../src/components/lightbox/MeasurementReport.svelte)共用采样快照与分组口径。展开简报后准备复制，首次查看时加载面板，逐块明细按需展开 |
 | `src/components/lightbox/session.svelte.ts` | 每个网格管理待打开目标、历史、焦点和进出动画。关闭时先停止输入和播放，保留退场画面。前进打断退场时先解除旧滚动锁，再挂载新灯箱 |
 | [openingInput.ts](../src/components/lightbox/openingInput.ts) | 首次导入期间跟踪未结束的按压与主动滚动。触屏交给浏览器滚动时，指针取消不代表已抬手。点击仍由原控件处理，会话在确认操作版本有效后才打开 |
 | [ViewerToolbar.svelte](../src/components/lightbox/ViewerToolbar.svelte) | 顶部工具、更多菜单和关闭按钮。顶栏与时间轴共用播放控件，音量和清屏按钮共用局部样式，操作回调由灯箱提供。两处播放控件均按媒体 ID 更新，阻止按压和焦点跨帖 |
@@ -61,7 +63,7 @@ flowchart TD
 
 [灯箱](../src/components/Lightbox.svelte)按媒体 ID 识别切换目标。图片和预览随手势移动，原生视频在独立图层同步移动。提交时沿用可复用的节点，离场画面保留到动画结束或被打断。关闭后释放灯箱持有的资源，网格仍在使用的图片继续保留。
 
-网格在本次访问中保存图集记忆。[翻页控制器](../src/utils/viewer/pager.svelte.ts) 计算候选，灯箱的 `go()` 调用[会话](../src/components/lightbox/session.svelte.ts)确认选择。拒绝时不取走预热资源。确认后在同一次调用内交接播放器、开始可选测量、更新预测方向和工具，再由翻页控制器启动动画。新输入能取消动画，已经选中的媒体保持不变。列表追加或回收前缀时，同一媒体继续使用原有播放状态。
+网格在本次访问中保存图集记忆。[翻页控制器](../src/utils/viewer/pager.svelte.ts) 计算候选，灯箱的 `go()` 调用[会话](../src/components/lightbox/session.svelte.ts)确认选择。开启测量时在提交前暂存时间，拒绝时不取走预热资源，也不结束上次记录。确认后在同一次调用内交接播放器、记录交接耗时、更新预测方向和工具，再由翻页控制器启动动画。上次记录的未结束等待截止于本次提交。新输入能取消动画，已经选中的媒体保持不变。列表追加或回收前缀时，同一媒体继续使用原有播放状态。
 
 相关约定见[图集与换帖](UX.md#a4-图集与换帖)和[灯箱决策](DECISIONS.md#图片与灯箱)，测试见[验收场景](ACCEPTANCE.md#运行测试)。
 
@@ -194,7 +196,8 @@ flowchart TD
 - **厚度**：设置页的 0 至 100 对应根变量 `--glass-weight` 的 0 至 1，由 [GlassLens](../src/components/GlassLens.svelte) 同步更新。各控件从自己的 `--glass-floor` 逐渐变实，浅浮雕控件通过 `--control-face` 跟随。
 - **折射贴图**：`{@attach lens}` 观察实际绘制层的尺寸，按圆角曲面和折射率 1.5 计算位移，中心保持平直。每种形状最多生成 1024 × 256 的贴图，复用最近 16 种形状。厚度只改变位移比例。控件卸载时移除滤镜、观察器和监听。
 - **Chromium**：由 `backdrop-filter` 直接采样背景。
-- **WebKit**：使用[可见区域副本](../src/components/lensBackdrop.ts)，从已显示的图片截取重叠部分再折射。版块顶栏、相关版块、右下工具、适屏图片灯箱的工具和菜单都这样处理。设置预览用对齐的渐变，视频拖动时只在时间提示处借用已解码帧。副本不另外下载、不读回像素、不另开播放器。
+- **WebKit** 使用[可见区域副本](../src/components/lensBackdrop.ts)，从已显示的图片截取重叠部分再折射。版块顶栏、相关版块、右下工具、适屏图片灯箱的工具、菜单和测量简报都这样处理。设置预览用对齐的渐变，视频拖动时只在时间提示处借用已解码帧。副本不另外下载、不读回像素、不另开播放器。
+- **测量报告** [弹层](../src/components/lightbox/MeasureDialog.svelte)共用一层玻璃，WebKit 另用主题底色减轻背景文字透叠。面板内部滚动不需要重画静止的照片。键盘事件先交给内部控件，再阻止传播到灯箱。
 - **滚动时**：WebKit 副本只保留柔化，停下约 0.2 秒后恢复折射，否则会掉帧。顶栏滑入、灯箱捏合和换列表没有滚动事件，副本要单独跟着重画。
 - **没有可用来源时**：超大图的区域画布、任意页面内容和持续播放的视频不复制，保留底色、模糊和边缘高光。
 - **选中滑块**：[choiceIndicator](../src/components/choiceIndicator.ts) 只读取已提交的选择。[键盘移动](../src/components/choiceKeyboard.ts)只计算位置，排序等待确认，时间范围与设置直接选择。位移和形变各用一条曲线，反向时从当前画面继续。

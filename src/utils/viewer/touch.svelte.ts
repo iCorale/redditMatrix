@@ -1,3 +1,4 @@
+import type { SwitchInput } from './diagnostics'
 import { onDestroy } from 'svelte'
 import { reducedMotion } from '../motion'
 import { beginZoom, isDoubleTap, touchPair } from './gestures'
@@ -40,9 +41,9 @@ export function createViewerTouch(view: TouchView, zoom: ReturnType<typeof creat
     cancelTouch()
   }
 
-  function step(axis: 'x' | 'y', dir: -1 | 1, wheel = false) {
+  function step(axis: 'x' | 'y', dir: -1 | 1, input: SwitchInput) {
     interrupt()
-    pager.step(axis, dir, wheel)
+    pager.step(axis, dir, input)
   }
 
   // ── Pinch ─────────────────────────────────────────────────────────────────

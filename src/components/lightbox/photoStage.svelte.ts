@@ -1,3 +1,4 @@
+import type { VisitSummary } from '@utils/viewer/deepVisit'
 import { on } from 'svelte/events'
 import { SvelteMap } from 'svelte/reactivity'
 import type { PhotoSurface } from '@utils/photo/browser'
@@ -5,7 +6,7 @@ import { displaySurface, type ImagePhoto } from '@utils/photo/surface'
 
 // One registry per mounted viewer. The keyed list owns the DOM lifetime;
 // the cache owns the bytes and may still be warming a released surface.
-export function createPhotoStage(onFailure: (source: string, src: string) => void) {
+export function createPhotoStage(onFailure: (source: string, src: string) => void, resources?: Pick<VisitSummary, 'photos' | 'releasedPhotos'>) {
   const boxes = new SvelteMap<string, HTMLDivElement>()
   const surfaces = new SvelteMap<string, { node: PhotoSurface; loaded: boolean }>()
 
@@ -18,6 +19,7 @@ export function createPhotoStage(onFailure: (source: string, src: string) => voi
 
   function trackImage(node: PhotoSurface, id: string) {
     const loaded = node instanceof HTMLImageElement && node.complete && !!node.naturalWidth
+    if (resources) resources.photos++
     surfaces.set(id, { node, loaded })
     const off = on(node, 'load', () => {
       if (surfaces.get(id)?.node !== node) return
@@ -26,6 +28,7 @@ export function createPhotoStage(onFailure: (source: string, src: string) => voi
     })
     return { destroy() {
       off()
+      if (resources) resources.releasedPhotos++
       if (surfaces.get(id)?.node === node) surfaces.delete(id)
     } }
   }

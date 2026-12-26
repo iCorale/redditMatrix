@@ -74,3 +74,13 @@ test('lightbox modules recommend their interaction and lifecycle scenarios', () 
     ['photoStage.svelte.ts', ['A3', 'A4', 'A5', 'A8']]
   ]) assert.deepEqual(recommend(['src/components/lightbox/' + file]).ids, expected, file)
 })
+
+test('measurement sources select the matching lifecycle, reporting and playback checks', () => {
+  const deep = recommend(['src/utils/viewer/deepVisit.ts']).ids
+  assert.deepEqual(deep, ['A1', 'A3', 'A4', 'A5', 'A6', 'A8'])
+  assert.deepEqual(recommend(['src/utils/viewer/videoMetrics.ts']).ids, ['A1', 'A4', 'A6'])
+  assert.deepEqual(recommend(['src/components/lightbox/MeasurementRecord.svelte']).ids, deep)
+  const full = plan(deep)
+  assert.ok(full.node.includes('tests/measurement.test.mjs'))
+  assert.ok(full.webkit.some(item => item.file === 'tests/browser/measurement.test.mjs'))
+})

@@ -73,24 +73,29 @@ export function watchPlayback(node: HTMLVideoElement, set: (level: PlaybackBudge
   return () => controller.abort()
 }
 
-function createSlot(id: string, src: string, preload: 'metadata' | 'auto'): Slot {
-  const node = document.createElement('video')
-  node.muted = node.playsInline = true
-  node.preload = preload
-  node.src = src
-  node.load()
-  return { id, src, node }
-}
-
-function release(slot?: Slot) {
-  if (!slot) return
-  slot.node.removeAttribute('src')
-  slot.node.load()
-}
+// Optional counts only. Predictions never retain a visit or call the UI.
+export type ClipCounts = { created: number; taken: number; ready: number; unused: number }
 
 // Detached nodes never play. A prediction can advance from metadata to
 // neighbour to foreground without assigning its URL a second time.
-export function createClipQueue(show: (frame?: ClipFrame) => void, ready: (id?: string) => void) {
+export function createClipQueue(show: (frame?: ClipFrame) => void, ready: (id?: string) => void, resources?: ClipCounts) {
+  function createSlot(id: string, src: string, preload: 'metadata' | 'auto'): Slot {
+    const node = document.createElement('video')
+    node.muted = node.playsInline = true
+    node.preload = preload
+    node.src = src
+    if (resources) resources.created++
+    node.load()
+    return { id, src, node }
+  }
+
+  function release(slot?: Slot) {
+    if (!slot) return
+    if (resources) resources.unused++
+    slot.node.removeAttribute('src')
+    slot.node.load()
+  }
+
   let near: Slot | undefined
   let far: Slot | undefined
   // Only the two closest predictions capture frames or upgrade to auto.
@@ -279,6 +284,10 @@ export function createClipQueue(show: (frame?: ClipFrame) => void, ready: (id?: 
       if (slot.frame) show(slot.frame)
     }
     borrowed = false
+    if (resources) {
+      resources.taken++
+      if (slot.node.readyState >= 2) resources.ready++
+    }
     return slot.node
   }
   function prepared(item: Post) {

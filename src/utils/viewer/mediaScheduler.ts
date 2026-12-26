@@ -1,5 +1,5 @@
 import type { Post } from '../feed/model'
-import { createClipQueue, watchPlayback, type PlaybackBudget } from './clipQueue'
+import { createClipQueue, watchPlayback, type PlaybackBudget, type ClipCounts } from './clipQueue'
 import { getRedgifsMedia } from '../api'
 import { clipLookup, clipSource } from './clipSource'
 import { galleryPreloader, prepareNeighbor, type ClipFrame } from './preload'
@@ -25,7 +25,7 @@ type Prediction = Parameters<ReturnType<typeof createClipQueue>['sync']>
 
 // One scheduler owns predictions for the lifetime of an open viewer. Visible
 // images and the foreground player remain independently owned by the UI.
-export function createMediaScheduler(show: (frame?: ClipFrame) => void, resolved?: () => void) {
+export function createMediaScheduler(show: (frame?: ClipFrame) => void, resolved?: () => void, resources?: ClipCounts) {
   const gallery = galleryPreloader()
   // One lookup per file and activation. A failure waits for the post to
   // become current, where the lightbox asks again. A few run at once so a
@@ -69,7 +69,7 @@ export function createMediaScheduler(show: (frame?: ClipFrame) => void, resolved
     idle = available
     gallery.setIdle(idle)
   }
-  const clips = createClipQueue(show, id => { clipId = id; updateIdle() })
+  const clips = createClipQueue(show, id => { clipId = id; updateIdle() }, resources)
 
   function prepare(item?: Post) {
     if (neighbor === item) return

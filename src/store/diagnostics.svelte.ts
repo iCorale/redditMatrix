@@ -1,8 +1,15 @@
+import type { DeepVisit, VisitStart } from '@utils/viewer/deepVisit'
+
+type StartVisit = (info: VisitStart) => DeepVisit
+// Only the on-demand report can opt in. Never restore deep probes on reload.
+let startVisit = $state.raw<StartVisit>()
+
 const KEY = 'redditMatrix:debug'
 let enabled = $state(false)
 
 function save(value: boolean) {
   enabled = value
+  if (!value) startVisit = undefined
   try {
     if (value) sessionStorage.setItem(KEY, '1')
     else sessionStorage.removeItem(KEY)
@@ -11,6 +18,8 @@ function save(value: boolean) {
 
 export const measurement = {
   get enabled() { return enabled },
+  get startVisit() { return enabled ? startVisit : undefined },
+  setDepth(start?: StartVisit) { startVisit = enabled ? start : undefined },
 
   // Run before mounting the router, while the original query is still available.
   initialize() {

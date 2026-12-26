@@ -4,7 +4,7 @@ import { intrinsicHeight, intrinsicWidth } from '@utils/photo/browser'
 // already displayed pixels; never start another download or read pixels back.
 export function backdrop(node: HTMLElement) {
   const preview = node.classList.contains('preview')
-  const photo = node.matches('.top-actions,.close-btn,.more-menu')
+  const photo = node.matches('.top-actions,.close-btn,.more-menu,.measure-face,.measure-panel')
   if (!preview && !photo && !node.matches('header:has(.sorts),.related-row,.dock')) return
   const layer = document.createElement('canvas')
   const context = layer.getContext('2d')
@@ -67,7 +67,13 @@ export function backdrop(node: HTMLElement) {
     clearTimeout(resting)
     resting = setTimeout(() => layer.style.removeProperty('--glass-refraction'), 160)
   }
-  if (!preview && !photo) document.addEventListener('scroll', scrolling, true)
+  function refresh(event: Event) {
+    // The report scrolls independently of both the photo and the grid.
+    if ((event.type === 'scroll' || event.type === 'transitionend') &&
+        event.target instanceof Element && event.target.closest('.measure-sheet')) return
+    if (event.type === 'scroll' && !photo) scrolling()
+    schedule()
+  }
   const events = preview ? ['seeked', 'pointermove', 'loadeddata'] : ['scroll', 'load', 'transitionend', 'visibilitychange']
   // Cards can be replaced, and the viewer closed, without a scroll or a load.
   // The feed outlives every grid. A pinch moves the photo by its inline style.
@@ -77,7 +83,7 @@ export function backdrop(node: HTMLElement) {
   if (!preview && sourceRoot) {
     changes.observe(sourceRoot, { childList: true, subtree: true, attributeFilter: photo ? ['class', 'style'] : ['class'] })
   }
-  for (const name of events) document.addEventListener(name, schedule, true)
+  for (const name of events) document.addEventListener(name, refresh, true)
   const resize = new ResizeObserver(schedule)
   resize.observe(layer)
   // The button can stay 44px while rotation moves the photo underneath it.
@@ -87,9 +93,8 @@ export function backdrop(node: HTMLElement) {
     layer,
     destroy() {
       media.removeEventListener('change', schedule)
-      document.removeEventListener('scroll', scrolling, true)
       clearTimeout(resting)
-      for (const name of events) document.removeEventListener(name, schedule, true)
+      for (const name of events) document.removeEventListener(name, refresh, true)
       changes.disconnect()
       resize.disconnect()
       cancelAnimationFrame(pending)

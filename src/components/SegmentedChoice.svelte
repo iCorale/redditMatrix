@@ -50,7 +50,7 @@
     grid-auto-columns: 1fr;
     border: 0.25rem solid transparent;
     border-radius: 999px;
-    background: var(--surface-2);
+    background: var(--choice-track, var(--surface-2));
     --choice-inset: 0;
     --choice-color: light-dark(white, #494950);
     button {

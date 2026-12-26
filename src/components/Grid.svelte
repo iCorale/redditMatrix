@@ -525,6 +525,7 @@
     bind:this={lightbox}
     clipboard={viewer.clipboard}
     tools={viewer.tools}
+    visit={viewer.visit}
     audio={viewer.audio}
     {catalog}
     {opened}

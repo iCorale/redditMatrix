@@ -1,8 +1,10 @@
+import type { VisitSummary } from '@utils/viewer/deepVisit'
 import type VideoPlayer from '../VideoPlayer.svelte'
 import type { Post } from '@utils/feed/model'
 import { clipFrame, type ClipFrame } from '@utils/viewer/preload'
 
 interface View {
+  readonly resources?: Pick<VisitSummary, 'releasedVideos'>
   readonly id: string
   readonly player: ReturnType<typeof VideoPlayer> | undefined
   readonly sound: boolean
@@ -67,6 +69,7 @@ export function createVideoStage(view: View) {
     if (!node) return
     return () => {
       node.remove()
+      if (view.resources) view.resources.releasedVideos++
       node.removeAttribute('src')
       node.load()
     }

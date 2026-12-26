@@ -1640,3 +1640,258 @@ test('[A1 A8] keyboard undo after reopening search returns focus to the new fiel
   assert.deepEqual(await page.locator('dialog .pick').allInnerTexts(), ['stars'])
   assert.equal(calls.length, 1)
 })
+
+test('[A1 A3] measurement actions use the panel glass, with distinct hover, press and release', async t => {
+  const { page, calls } = await fixture(t)
+  await page.goto(homeUrl() + 'r/space?debug=1')
+  await page.locator('#card-0 .img').click()
+  await page.getByText('等待换帖', { exact: true }).click()
+  const panel = page.locator('.diagnostics section')
+  await panel.getByRole('button', { name: '复制', exact: true }).waitFor()
+  for (const label of ['查看报告', '复制']) {
+    const target = panel.getByRole('button', { name: label, exact: true })
+    const resting = await target.evaluate(el => {
+      const style = getComputedStyle(el)
+      return [style.backgroundImage, style.boxShadow, style.backgroundColor]
+    })
+    assert.deepEqual(resting, ['none', 'none', 'rgba(0, 0, 0, 0)'], label)
+    await checkButtonFeedback(page, target)
+  }
+  assert.equal(await page.locator('dialog[open], .toast').count(), 0)
+  assert.equal(calls.length, 1)
+})
+
+test('[A1 A3] measurement sheet has no accent perimeter and keeps keyboard focus on controls', async t => {
+  const { page, open } = await fixture(t)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await open()
+  const trigger = page.getByRole('button', { name: '换帖测量' })
+  await trigger.press('Enter')
+  const sheet = page.getByRole('dialog', { name: '换帖测量' })
+  const close = sheet.getByRole('button', { name: '关闭报告' })
+  await close.waitFor()
+  await afterPaint(page)
+  const box = await sheet.boundingBox()
+  // Look directly in the two pixels above the straight part of the rim.
+  const strip = await page.screenshot({ clip: { x: 44, y: Math.round(box.y) - 4, width: 302, height: 2 } })
+  const tinted = await page.evaluate(async bytes => {
+    const image = new Image()
+    image.src = 'data:image/png;base64,' + bytes
+    await image.decode()
+    const ctx = document.createElement('canvas').getContext('2d')
+    ctx.canvas.width = image.width
+    ctx.canvas.height = image.height
+    ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--accent-color')
+    ctx.fillRect(0, 0, 1, 1)
+    const accent = ctx.getImageData(0, 0, 1, 1).data
+    ctx.drawImage(image, 0, 0)
+    const pixels = ctx.getImageData(0, 0, image.width, image.height).data
+    let total = 0
+    for (let i = 0; i < pixels.length; i += 4)
+      if ([0, 1, 2].every(c => Math.abs(accent[c] - pixels[i + c]) <= 4)) total++
+    return total
+  }, strip.toString('base64'))
+  assert.equal(tinted, 0)
+  assert.equal(await sheet.evaluate(el => getComputedStyle(el).outlineStyle), 'none')
+  await close.focus()
+  assert.equal(await close.evaluate(el => el.matches(':focus-visible') && getComputedStyle(el).outlineStyle !== 'none'), true)
+  await page.keyboard.press('Escape')
+  await sheet.waitFor({ state: 'detached' })
+  assert.equal(await trigger.evaluate(node => document.activeElement === node), true)
+})
+
+test('[A1 A3] the measurement mode indicator and keyboard follow the selected option inside a modal', async t => {
+  const { page } = await fixture(t)
+  await page.goto(homeUrl() + 'r/space?debug=1')
+  await page.getByRole('button', { name: '换帖测量' }).click()
+  const group = page.getByRole('radiogroup', { name: '采集模式' })
+  await group.getByRole('radio', { name: '日常' }).press('ArrowRight')
+  assert.equal(await group.getByRole('radio', { name: '深度诊断' }).getAttribute('aria-checked'), 'true')
+  assert.equal(await group.locator('[aria-checked=true]:focus-visible').count(), 1)
+  await page.keyboard.press('Home')
+  assert.equal(await group.getByRole('radio', { name: '日常' }).getAttribute('aria-checked'), 'true')
+  assert.equal(await group.locator('.indicator').count(), 1)
+})
+
+test('[A1 A3] the measurement sheet shares live glass thickness with settings and honours higher contrast', async t => {
+  const { page } = await fixture(t, undefined, true)
+  const prefs = await page.context().newPage()
+  await prefs.goto(homeUrl() + 'settings')
+  const slider = prefs.getByRole('slider')
+  await page.goto(homeUrl() + 'r/space?debug=1')
+  await page.getByRole('button', { name: '换帖测量' }).tap()
+  const sheet = page.getByRole('dialog', { name: '换帖测量' })
+  await sheet.getByRole('switch').waitFor()
+  const read = () => sheet.evaluate(el => {
+    const s = getComputedStyle(el, el.classList.contains('rm-glass-before') ? '::before' : null)
+    return { color: s.backgroundColor, filter: s.backdropFilter || s.webkitBackdropFilter }
+  })
+  for (const name of ['浅色', '深色']) {
+    await prefs.getByRole('radio', { name }).tap()
+    await page.waitForFunction(dark => document.documentElement.dataset.scheme === (dark ? 'dark' : 'light'), name === '深色')
+    const samples = []
+    for (const [key, weight] of [['Home', '0'], ['End', '1']]) {
+      await slider.press(key)
+      await page.waitForFunction(value => getComputedStyle(document.documentElement).getPropertyValue('--glass-weight').trim() === value, weight)
+      await afterPaint(page)
+      samples.push(await read())
+    }
+    assert.notEqual(samples[0].color, samples[1].color, name)
+    assert.match(samples[0].filter, /blur\(/)
+    assert.notEqual(samples[0].filter, samples[1].filter)
+  }
+  await page.emulateMedia({ contrast: 'more' })
+  await afterPaint(page)
+  const solid = await read()
+  assert.equal(solid.filter, 'none')
+  assert.match(solid.color, /^rgb\(/)
+})
+
+test('[A1 A3 A5] measurement borrows fitted photo glass only while present and releases it on exit', async t => {
+  const { page } = await fixture(t, () => rows(40).map(({ data }) => ({ data: { ...data, width: 700, height: 1800 } })), true)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.route('**/*.svg', route => route.fulfill({
+    contentType: 'image/svg+xml',
+    body: '<svg xmlns="http://www.w3.org/2000/svg" width="700" height="1800"><rect width="700" height="1800" fill="skyblue"/><path d="M0 0L700 720V1800H0" fill="navy"/></svg>'
+  }))
+  await page.goto(homeUrl() + 'r/space?debug=1')
+  const copies = await page.evaluate(() => CSS.supports('-webkit-backdrop-filter', 'blur(1px)'))
+  await page.locator('#card-0 .img').tap()
+  await page.waitForSelector('img.fit.visible[data-photo]')
+  await page.getByText('等待换帖', { exact: true }).tap()
+  await page.locator('.diagnostics section').waitFor()
+  const ids = []
+  for (const host of ['.brief span', '.diagnostics section']) {
+    const layer = page.locator(host)
+    await page.waitForFunction(q => document.querySelector(q)?.style.getPropertyValue('--glass-refraction'), host)
+    const state = await layer.evaluate(el => ({
+      filter: getComputedStyle(el, '::before').backdropFilter,
+      map: el.style.getPropertyValue('--glass-refraction')
+    }))
+    assert.match(state.filter, /blur/)
+    ids.push(state.map.match(/#(rm-lens-\d+)/)[1])
+    if (copies) await layer.locator('.rm-copy').waitFor({ state: 'visible' })
+  }
+  await page.setViewportSize({ width: 844, height: 390 })
+  if (copies) await page.locator('.brief .rm-copy').waitFor({ state: 'hidden' })
+  await page.setViewportSize({ width: 390, height: 844 })
+  if (copies) await page.locator('.brief .rm-copy').waitFor({ state: 'visible' })
+  await page.locator('.brief').tap()
+  await page.locator('.diagnostics section').waitFor({ state: 'detached' })
+  await page.waitForFunction(id => !document.getElementById(id), ids[1])
+  await page.locator('.close-btn').tap()
+  await page.waitForSelector('.overlay', { state: 'detached' })
+  await page.waitForFunction(id => !document.getElementById(id), ids[0])
+  assert.equal(await page.locator('.diagnostics .rm-copy').count(), 0)
+})
+
+test('[A1 A3] a phone report without history fits its content and grows for the first result', async t => {
+  const { page, open } = await fixture(t, undefined, true)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await open()
+  await page.getByRole('button', { name: '换帖测量' }).tap()
+  const sheet = page.getByRole('dialog', { name: '换帖测量' })
+  const toggle = sheet.getByRole('switch')
+  await toggle.waitFor()
+  const close = sheet.getByLabel('关闭报告')
+  const checkSpace = () => sheet.evaluate(node => {
+    const tip = node.querySelector('.scroll > p')
+    const gap = node.getBoundingClientRect().bottom - tip.getBoundingClientRect().bottom
+    return gap >= 0 && gap <= parseFloat(getComputedStyle(node).getPropertyValue('--tap'))
+  })
+  assert.ok(await checkSpace())
+  await toggle.tap()
+  await sheet.getByRole('radiogroup', { name: '采集模式' }).waitFor()
+  assert.ok(await checkSpace())
+  const empty = await sheet.boundingBox()
+  await close.tap()
+  await page.locator('#card-0 .img').tap()
+  await page.getByText('等待换帖', { exact: true }).tap()
+  await page.keyboard.press('ArrowDown')
+  await page.waitForSelector('[data-photo].visible[alt="sky1"]')
+  await page.getByText('查看报告').tap()
+  await sheet.getByText('有效 1 / 1').waitFor()
+  assert.ok((await sheet.boundingBox()).height > empty.height)
+  await sheet.getByText('清空记录').tap()
+  await sheet.getByText(/撤销清空/).tap()
+  await sheet.getByText('有效 1 / 1').waitFor()
+})
+
+test('[A3 A6] lookup error retry uses the same glass action feedback and cancels on pointer exit', async t => {
+  const unavailable = { data: { name: 't3_error', title: 'Offline', width: 160, height: 90,
+    url: 'https://www.redgifs.com/watch/retry', thumbnail: 'https://images.example/still.svg' } }
+  const { page, open } = await fixture(t, () => [unavailable, ...rows(60)])
+  let requests = 0
+  await page.route(url => url.pathname.endsWith('redgifs-poster.json'), r => {
+    requests++
+    return r.fulfill({ status: 502, body: '' })
+  })
+  await open()
+  await page.locator('#card-0 .img').click()
+  const button = page.getByRole('button', { name: '重新加载', exact: true })
+  await button.waitFor()
+  const alert = page.getByRole('alert').filter({ has: button })
+  const centered = await alert.evaluate(el => {
+    const { left, right } = el.getBoundingClientRect()
+    return Math.abs(left + right - innerWidth) <= 1
+  })
+  assert.ok(centered)
+  const previous = requests
+  // Compare the same compositing layer before and after the press. On
+  // Chromium its first hover can change text antialiasing by one level.
+  await button.hover()
+  await afterPaint(page)
+  await checkButtonFeedback(page, button)
+  assert.equal(requests, previous)
+  assert.ok(await button.isVisible())
+})
+
+test('[A1 A3] slow and failed report imports keep a compact, dismissible phone sheet', async t => {
+  const { page, open } = await fixture(t, undefined, true)
+  await page.setViewportSize({ width: 390, height: 844 })
+  const pending = Promise.withResolvers()
+  t.after(() => pending.resolve())
+  await page.route(/\/MeasurementReport-[^/]+\.js$/, async route => {
+    await pending.promise
+    await route.abort()
+  })
+  await open()
+  const trigger = page.getByRole('button', { name: '换帖测量' })
+  await trigger.tap()
+  const report = page.getByRole('dialog', { name: '换帖测量' })
+  const cancel = report.getByText('正在加载… 取消')
+  await cancel.waitFor()
+  const compact = () => report.evaluate(el => {
+    const button = el.querySelector('button')
+    const area = el.getBoundingClientRect(), target = button.getBoundingClientRect()
+    return target.height >= 44 && area.bottom - target.bottom <= 44 && target.top - area.top <= 44
+  })
+  assert.ok(await compact())
+  pending.resolve()
+  const failure = report.getByText('测量报告加载失败，点此关闭')
+  await failure.waitFor()
+  assert.ok(await compact())
+  await failure.tap()
+  await report.waitFor({ state: 'detached' })
+  assert.ok(await trigger.isVisible())
+})
+
+test('[A1 A3] measurement sheet uses one placement at the tablet breakpoint', async t => {
+  const { page, open } = await fixture(t, undefined, true)
+  await open()
+  await page.getByRole('button', { name: '换帖测量' }).tap()
+  const sheet = page.getByRole('dialog', { name: '换帖测量' })
+  await sheet.getByRole('switch').waitFor()
+  for (const width of [735, 736, 737, 735]) {
+    await page.setViewportSize({ width, height: 414 })
+    await afterPaint(page)
+    const placement = await sheet.evaluate(node => {
+      const { left, top, right, bottom } = node.getBoundingClientRect()
+      const style = getComputedStyle(node)
+      const centered = Math.abs(left + right - innerWidth) <= 1
+      const side = Math.abs(right - innerWidth) <= 1 && top <= 1
+      return { centered, side, anchored: Math.abs(bottom - innerHeight) <= 1, roundRight: parseFloat(style.borderTopRightRadius) > 0 }
+    })
+    assert.deepEqual(placement, { centered: width < 736, side: width >= 736, anchored: true, roundRight: width < 736 }, String(width))
+  }
+})

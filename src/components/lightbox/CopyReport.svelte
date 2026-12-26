@@ -1,13 +1,13 @@
 <script lang="ts">
   import { onDestroy } from 'svelte'
+  import Copy from '~icons/mdi/content-copy'
   import { createClipboardSession, type ClipboardSession } from './clipboard'
   import { diagnosticsReport } from '@utils/viewer/report'
-  import type { Sample } from '@utils/viewer/diagnostics'
-  import { records } from './measurement.svelte'
+  import { records, type ViewerDiagnostics } from './measurement.svelte'
   import MeasureDialog from './MeasureDialog.svelte'
 
-  let { live, full = false, clipboard = createClipboardSession() }: {
-    live?: Sample
+  let { viewer, full = false, clipboard = createClipboardSession() }: {
+    viewer?: ViewerDiagnostics
     full?: boolean
     clipboard?: ClipboardSession
   } = $props()
@@ -47,8 +47,7 @@
   }
 
   async function copy() {
-    const environment = `${innerWidth}×${innerHeight}@${devicePixelRatio} · ${navigator.userAgent}`
-    const text = diagnosticsReport(records.snapshot(live), environment)
+    const text = diagnosticsReport(records.snapshot(viewer), '本标签页 · 全部记录', records.visits)
     const request = clipboard.start()
     release = request.release
     if (!window.isSecureContext || !navigator.clipboard) {
@@ -74,27 +73,53 @@
   }
 </script>
 
-<button class="rm-pill" type="button" class:full onclick={copy}>{copied ? '已复制测量结果' : full ? '复制完整报告' : '复制'}</button>
+<button class={full ? 'rm-pill rm-primary full' : 'rm-glass-action'} type="button" onclick={copy}>
+  {#if !full}<Copy />{/if}
+  {copied ? '已复制测量结果' : full ? '复制完整报告' : '复制'}
+</button>
 {#if manual}
   <MeasureDialog label="手动复制测量结果" onclose={() => manual = ''}>
     <div class="manual-copy">
+      <h2>手动复制</h2>
       <p>浏览器不允许自动复制。长按文字，选「全选」后拷贝。</p>
-      <textarea readonly value={manual} use:selectAll></textarea>
-      <button class="rm-pill" type="button" onclick={() => manual = ''}>完成</button>
+      <textarea aria-label="测量报告内容" readonly value={manual} use:selectAll></textarea>
+      <button class="rm-pill rm-primary" type="button" onclick={() => manual = ''}>完成</button>
     </div>
   </MeasureDialog>
 {/if}
 
 <style>
-  button {
-    min-height: 44px;
-    border: 0;
-    color: inherit;
-    font: inherit;
-    cursor: pointer;
-    pointer-events: auto;
+  button.full { flex: 1.6 1 auto; }
+  .manual-copy { display: flex; flex-direction: column; height: 100%; min-height: 0; gap: var(--space-m); }
+  h2 { margin: 0; font-size: 1.25rem; }
+  p { margin: 0; font-size: var(--text-note); color: var(--muted-color); }
+  textarea {
+    flex: 1;
+    min-height: 0;
+    min-width: 0;
+    padding: min(12px, var(--space-m));
+    font: max(16px, 1rem)/1.6 var(--font-sans);
+    font-variant-numeric: tabular-nums;
+    color: var(--foreground-color);
+    background: var(--control-face), var(--surface-1);
+    border: 1px solid var(--line-color);
+    border-radius: var(--radius-m);
+    resize: none;
+    user-select: text;
+    -webkit-user-select: text;
+    overscroll-behavior: contain;
   }
-  button.full { flex: 1; border-radius: 14px; background: var(--foreground-color); color: var(--background-color); font-weight: 650; }
-  .manual-copy { display: flex; flex-direction: column; height: 100%; }
-  textarea { flex: 1; min-height: 0; padding: 12px; font-size: 16px; user-select: text; -webkit-user-select: text; }
+  textarea:focus-visible { outline-color: var(--muted-color); }
+  @media (orientation: landscape) and (max-height: 420px) {
+    .manual-copy {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      grid-template-rows: auto minmax(0, 1fr);
+      align-items: center;
+      gap: var(--space-xs) var(--space-s);
+    }
+    .manual-copy h2 { display: none; }
+    .manual-copy button { grid-area: 1 / 2; }
+    .manual-copy textarea { grid-column: 1 / -1; align-self: stretch; padding: var(--space-xs); }
+  }
 </style>
