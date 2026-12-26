@@ -184,7 +184,7 @@ const SKIP_URL_PREFIXES = [
  */
 function extractPosts(raw: unknown, subreddit: string): Post[] | false {
   const item = fields(fields(raw)?.data)
-  if (item?.is_self || item?.over_18 || item?.over18 || item?.nsfw) return []
+  if (item?.is_self) return []
   if (typeof item?.name !== 'string' || !item.name ||
       typeof item.url !== 'string' || !item.url) return false
   const meta = postMeta(item)

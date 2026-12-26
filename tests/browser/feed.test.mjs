@@ -7,7 +7,7 @@ test('a gif feed cover uses the poster shown on the first card', async t => {
   const { page, open } = await fixture(t, () => [{
     data: {
       name: 't3_gif0', title: 'clip', author: 'ada', score: 1, num_comments: 0, created_utc: 1,
-      permalink: '/r/nsfw_gif/comments/gif0/clip/',
+      permalink: '/r/space/comments/gif0/clip/',
       url: 'https://www.redgifs.com/watch/Example',
       thumbnail: 'https://preview.redd.it/blur.jpg?width=140&blur=40',
       preview: { images: [{ source: { url: 'https://preview.redd.it/blur.jpg?width=320&blur=40', width: 320, height: 320 } }] }

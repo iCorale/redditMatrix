@@ -1,4 +1,4 @@
-/** A direct video file the lightbox can play. Host and rating are not filtered. */
+/** A direct video file the lightbox can play. Any http or https mp4 or webm is accepted. */
 export function videoSource(link: string): string | null {
   let url: URL
   try {

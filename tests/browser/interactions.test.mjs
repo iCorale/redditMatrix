@@ -100,7 +100,7 @@ test('[A1] UX refresh keeps the old feed until a successful response', async t =
 
 test('UX the feed dock keeps refresh between related communities and jump', async t => {
   const { page, open } = await fixture(t)
-  await page.route('**/related.json*', route => route.fulfill({ json: { names: ['pics', 'EarthPorn'] } }))
+  await page.route('**/related.json*', route => route.fulfill({ json: { names: ['pics', 'MostBeautiful'] } }))
   await page.setViewportSize({ width: 390, height: 844 })
   await open()
   await page.waitForSelector('#card-0 .shown')
