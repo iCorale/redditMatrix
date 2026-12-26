@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { fixture, homeInput, homeUrl, origin } from './fixture.mjs'
+import { directoryUrl, fixture, homeInput, homeUrl, origin } from './fixture.mjs'
 
 test('a gif feed cover uses the poster shown on the first card', async t => {
   const poster = 'https://media.redgifs.com/Example-mobile.jpg'
@@ -53,7 +53,7 @@ test('home fits narrow screens, disables edge arrows and resets the rail on filt
   await input.fill('W'.repeat(21))
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320)
   assert.equal(await page.locator('.rail').count(), 0)
-  assert.deepEqual(outside, [])
+  assert.deepEqual(outside, [directoryUrl])
 })
 
 
@@ -77,9 +77,12 @@ test('[A1] home shows a discover placeholder until the directory arrives or fail
   const { page } = await fixture(t)
   let release
   const held = new Promise(resolve => { release = resolve })
-  await page.route(homeUrl() + 'discover.json', async route => {
+  await page.route(directoryUrl, async route => {
     await held
-    await route.fulfill({ json: { names: ['cats', 'space', 'pics'] } })
+    await route.fulfill({
+      json: { names: ['cats', 'space', 'pics'] },
+      headers: { 'Access-Control-Allow-Origin': '*' }
+    })
   })
   await page.goto(homeUrl())
   await page.waitForSelector('#discover[aria-busy="true"]')
@@ -97,7 +100,7 @@ test('[A1] home shows a discover placeholder until the directory arrives or fail
 
 test('[A1] a failed discover directory replaces the placeholder with an error', async t => {
   const { page } = await fixture(t)
-  await page.route(homeUrl() + 'discover.json', route => route.fulfill({ status: 502 }))
+  await page.route(directoryUrl, route => route.fulfill({ status: 502 }))
   await page.goto(homeUrl())
   await page.getByText('暂时无法读取列表。').waitFor()
   assert.equal(await page.locator('#discover[aria-busy="true"]').count(), 0)
@@ -126,12 +129,12 @@ test('touch home rail shows edge cues while more recent items remain', async t =
   })
 })
 
-test('[A1] discovery reads the bundled interests from the application origin only', async t => {
-  const { page } = await fixture(t, undefined, true, null)
+test('[A1] discovery reads the directory URL only', async t => {
+  const { page } = await fixture(t, undefined, true, ['space', 'cats'])
   const requests = []
   page.on('request', req => { if (req.resourceType() === 'fetch') requests.push(req.url()) })
   await page.goto(homeUrl())
   await page.waitForSelector('#discover[aria-busy="false"]')
-  assert.deepEqual(requests, [homeUrl() + 'discover.json'])
+  assert.deepEqual(requests, [directoryUrl])
   await page.getByRole('button', { name: 'r/space', exact: true }).waitFor()
 })

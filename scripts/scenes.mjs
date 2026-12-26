@@ -81,7 +81,7 @@ export function plan(ids, cases = browserCases()) {
 
 // Hints only. Changes outside known areas must stay visible to the reviewer.
 const areas = [
-  ['A1', 'assets/discover.json', 'pages/{index,settings}.svelte', 'components/{CancellableList,List,Results,SegmentedChoice}.svelte',
+  ['A1', 'pages/{index,settings}.svelte', 'components/{CancellableList,List,Results,SegmentedChoice}.svelte',
     'components/choice{Indicator,Keyboard}.ts', 'store/{ordering,related,diagnostics}.svelte.ts', 'utils/{search,subreddit}.ts'],
   ['A1 A2', 'components/Navbar.svelte', 'components/navbar/**', 'store/feed.svelte.ts'],
   ['A1 A2 A3 A8', 'pages/_layout.svelte', 'components/Toast.svelte', 'store/toast.svelte.ts'],

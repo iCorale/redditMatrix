@@ -31,6 +31,8 @@ export const rows = (count, prefix = 'sky') => Array.from({ length: count }, (_,
     url: 'https://images.example/' + prefix + i + '.svg' }
 }))
 
+export const directoryUrl = 'https://redditmetrix.com/discover.json'
+
 export async function fixture(t, listing = () => rows(60), touch = false, directory = [], deviceScaleFactor = 1) {
   const context = await browser.newContext({
     viewport: { width: 900, height: 650 }, reducedMotion: 'reduce', hasTouch: touch, deviceScaleFactor
@@ -55,8 +57,11 @@ export async function fixture(t, listing = () => rows(60), touch = false, direct
   })
   await page.context().route('**/*', async route => {
     const url = new URL(route.request().url())
-    if (url.href === homeUrl() + 'discover.json' && directory !== null) {
-      return route.fulfill({ json: { names: directory } })
+    if (url.href === directoryUrl && directory !== null) {
+      return route.fulfill({
+        json: { names: directory },
+        headers: { 'Access-Control-Allow-Origin': '*' }
+      })
     }
     if (url.origin === origin) return route.continue()
     if (url.host === 'images.example') return route.fulfill({

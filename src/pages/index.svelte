@@ -19,7 +19,7 @@
   const { navigate } = useNavigation()
 
   const previewCount = 24
-  const directoryUrl = import.meta.env.BASE_URL + 'discover.json'
+  const directoryUrl = 'https://redditmetrix.com/discover.json'
   let value = $state(savedView.value)
   let expanded = $state(savedView.expanded)
   let input: HTMLInputElement
