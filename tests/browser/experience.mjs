@@ -115,5 +115,6 @@ test('touch feed, direction change, viewer, 1:1 detail and return', async t => {
   }
   const report = '### Chromium · 390 × 844 · 5 synthetic journeys\n\n' + lines.join('\n') + '\n\n'
   t.diagnostic(report)
+  if (process.env.MATRIX_UX_SAMPLES === '1') t.diagnostic('MATRIX_UX_SAMPLES ' + JSON.stringify(samples))
   if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY, report)
 })

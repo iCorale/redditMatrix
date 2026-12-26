@@ -1,5 +1,5 @@
 import type { AudioSession } from './audioSession'
-import { playableSeconds } from './clipQueue'
+import { playableSeconds, watchStall } from './clipQueue'
 import { mediaRate, STOP_MS, type createRateSwitch, type Media } from './playbackRate'
 import workletUrl from './wsola.ts?worker&url'
 
@@ -57,6 +57,7 @@ export function createSoundtrack(video: Media, audio: AudioSession, speed: Retur
   audio.activate()
   const controller = new AbortController()
   const { signal } = controller
+  const stalled = watchStall(video, signal)
   let context: AudioContext
   const startTime = video.currentTime
   let node: AudioWorkletNode | undefined
@@ -168,7 +169,9 @@ export function createSoundtrack(video: Media, audio: AudioSession, speed: Retur
     if (signal.aborted || context || !video.audioTracks?.length || !(video.duration > 0)) return
     if (video.duration > MAX_SECONDS) return fail('超限')
     if (!audio.context || video.paused || video.seeking) return
-    if (!running || video.readyState < 3) return
+    // An existing worklet may follow playback before we have enough
+    // evidence to spend bandwidth on a new background download.
+    if (!running || stalled() || video.readyState < 3) return
     if (video.buffered.length ? playableSeconds(video) < 2 : video.readyState < 4 || video.currentTime <= startTime) {
       idle = undefined
       return

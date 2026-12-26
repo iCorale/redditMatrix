@@ -5,7 +5,6 @@
   import HomeNav from './navbar/HomeNav.svelte'
   import InputNav from './navbar/InputNav.svelte'
   import PageNav from './navbar/PageNav.svelte'
-  import SelectionNav from './navbar/SelectionNav.svelte'
   import SubredditNav from './navbar/SubredditNav.svelte'
   import Results from './Results.svelte'
   import Toast from './Toast.svelte'
@@ -20,8 +19,13 @@
 
   let { children }: { children: Snippet } = $props()
   let query = $state('')
+  let searchField: HTMLInputElement | null = null
   let scrollRestore = 0
   const onSubreddit = $derived(navigation.route.kind === 'feed')
+
+  // Removing a focused input can make WebKit scroll the next visit to zero
+  // after its grid has restored. Release it while the dialog is still mounted.
+  navigation.beforeNavigate(() => searchField?.blur())
 
   function handleSearch() {
     query = navigation.route.q
@@ -48,29 +52,40 @@
   }
 
   function showSearch(dialog: HTMLDialogElement) {
+    const entry = navigation.route.entry
+    const id = ++scrollRestore
     const root = document.documentElement
     const overflow = root.style.overflow
     const y = window.scrollY
     root.style.overflow = 'hidden'
     dialog.showModal()
-    const field = dialog.querySelector('input')
-    field?.focus({ preventScroll: true })
-    field?.select()
+    searchField = dialog.querySelector('input')
+    searchField?.focus({ preventScroll: true })
+    searchField?.select()
     return () => {
+      searchField = null
       dialog.close()
       root.style.overflow = overflow
       // WebKit can jump the locked feed when the dialog releases overflow.
-      // Only correct that jump. A small movement is the user's next scroll.
-      const id = ++scrollRestore
+      // A new visit owns its own anchor, even before its first paint.
+      if (id !== scrollRestore || entry !== navigation.route.entry) return
+      const correction = new AbortController()
+      const stop = () => correction.abort()
+      for (const type of ['keydown', 'pointerdown', 'touchmove', 'wheel']) {
+        window.addEventListener(type, stop, { capture: true, passive: true, signal: correction.signal })
+      }
       const restore = () => {
-        if (id !== scrollRestore) return
+        if (correction.signal.aborted || id !== scrollRestore || entry !== navigation.route.entry || feed.mode !== 'idle') return
         if (Math.abs(window.scrollY - y) > 2000) window.scrollTo(0, y)
       }
       restore()
       queueMicrotask(restore)
       requestAnimationFrame(() => {
         restore()
-        requestAnimationFrame(restore)
+        requestAnimationFrame(() => {
+          restore()
+          stop()
+        })
       })
     }
   }
@@ -80,8 +95,6 @@
 
 {#if navigation.route.kind === 'home'}
   <HomeNav />
-{:else if onSubreddit && feed.selecting}
-  <SelectionNav />
 {:else if onSubreddit}
   <SubredditNav onsearch={handleSearch} />
 {:else}

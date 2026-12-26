@@ -493,3 +493,156 @@ test('touch choices work in memory when access to sessionStorage is denied', asy
   await page.getByRole('switch', { checked: true }).tap()
   await page.getByRole('switch', { checked: false }).waitFor()
 })
+
+test('[A2] the first jump guide leaves the reverse jump visible and tappable', async t => {
+  const { page, open, calls } = await fixture(t, undefined, true)
+  await page.setViewportSize({ width: 320, height: 720 })
+  await open()
+  await page.waitForSelector('#card-0 .shown')
+  await page.locator('.scroll-btn').tap()
+  await page.getByRole('button', { name: '回到顶部' }).waitFor()
+  await page.locator('.toast').waitFor()
+  const button = await page.locator('.scroll-btn').boundingBox()
+  const guide = await page.locator('.toast').boundingBox()
+  assert.ok(guide.x + guide.width <= button.x || guide.y + guide.height <= button.y)
+  await page.touchscreen.tap(button.x + button.width / 2, button.y + button.height / 2)
+  await page.waitForFunction(() => scrollY === 0)
+  assert.equal(calls.length, 1)
+})
+
+test('[A2 A3] grid guidance ends when the viewer takes over and stays gone on return', async t => {
+  const { page, open } = await fixture(t, undefined, true)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await open()
+  await page.waitForSelector('#card-0 .shown')
+  await page.locator('.scroll-btn').tap()
+  const hint = page.getByText('跳到已加载内容的底部，不会请求下一页')
+  await hint.waitFor()
+  await page.getByRole('button', { name: '回到顶部' }).waitFor()
+  await page.locator('#card-59 .img').tap()
+  await page.waitForSelector('[data-photo].visible[alt="sky59"]')
+  assert.equal(await hint.count(), 0)
+  await page.locator('.close-btn').tap()
+  await page.waitForSelector('#card-59 .img:focus')
+  assert.equal(await hint.count(), 0)
+})
+
+test('[A1] home actions keep their tap boxes when pressed at the edge', async t => {
+  const { page } = await fixture(t, undefined, true, ['space', 'cats'])
+  await page.addInitScript(() => localStorage.setItem('CapacitorStorage.subreddits', '["space"]'))
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto(homeUrl())
+  await page.fill(homeInput, 'space')
+  await page.locator('.cover').waitFor()
+  for (const selector of ['.hero .go', '.chip', '.cover', '.edit']) {
+    const button = page.locator(selector).first()
+    const box = await button.boundingBox()
+    assert.ok(box.height >= 44 && box.width >= 44, selector)
+    await page.mouse.move(box.x + 1, box.y + box.height / 2)
+    await page.mouse.down()
+    await afterPaint(page)
+    assert.deepEqual(await button.boundingBox(), box, selector)
+    assert.ok(await button.evaluate((el, box) =>
+      el.contains(document.elementFromPoint(box.x + 1, box.y + box.height / 2)), box))
+    await page.mouse.move(1, 1)
+    await page.mouse.up()
+  }
+  await page.locator('.edit').tap()
+  const remove = await page.locator('.remove').boundingBox()
+  assert.ok(remove.height >= 44 && remove.width >= 44)
+})
+
+async function captionFixture(t, before = 0, after = 60) {
+  const ids = Array.from({ length: 12 }, (_, i) => 'sky' + i)
+  const data = {
+    name: 't3_sky', title: 'Sky', author: 'sky_observer', score: 34567, num_comments: 128,
+    created_utc: Date.now() / 1000 - 46 * 60, url: 'https://www.reddit.com/gallery/sky',
+    is_gallery: true, gallery_data: { items: ids.map(media_id => ({ media_id })) },
+    media_metadata: Object.fromEntries(ids.map(id => [id, { status: 'valid', e: 'Image',
+      s: { u: 'https://i.redd.it/' + id + '.png', x: 1200, y: 900 } }]))
+  }
+  const { page, open } = await fixture(t, () => [...rows(before, 'star'), { data }, ...rows(after)], true)
+  await page.route('https://i.redd.it/**', route => route.fulfill({ contentType: 'image/svg+xml',
+    body: '<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="900"/>' }))
+  return { page, open }
+}
+
+test('[A4 A6] album fields remain readable at narrow widths and enlarged text', async t => {
+  const { page, open } = await captionFixture(t)
+  await open()
+  await page.locator('#card-0 .img').tap()
+  await page.waitForSelector('.caption .album')
+  for (const [width, height, size] of [[320, 640, 16], [390, 844, 20], [320, 640, 20], [844, 390, 16]]) {
+    await page.setViewportSize({ width, height })
+    await page.evaluate(px => document.documentElement.style.fontSize = px + 'px', size)
+    await afterPaint(page)
+    const clipped = await page.locator('.caption .meta').evaluate(meta => {
+      const bounds = meta.getBoundingClientRect()
+      return [...meta.children].filter(n => {
+        const r = n.getBoundingClientRect()
+        return r.left < bounds.left - 1 || r.right > bounds.right + 1 || r.bottom > bounds.bottom + 1 ||
+          (n.classList.contains('author') ? r.width < 32 : n.scrollWidth > n.clientWidth + 1)
+      }).map(n => n.textContent)
+    })
+    assert.deepEqual(clipped, [], width + 'px at ' + size)
+    await page.getByText('图集 1/12').waitFor()
+    await page.getByText('帖子 1 / 61+').waitFor()
+  }
+})
+
+test('[A4] large counts and enlarged text leave room for every gallery field', async t => {
+  const { page, open } = await captionFixture(t, 999, 200)
+  await page.setViewportSize({ width: 320, height: 640 })
+  await open()
+  await page.evaluate(() => document.documentElement.style.fontSize = '20px')
+  await page.waitForSelector('#card-0 .shown')
+  await page.evaluate(() => {
+    const top = i => document.getElementById('card-' + i).getBoundingClientRect().top
+    scrollTo(0, 999 * (top(1) - top(0)))
+  })
+  await page.locator('#card-999 .img').tap()
+  await page.getByText('图集 1/12').waitFor()
+  for (let i = 0; i < 11; i++) await page.keyboard.press('ArrowRight')
+  await page.getByText('图集 12/12').waitFor()
+  await page.getByText('帖子 1000 / 1200+').waitFor()
+  for (const size of [20, 16]) {
+    await page.evaluate(px => document.documentElement.style.fontSize = px + 'px', size)
+    await afterPaint(page)
+    const overlaps = await page.locator('.caption .foot').evaluate(foot => {
+      const fields = [...foot.querySelectorAll('.album,.counter,.meta > span')]
+      return fields.filter((field, i) => {
+        const r = field.getBoundingClientRect()
+        return r.width < 1 || r.left < 0 || r.right > innerWidth || fields.slice(i + 1).some(other => {
+          const s = other.getBoundingClientRect()
+          return r.left < s.right && r.right > s.left && r.top < s.bottom && r.bottom > s.top
+        })
+      }).map(el => el.textContent)
+    })
+    assert.deepEqual(overlaps, [], 'font size ' + size)
+  }
+})
+
+test('[A1] narrow phone at 125% text shows the input hint and every sort and time range', async t => {
+  const { page, open } = await fixture(t, undefined, true)
+  await page.setViewportSize({ width: 320, height: 568 })
+  await page.goto(homeUrl())
+  const input = page.locator(homeInput)
+  await input.waitFor()
+  await page.evaluate(() => document.documentElement.style.fontSize = '20px')
+  const fits = await input.evaluate(el => {
+    const ctx = document.createElement('canvas').getContext('2d')
+    const style = getComputedStyle(el)
+    ctx.font = style.fontWeight + ' ' + style.fontSize + ' ' + style.fontFamily
+    return ctx.measureText(el.placeholder).width <= el.clientWidth
+  })
+  await open()
+  await page.evaluate(() => document.documentElement.style.fontSize = '20px')
+  await page.getByRole('tab', { name: '最受欢迎' }).tap()
+  await page.locator('.ranges').waitFor()
+  await afterPaint(page)
+  for (const selector of ['.sorts', '.ranges']) {
+    assert.ok(await page.locator(selector).evaluate(el => el.scrollWidth <= el.clientWidth + 1 &&
+      [...el.querySelectorAll('button')].every(b => b.offsetWidth >= 44 && b.offsetHeight >= 44)), selector)
+  }
+  assert.ok(fits, 'home hint')
+})

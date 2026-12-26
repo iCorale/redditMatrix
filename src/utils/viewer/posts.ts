@@ -63,13 +63,9 @@ export function createPostIndexer(expanded: boolean) {
       return group?.[group.indexOf(index) + dir] ?? null
     }
 
-    function links(card: number) {
-      if (expanded) return
-      return groups.get(card)?.map(i => media[i].fullUrl ?? media[i].url)
-    }
-
     return {
-      media, postOf, gallery, image, resume, links, expanded,
+      media, postOf, gallery, image, resume, expanded,
+      gallerySize: (card: number) => expanded ? undefined : groups.get(card)?.length,
       cards: expanded ? media : covers,
       count: starts.length,
       card: (index: number) => expanded ? index : postOf[index],

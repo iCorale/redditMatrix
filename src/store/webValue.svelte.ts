@@ -1,5 +1,5 @@
 import { flushPendingWrites, retryPreferences, storedKey, webStorage } from '../utils/preferences'
-import { currentToast, dismissToast, showToast } from './toast.svelte'
+import { endGridGuide, saveNotice } from './toast.svelte'
 import { storedValue } from './persistence'
 
 // One entry per application-wide preference. The root owns the storage listener.
@@ -30,15 +30,17 @@ function hasUnsaved() {
 
 async function manualRetry() {
   await retryStorage()
-  if (hasUnsaved()) showToast('仍有更改未能保存到浏览器', retryAction)
+  if (hasUnsaved()) saveNotice.publish({ message: '仍有更改未能保存到浏览器', action: retryAction })
 }
 
 const retryAction = { label: '重试', run: manualRetry }
 
 function updateNotice(editFailed: boolean) {
-  const visible = currentToast()?.action === retryAction
-  if (visible && !hasUnsaved()) dismissToast()
-  else if (!visible && editFailed) showToast('部分更改暂未保存到浏览器', retryAction)
+  if (saveNotice.value && !hasUnsaved()) saveNotice.clear()
+  else if (!saveNotice.value && editFailed) {
+    endGridGuide()
+    saveNotice.publish({ message: '部分更改暂未保存到浏览器', action: retryAction })
+  }
 }
 
 export function webValue<T>(key: string, fallback: T, restore: (raw: unknown) => T) {

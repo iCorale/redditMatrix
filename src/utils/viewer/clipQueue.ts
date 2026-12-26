@@ -22,13 +22,38 @@ export function playableSeconds(node: HTMLVideoElement) {
 
 export type PlaybackBudget = 'blocked' | 'limited' | 'unmeasured' | 'healthy'
 
+// WebKit can omit playing after a stall. Let both background queues resume
+// on the same evidence: the playhead advanced inside a known buffered range.
+// A seek, a timeupdate at the same position or empty ranges cannot prove it.
+export function watchStall(node: HTMLVideoElement, signal: AbortSignal) {
+  let at: number | undefined
+  let seeking = node.seeking
+  node.addEventListener('waiting', () => { at = node.currentTime }, { signal })
+  node.addEventListener('playing', () => { at = undefined }, { signal })
+  // A seek can clear the property before dispatching timeupdate, then
+  // dispatch seeked. That jump is not evidence of continuous playback.
+  node.addEventListener('seeking', () => { seeking = true }, { signal })
+  node.addEventListener('seeked', () => {
+    seeking = false
+    if (at !== undefined) at = node.currentTime
+  }, { signal })
+  node.addEventListener('timeupdate', () => {
+    if (at === undefined || seeking) return
+    const advanced = node.currentTime > at
+    at = node.currentTime
+    if (advanced && !node.paused && !node.seeking && node.readyState >= 3 && playableSeconds(node) > 0) at = undefined
+  }, { signal })
+  return () => at !== undefined
+}
+
 export function watchPlayback(node: HTMLVideoElement, set: (level: PlaybackBudget, spare: boolean) => void) {
   const controller = new AbortController()
   const options = { signal: controller.signal }
-  let waiting = false
+  const stalled = watchStall(node, controller.signal)
   let position = node.currentTime
   let advancing = false
   const update = (event?: Event) => {
+    const waiting = stalled()
     if (waiting || node.seeking || node.paused || event?.type === 'seeked') {
       advancing = false
       position = node.currentTime
@@ -42,9 +67,7 @@ export function watchPlayback(node: HTMLVideoElement, set: (level: PlaybackBudge
     const seconds = waiting ? 0 : playableSeconds(node)
     set(seconds < 0.5 ? 'blocked' : seconds < 2 ? 'limited' : 'healthy', seconds >= 6)
   }
-  node.addEventListener('waiting', () => { waiting = true; update() }, options)
-  node.addEventListener('playing', () => { waiting = false; update() }, options)
-  for (const event of ['loadeddata', 'progress', 'timeupdate', 'seeked', 'ratechange'])
+  for (const event of ['waiting', 'playing', 'loadeddata', 'progress', 'timeupdate', 'seeked', 'ratechange'])
     node.addEventListener(event, update, options)
   update()
   return () => controller.abort()

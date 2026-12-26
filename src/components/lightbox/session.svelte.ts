@@ -9,9 +9,11 @@ import type { PostIndex } from '@utils/viewer/posts'
 import type { PagePhase } from '@utils/feed/paging'
 import type { Layout } from '@utils/photo/window'
 import { createReturnAnchor, focusCard, scrollToCard } from '@utils/feed/return'
+import { inViewport, returnPosition } from '@utils/feed/position'
 import { waitForScreen } from '@utils/feed/landing'
 import { holdWheelUntilQuiet } from '@utils/feed/scroll'
 import { canMorph, finishSwipe, morphPhoto, returnDraggedPhoto } from '@utils/viewer/transition'
+import { createClipboardSession } from './clipboard'
 
 export type Viewer = typeof import('@components/Lightbox.svelte').default
 
@@ -50,8 +52,8 @@ export function createViewerSession(grid: ViewerGrid) {
   let opening = $state(false)
   let openingMessage = $state('')
   let lightboxIndex = $state<number | null>(null)
-  let openedIndex = $state(-1)
-  let openedInView = false
+  let opened = $state.raw<{ origin?: string }>()
+  const clipboard = createClipboardSession(() => !!opened)
   let viewVersion = 0
   let returning: Animation[] = []
   function cancelReturn() {
@@ -61,6 +63,13 @@ export function createViewerSession(grid: ViewerGrid) {
   const viewer = useNavigation().viewerHistory(onHistoryChange)
   let restoreId = $state(viewer.current())
 
+  // A new gesture owns the grid from the moment focus has returned, even
+  // if the first positioning frame has not run yet.
+  function releaseReturn() {
+    returnAnchor.release()
+    if (lightboxIndex === null) returningTo = null
+  }
+
   function remember(index: number) {
     const item = grid.catalog.media[index]
     if (grid.catalog.gallery(index)) grid.opened.set(item.postName, item.id)
@@ -68,7 +77,8 @@ export function createViewerSession(grid: ViewerGrid) {
 
   // Only an explicit viewer action should change the history entry.
   function changePhoto(index: number) {
-    if (openedIndex === -1 || index === lightboxIndex || !grid.catalog.media[index]) return false
+    if (!opened || index === lightboxIndex || !grid.catalog.media[index]) return false
+    clipboard.cancel()
     remember(index)
     lightboxIndex = index
     if (viewer.current()) viewer.open(grid.catalog.media[index].id)
@@ -94,13 +104,12 @@ export function createViewerSession(grid: ViewerGrid) {
 
   // A pending import or close owns local card indices. Wait until it settles.
   // An open viewer can keep its keyed photo while the local index changes.
-  function trimPrefix(count: number, cards: number) {
+  function trimPrefix(count: number) {
     if (opening || restoreId || returningTo !== null) return false
-    if (lightboxIndex === null) return openedIndex === -1
-    if (openedIndex === -1 || lightboxIndex < count) return false
+    if (lightboxIndex === null) return !opened
+    if (!opened || lightboxIndex < count) return false
     lightboxIndex -= count
-    openedIndex = Math.max(0, openedIndex - cards)
-    openedInView = false
+    opened = {}
     return true
   }
 
@@ -111,9 +120,10 @@ export function createViewerSession(grid: ViewerGrid) {
   }
 
   function resetLightbox() {
+    clipboard.cancel()
     grid.cancelJump()
     viewVersion++
-    openedIndex = -1
+    opened = undefined
     hideViewer()
     opening = false
     openingMessage = ''
@@ -130,7 +140,7 @@ export function createViewerSession(grid: ViewerGrid) {
   // Invalidate the import as soon as another interaction starts, even if
   // the user finishes that interaction before the module arrives.
   $effect.pre(() => {
-    if (feed.modal || feed.mode === 'selection') untrack(cancelPendingViewer)
+    if (feed.modal) untrack(cancelPendingViewer)
   })
 
   function onHistoryChange() {
@@ -138,7 +148,7 @@ export function createViewerSession(grid: ViewerGrid) {
     restoreId = viewer.current()
     // Explicit Forward takes over from the toolbar, including a cached viewer.
     if (restoreId) feed.dismiss()
-    else if (openedIndex !== -1) void closeLightbox()
+    else if (opened) void closeLightbox()
   }
 
   async function openLightbox(index: number, gesture = false) {
@@ -157,7 +167,7 @@ export function createViewerSession(grid: ViewerGrid) {
       if (version !== viewVersion) return
     }
     highlight()
-    returnAnchor.release()
+    releaseReturn()
     grid.cancelJump()
     // Do not create a history entry until the viewer is ready. A second click,
     // Back, Escape or a different grid takes precedence over an in-flight import.
@@ -205,13 +215,13 @@ export function createViewerSession(grid: ViewerGrid) {
     // Forward can interrupt the wait for the destination grid to paint.
     returningTo = null
     remember(index)
-    openedIndex = grid.catalog.card(index)
+    const openedIndex = grid.catalog.card(index)
     // The virtual grid mounts several screens ahead. A restored card can
     // exist there without being a visible origin for the viewer.
     const card = document.getElementById(`card-${openedIndex}`)
     const bounds = card?.getBoundingClientRect()
-    openedInView = !!bounds && bounds.bottom > 0 && bounds.top < innerHeight
-    const from = openedInView && card && grid.catalog.first(openedIndex) === index ? card.querySelector('img') : null
+    opened = { origin: bounds && inViewport(bounds) ? grid.catalog.cards[openedIndex].id : undefined }
+    const from = opened.origin && card && grid.catalog.first(openedIndex) === index ? card.querySelector('img') : null
     if (!canMorph(from, !!grid.catalog.media[index].embedUrl)) {
       lightboxIndex = index
       return
@@ -224,7 +234,7 @@ export function createViewerSession(grid: ViewerGrid) {
     })
   }
 
-  async function morphBack(idx: number, initial: number, version: number, dragged: boolean) {
+  async function morphBack(idx: number, original: boolean, version: number, dragged: boolean) {
     const card = document.getElementById(`card-${idx}`)
     if (!card) return false
     const from = document.querySelector<HTMLImageElement>('img[data-photo].fit')
@@ -236,11 +246,8 @@ export function createViewerSession(grid: ViewerGrid) {
       if (version !== viewVersion) return
       focusCard(idx)
       const rect = card.getBoundingClientRect()
-      const vh = window.innerHeight || 1
-      if (idx !== initial) {
-        const visible = rect.top >= 0 && rect.bottom <= vh
-        returnAnchor.hold(card, visible ? rect.top + rect.height / 2 : vh / 2)
-      }
+      const position = returnPosition(rect, original)
+      if (position !== 'preserve') returnAnchor.hold(card, position === 'anchor' ? rect.top + rect.height / 2 : undefined)
       returningTo = null
       grid.refresh()
       await tick()
@@ -248,7 +255,7 @@ export function createViewerSession(grid: ViewerGrid) {
     }
     if (dragged) {
       const rect = card.getBoundingClientRect()
-      returning = returnDraggedPhoto(card, idx !== initial && (rect.top < 0 || rect.bottom > innerHeight))
+      returning = returnDraggedPhoto(card, returnPosition(rect, original) === 'center')
       if (!returning.length) return false
       await finishSwipe(returning)
       if (version !== viewVersion) return true
@@ -262,9 +269,12 @@ export function createViewerSession(grid: ViewerGrid) {
   }
 
   async function closeLightbox(request?: { gesture?: 'wheel' | 'drag' }) {
-    if (openedIndex === -1) return
-    const initial = openedInView ? openedIndex : -1
-    openedIndex = -1
+    if (!opened) return
+    // Back followed by Forward can reuse the same overlay. Invalidate
+    // the old request before waiting for a frame or a component teardown.
+    clipboard.cancel()
+    const { origin } = opened
+    opened = undefined
     const version = ++viewVersion
     // Buttons, Esc and gestures consume the same entry as browser Back.
     if (request && viewer.current()) viewer.close()
@@ -274,6 +284,7 @@ export function createViewerSession(grid: ViewerGrid) {
       return
     }
     const idx = grid.catalog.card(lightboxIndex)
+    const original = grid.catalog.cards[idx].id === origin
     grid.resetMotion()
     // The destination can be hundreds of cards outside the mounted window.
     returningTo = idx
@@ -281,17 +292,17 @@ export function createViewerSession(grid: ViewerGrid) {
     await tick()
     if (version !== viewVersion) return
     const destination = document.getElementById(`card-${idx}`)?.getBoundingClientRect()
-    const moved = idx !== initial && destination && (destination.top < 0 || destination.bottom > innerHeight)
-    returningTo = moved ? idx : null
+    const center = !destination || returnPosition(destination, original) === 'center'
+    returningTo = center ? idx : null
     grid.refresh(idx, true, returningTo)
     await tick()
-    const offset = moved ? destination.top + (destination.height - innerHeight) / 2 : 0
+    const offset = center && destination ? destination.top + (destination.height - innerHeight) / 2 : 0
     if (version !== viewVersion) return
     // A right drag already reveals the grid. Don't freeze the released
     // photo while unrelated cards finish loading.
     if (request?.gesture !== 'drag') await waitForScreen(grid.layout(), offset + grid.top, 120, () => version === viewVersion)
     if (version !== viewVersion) return
-    if (await morphBack(idx, initial, version, request?.gesture === 'drag')) {
+    if (await morphBack(idx, original, version, request?.gesture === 'drag')) {
       if (version === viewVersion) {
         highlight(idx)
         grid.schedule()
@@ -303,18 +314,18 @@ export function createViewerSession(grid: ViewerGrid) {
     await tick()
     if (version !== viewVersion) return
     focusCard(idx)
-    if (idx === initial || (destination && !moved)) {
-      // Keep the exact offset for the original card or a fully visible neighbour.
-      if (idx !== initial) {
-        const card = document.getElementById(`card-${idx}`)
-        const rect = card?.getBoundingClientRect()
-        if (card && rect) returnAnchor.hold(card, rect.top + rect.height / 2)
-      }
+    const card = document.getElementById(`card-${idx}`)
+    const rect = card?.getBoundingClientRect()
+    const position = rect && returnPosition(rect, original)
+    if (card && rect && position !== 'center') {
+      returningTo = null
+      if (position === 'anchor') returnAnchor.hold(card, rect.top + rect.height / 2)
       highlight(idx)
       grid.schedule()
       return
     }
-    await scrollToCard(idx, () => version === viewVersion, el => {
+    returningTo = idx
+    await scrollToCard(idx, () => version === viewVersion && returningTo === idx, el => {
       returnAnchor.hold(el)
       highlight(idx)
     })
@@ -325,6 +336,7 @@ export function createViewerSession(grid: ViewerGrid) {
   }
 
   onDestroy(() => {
+    clipboard.cancel()
     audio.close()
     cancelReturn()
     viewVersion++
@@ -339,9 +351,12 @@ export function createViewerSession(grid: ViewerGrid) {
     get opening() { return opening },
     get openingMessage() { return openingMessage },
     get index() { return lightboxIndex },
-    get active() { return openedIndex !== -1 },
+    get active() { return !!opened },
     get returningTo() { return returningTo },
-    anchor: returnAnchor,
+    get returning() { return returningTo !== null || returnAnchor.ownsScroll() },
+    alignReturn: returnAnchor.align,
+    releaseReturn,
+    clipboard,
     audio,
     open: (index: number) => openLightbox(index, true),
     close: closeLightbox,

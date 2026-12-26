@@ -92,7 +92,7 @@
     gap: 12px;
   }
   strong { font-size: 20px; }
-  header button { width: 44px; font-size: 24px; }
+  header button { width: var(--tap); font-size: 24px; }
   .toggle { padding: 0; }
   .toggle i {
     box-sizing: content-box;
@@ -113,6 +113,9 @@
     height: 20px;
     box-shadow: 0 1px 4px #0005;
     transition: transform 300ms var(--ease-spring), scale 300ms var(--ease-spring);
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .toggle:hover i { outline: 2px solid var(--glass-line); outline-offset: 2px; }
   }
   .toggle:active i::before {
     box-shadow: 0 1px 5px #0004;

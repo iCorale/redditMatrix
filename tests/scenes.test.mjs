@@ -38,7 +38,9 @@ test('every scene selects real unit and browser tests, shared cases run once in 
 
 test('changed paths suggest all relevant scenes or a visible fallback, including unknown modules', () => {
   assert.deepEqual(recommend(['src/utils/feed/retry.ts']).ids, ['A7'])
-  assert.deepEqual(recommend(['src/store/listing.svelte.ts', 'src/store/selection.ts']).ids, ['A1', 'A2', 'A4', 'A7'])
+  assert.deepEqual(recommend(['src/store/listing.svelte.ts', 'src/utils/feed/model.ts']).ids, ['A1', 'A2', 'A4', 'A7'])
+  assert.deepEqual(recommend(['src/components/lightbox/controls.svelte.ts']).ids, ['A3', 'A4', 'A5', 'A6'])
+  assert.deepEqual(recommend(['assets/discover.json']).ids, ['A1'])
   assert.ok(recommend(['src/utils/viewer/audioSession.ts']).ids.includes('A6'))
   assert.ok(recommend(['src/new-module.ts']).review)
   assert.ok(recommend(['scripts/review.mjs']).review)

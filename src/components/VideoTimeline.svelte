@@ -9,6 +9,7 @@
 
   interface Props {
     controls?: Snippet
+    pageProgress?: Snippet
     current: Post
     index: number
     count: number
@@ -29,7 +30,7 @@
   }
 
   let {
-    controls, current, index, count, done, time, duration, paused, hidden, clean, seeking, waiting,
+    controls, pageProgress, current, index, count, done, time, duration, paused, hidden, clean, seeking, waiting,
     onbegin, onend, onfollow, onseek, ontoggle, onwake
   }: Props = $props()
 
@@ -137,6 +138,7 @@
 
 <div class="dock" inert={clean} class:quiet class:pointer-focus={pointerFocus} class:active={preview !== null}
     style:--position={position * 100 + '%'} onfocusin={onwake}>
+  {@render pageProgress?.()}
   <div class="story" class:off={preview !== null}>
     <PostInfo {current} gallery={null} number={index + 1} {count} {done} />
   </div>

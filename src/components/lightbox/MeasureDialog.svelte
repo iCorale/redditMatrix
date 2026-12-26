@@ -60,6 +60,6 @@
     font: inherit;
     border: none;
     cursor: pointer;
-    min-height: 44px;
+    min-height: var(--tap);
   }
 </style>

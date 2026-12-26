@@ -173,39 +173,25 @@ test('UX a missing photo after reload does not leave an extra Back step', async 
 const clip = (name, thumbnail) => ({ data: { name: 't3_' + name, title: name,
   url: 'https://images.example/' + name + '.mp4', width: 360, height: 640, thumbnail } })
 
-test('UX multiple selection copies every original, preserving selection when permission fails', async t => {
+test('[A2 A6] UX media cards open directly without a bulk toolbar or clipboard access', async t => {
   const { page, open } = await fixture(t, () =>
     [clip('sample'), clip('second', 'https://images.example/poster.svg'), ...rows(60)])
   await page.addInitScript(() => {
-    Object.defineProperty(navigator, 'clipboard', { value: { async writeText(text) {
-      if (!window.allowCopy) throw new Error('denied')
-      window.copied = text
-    } } })
+    Object.defineProperty(navigator, 'clipboard', { get() { window.readClipboard = true } })
   })
   await open()
   await page.locator('#card-0 .poster').getByText(/无封面/).waitFor()
   assert.equal(await page.locator('#card-0 .pending').count(), 0)
-  await page.getByRole('button', { name: '多选', exact: true }).press('Enter')
-  const copy = page.getByRole('button', { name: '复制链接' })
-  assert.ok(await copy.isDisabled())
-  await page.locator('#card-0 .img').press('Space')
-  await page.locator('#card-1 .img').click()
-  await page.locator('#card-2 .img').press('Enter')
-  await copy.click()
-  await page.getByText(/复制失败/).waitFor()
-  assert.equal(await page.locator('.check').count(), 3)
-  await page.evaluate(() => window.allowCopy = true)
-  await copy.press('Enter')
-  await page.waitForSelector('.check', { state: 'detached' })
-  assert.equal(await page.evaluate(() => window.copied), [
-    'https://images.example/sample.mp4', 'https://images.example/second.mp4',
-    'https://images.example/sky0.svg'
-  ].join('\n'))
-  await page.getByRole('button', { name: '多选', exact: true }).click()
-  await page.locator('#card-0 .img').press('Enter')
-  await page.keyboard.press('Escape')
-  await page.getByRole('button', { name: '多选', exact: true }).waitFor()
-  await page.waitForSelector('.check', { state: 'detached' })
+  assert.equal(await page.getByRole('button', { name: /多选|复制链接/ }).count(), 0)
+  assert.equal(await page.locator('.masonry [aria-pressed]').count(), 0)
+  for (const [i, name] of ['sample', 'second', 'sky0'].entries()) {
+    await page.locator('#card-' + i + ' .img').press(i ? 'Enter' : 'Space')
+    await page.waitForSelector('.overlay')
+    assert.equal(await page.evaluate(() => history.state.rmLightbox), 't3_' + name)
+    await page.keyboard.press('Escape')
+    await page.waitForSelector('#card-' + i + ' .img:focus')
+  }
+  assert.equal(await page.evaluate(() => window.readClipboard), undefined)
 })
 
 test('[A6] UX a swipe to a full-screen clip restores controls and the timeline owns the arrow keys', async t => {
@@ -554,7 +540,8 @@ test('UX narrow headers keep the page name and query legible without clipping', 
   for (const width of [320, 390, 900, 320]) {
     await page.setViewportSize({ width, height: 568 })
     const buttons = page.locator('header .bar-btn')
-    assert.equal(await buttons.count(), 4)
+    assert.deepEqual(await buttons.evaluateAll(nodes => nodes.map(el => el.getAttribute('aria-label'))),
+      ['回到首页', '换帖测量，已关闭', '在版块内搜索'])
     assert.ok(await buttons.evaluateAll(nodes => nodes.every(el => el.offsetWidth >= 44 && el.offsetHeight >= 44)))
     for (const selector of ['header .name', 'header .query span']) {
       const label = page.locator(selector)

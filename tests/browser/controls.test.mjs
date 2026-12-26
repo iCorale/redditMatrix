@@ -763,16 +763,9 @@ test('WebKit copies survive search and follow cards after the feed is replaced',
   await page.waitForSelector('[role=tab]:nth-child(2)[aria-selected=true]')
   await page.waitForSelector('#card-0 .shown')
   await page.locator('.dock .rm-copy').waitFor({ state: 'visible' })
-  await page.getByRole('button', { name: '多选', exact: true }).tap()
-  await afterPaint(page)
-  // Selected cards are dimmed, so nothing is left for the dock to borrow.
-  await page.evaluate(() => {
-    const dock = document.querySelector('.dock').getBoundingClientRect()
-    for (const card of document.querySelectorAll('.masonry .img')) {
-      const r = card.getBoundingClientRect()
-      if (r.bottom > dock.top && r.top < dock.bottom && r.right > dock.left && r.left < dock.right) card.click()
-    }
-  })
+  // The dock must not borrow a previous grid image behind the viewer.
+  await page.locator('#card-0 .img').tap()
+  await page.waitForSelector('[data-photo].visible')
   await page.locator('.dock .rm-copy').waitFor({ state: 'hidden' })
 })
 
@@ -977,10 +970,7 @@ test('[A5 A6] phone controls keep 44px taps while floating viewer glass stays at
     assert.deepEqual(await smallTaps(page, '.dock'), [], 'dock at ' + width)
   }
   await page.setViewportSize({ width: 390, height: 844 })
-  await page.getByRole('button', { name: '多选' }).tap()
-  await page.locator('#card-0 .img').tap()
-  assert.deepEqual(await smallTaps(page, 'header'), [], 'selection')
-  await page.keyboard.press('Escape')
+  assert.equal(await page.getByRole('button', { name: /多选|复制链接/ }).count(), 0)
   await page.getByRole('button', { name: '在版块内搜索' }).tap()
   await page.locator('dialog[open]').waitFor()
   assert.deepEqual(await smallTaps(page, 'dialog[open]'), [], 'search')
@@ -1045,4 +1035,605 @@ test('[A5 A6] phone controls keep 44px taps while floating viewer glass stays at
   await page.locator('.details > button').tap()
   await page.locator('.paused-mark').waitFor()
   assert.deepEqual(await faces(['.paused-mark']), ['.paused-mark 36'])
+})
+
+test('[A3 A4] viewer tools take precedence over a pending single tap', async t => {
+  const { page, open } = await fixture(t, undefined, true)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await open()
+  await page.locator('#card-0 .img').tap()
+  await page.waitForSelector('[data-photo].visible')
+  const more = page.locator('.more-btn')
+  const box = await more.boundingBox()
+  const tapMore = () => page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2)
+  await page.clock.install()
+  await page.clock.pauseAt(new Date(await page.evaluate(() => Date.now() + 1000)))
+  await page.touchscreen.tap(195, 422)
+  await page.clock.runFor(120)
+  await tapMore()
+  assert.equal(await page.getByRole('menu').isVisible(), true)
+  await page.clock.runFor(400)
+  assert.equal(await page.getByRole('menu').isVisible(), true)
+  assert.equal(await more.getAttribute('aria-expanded'), 'true')
+  assert.equal(await page.locator('.overlay.chrome-off').count(), 0)
+
+  // Closing the menu must also leave the next tap free to hide the controls.
+  await tapMore()
+  assert.equal(await more.getAttribute('aria-expanded'), 'false')
+  await page.touchscreen.tap(195, 422)
+  await page.clock.runFor(400)
+  assert.equal(await page.locator('.overlay.chrome-off').count(), 1)
+})
+
+test('[A3 A4 A6] viewer menu owns focus and navigation until Escape, Tab or activation', async t => {
+  const { page, open } = await fixture(t)
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: value => { window.copied = value } } })
+  })
+  await open()
+  await page.locator('#card-0 .img').press('Enter')
+  await page.waitForSelector('[data-photo].visible')
+  const more = page.locator('.more-btn')
+  const items = page.getByRole('menuitem')
+  const focused = node => node.evaluate(el => document.activeElement === el)
+  await more.press('Enter')
+  assert.ok(await focused(items.first()))
+  // A wheel over the visible picture must not page underneath the menu.
+  assert.equal(await page.locator('.photo-box').evaluate(node =>
+    node.dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: 120 }))), false)
+  await page.keyboard.press('ArrowDown')
+  assert.ok(await focused(items.last()))
+  await page.keyboard.press('ArrowDown')
+  assert.ok(await focused(items.first()))
+  await page.keyboard.press('ArrowUp')
+  assert.ok(await focused(items.last()))
+  await page.keyboard.press('z')
+  await page.keyboard.press('c')
+  assert.equal(await page.evaluate(() => window.copied), undefined)
+  assert.equal(await page.locator('.img-wrap.zoomed').count(), 0)
+  await page.keyboard.press('Escape')
+  assert.equal(await more.getAttribute('aria-expanded'), 'false')
+  assert.ok(await focused(more))
+  await page.keyboard.press('Enter')
+  await page.keyboard.press('Tab')
+  assert.equal(await items.count(), 0)
+  assert.ok(await focused(page.locator('.close-btn')))
+  await more.press('Enter')
+  await page.keyboard.press('Shift+Tab')
+  assert.ok(await focused(more))
+  assert.equal(await items.count(), 0)
+  await page.keyboard.press('Enter')
+  await page.keyboard.press('Enter')
+  assert.equal(await page.evaluate(() => window.copied), 'https://images.example/sky0.svg')
+  assert.ok(await focused(more))
+  await page.keyboard.press('ArrowDown')
+  await page.waitForSelector('[data-photo][alt="sky1"].visible')
+})
+
+test('[A3 A4] a delayed copy cannot announce success for a different photo or a closed viewer', async t => {
+  const { page, open } = await fixture(t)
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText: link => new Promise(resolve => { window.pendingCopy = { link, resolve } }) }
+    })
+  })
+  await open()
+  await page.locator('#card-0 .img').press('Enter')
+  await page.waitForSelector('[data-photo][alt="sky0"].visible')
+  for (const [i, key] of ['ArrowDown', 'Escape'].entries()) {
+    await page.keyboard.press('c')
+    assert.equal(await page.evaluate(() => window.pendingCopy.link), 'https://images.example/sky' + i + '.svg')
+    await page.keyboard.press(key)
+    await page.waitForSelector(i ? '#card-1 .img:focus' : '[data-photo][alt="sky1"].visible')
+    await page.evaluate(() => window.pendingCopy.resolve())
+    await afterPaint(page)
+    assert.equal(await page.getByText('已复制链接').count(), 0)
+  }
+})
+
+test('[A3 A4] tapping a keyboard-opened viewer menu executes the item without a photo gesture', async t => {
+  const { page, open } = await fixture(t, undefined, true)
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'share', { value: undefined })
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: value => { window.copied = value } } })
+  })
+  await open()
+  await page.locator('#card-0 .img').press('Enter')
+  await page.waitForSelector('[data-photo].visible')
+  const more = page.locator('.more-btn')
+  await more.press('Enter')
+  await page.getByRole('menuitem').first().tap()
+  await afterPaint(page)
+  assert.equal(await page.evaluate(() => window.copied), 'https://images.example/sky0.svg')
+  assert.equal(await more.getAttribute('aria-expanded'), 'false')
+  assert.equal(await page.locator('.overlay.chrome-off').count(), 0)
+})
+
+test('[A1] keyboard sort previews focus without a request until activation and ignores browser shortcuts', async t => {
+  const { page, open, calls } = await fixture(t)
+  await open()
+  await page.waitForSelector('#card-0 .shown')
+  const tabs = page.getByRole('tab')
+  await tabs.first().focus()
+  const focused = () => page.locator('.sorts button:focus').textContent({ timeout: 1000 })
+  await page.keyboard.press('ArrowLeft')
+  assert.equal(await focused(), '上升中')
+  await page.keyboard.press('Home')
+  assert.equal(await focused(), '最佳')
+  await page.keyboard.press('End')
+  await page.keyboard.press('ArrowLeft')
+  assert.equal(await focused(), '最受欢迎')
+  assert.equal(await tabs.first().getAttribute('aria-selected'), 'true')
+  assert.equal(calls.length, 1)
+  await page.keyboard.press('Enter')
+  await page.waitForSelector('.ranges button[aria-checked=true]')
+  await page.waitForSelector('#card-0 .shown')
+  assert.equal(calls.length, 2)
+  await page.keyboard.press('Tab')
+  assert.equal(await page.locator('.ranges button:focus').textContent({ timeout: 1000 }), '今天')
+  await page.keyboard.press('Control+ArrowRight')
+  assert.equal(await page.locator('.ranges button:focus').textContent(), '今天')
+  await page.keyboard.press('End')
+  await page.waitForSelector('#card-0 .shown')
+  assert.equal(await page.locator('.ranges button:focus').textContent(), '全部')
+  assert.equal(calls.length, 3)
+})
+
+test('[A1 A2] keyboard opens related communities and Escape returns focus without navigating', async t => {
+  const { page, open, calls } = await fixture(t)
+  await page.route('**/related.json*', route => route.fulfill({ json: { names: ['Moon', 'Sky'] } }))
+  await open()
+  await page.waitForSelector('#card-0 .shown')
+  const button = page.getByRole('button', { name: '相关版块' })
+  await button.press('Enter')
+  await page.locator('.related-row').waitFor()
+  assert.equal(await page.locator('.related-row button:focus').count(), 1)
+  await page.keyboard.press('Tab')
+  assert.equal(await page.locator('.related-row button:focus').textContent(), 'r/Sky')
+  await page.keyboard.press('Escape')
+  assert.equal(await button.getAttribute('aria-expanded'), 'false')
+  assert.ok(await button.evaluate(node => node === document.activeElement))
+  await button.press('Space')
+  await page.locator('.related-row').waitFor()
+  await page.keyboard.press('/')
+  await page.waitForSelector('#searchbar:focus')
+  await page.keyboard.press('Escape')
+  await page.waitForSelector('#searchbar', { state: 'detached' })
+  assert.equal(await button.getAttribute('aria-expanded'), 'false')
+  assert.equal(calls.length, 1)
+})
+
+test('[A1 A2] closing related communities with a swipe leaves the next keyboard action intact', async t => {
+  const { page, open, calls } = await fixture(t, undefined, true)
+  await page.route('**/related.json*', route => route.fulfill({ json: { names: ['Moon', 'Sky'] } }))
+  await open()
+  const card = page.locator('#card-0')
+  await card.locator('.shown').waitFor()
+  const hub = page.getByRole('button', { name: '相关版块' })
+  for (const [end, key] of [['pointercancel', 'Enter'], ['pointerup', 'Space']]) {
+    await hub.tap()
+    await page.locator('.related-row').waitFor()
+    // A scroll cancels the pointer. A drag can also end without generating a click.
+    const pointer = { pointerId: 9, pointerType: 'touch', isPrimary: true }
+    await card.dispatchEvent('pointerdown', pointer)
+    await card.dispatchEvent(end, pointer)
+    assert.equal(await hub.getAttribute('aria-expanded'), 'false')
+    await hub.press(key)
+    assert.equal(await hub.getAttribute('aria-expanded'), 'true')
+    assert.equal(await page.locator('.related-row button:focus').count(), 1)
+    await page.keyboard.press('Escape')
+  }
+  await hub.tap()
+  await card.tap()
+  assert.equal(await hub.getAttribute('aria-expanded'), 'false')
+  await afterPaint(page)
+  assert.equal(await page.locator('.overlay, .masonry[aria-busy=true]').count(), 0)
+  await card.tap()
+  await page.waitForSelector('.overlay')
+  assert.equal(calls.length, 1)
+})
+
+test('[A3 A8] Back invalidates link feedback as soon as the viewer begins closing', async t => {
+  const { page, open } = await fixture(t)
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText: () => new Promise(resolve => { window.resolveLink = resolve }) }
+    })
+  })
+  await open()
+  const card = page.locator('#card-0 .img')
+  for (const onBack of [true, false]) {
+    await card.press('Enter')
+    await page.waitForSelector('[data-photo].visible')
+    await page.keyboard.press('c')
+    if (onBack) {
+      await page.evaluate(() => window.addEventListener('popstate', () => window.resolveLink(), { once: true }))
+    } else {
+      await page.evaluate(() => window.resolveLink())
+      await page.locator('.overlay').getByText('已复制链接').waitFor()
+    }
+    await page.goBack()
+    await page.waitForSelector('#card-0 .img:focus')
+    await afterPaint(page)
+    assert.equal(await page.getByText('已复制链接').count(), 0)
+  }
+})
+
+async function checkNotice(page, text) {
+  const notice = page.locator('.hint.edge-notice')
+  const panel = page.locator('.diagnostics section')
+  await notice.filter({ hasText: text }).waitFor()
+  await panel.waitFor()
+  await afterPaint(page)
+  const boxes = await page.evaluate(() => {
+    const rect = selector => {
+      const el = document.querySelector(selector)
+      if (!el?.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return null
+      const { left, top, right, bottom, width, height } = el.getBoundingClientRect()
+      if (!width || !height || left < 0 || top < 0 || right > innerWidth || bottom > innerHeight ||
+          el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1) return null
+      return { left, top, right, bottom }
+    }
+    return [rect('.hint.edge-notice'), rect('.diagnostics section')]
+  })
+  const [a, b] = boxes
+  assert.ok(a && b, 'both the notice and the complete panel must be visible')
+  assert.ok(a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top, JSON.stringify(boxes))
+  const report = panel.getByText('查看报告')
+  assert.ok(await report.evaluate(el => {
+    const r = el.getBoundingClientRect()
+    return el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2))
+  }))
+}
+
+for (const first of ['notice', 'panel']) {
+  test('[A1 A3 A7] measurement and the last-page warning share space through rotation, first ' + first, async t => {
+    const failedPage = Promise.withResolvers()
+    const retry = Promise.withResolvers()
+    t.after(() => { failedPage.resolve(502); retry.resolve([]) })
+    const { page, calls } = await fixture(t, n => n === 1 ? rows(2) : n === 2 ? failedPage.promise : retry.promise, true)
+    const portrait = { width: first === 'notice' ? 320 : 390, height: first === 'notice' ? 568 : 844 }
+    await page.setViewportSize(portrait)
+    await page.goto(homeUrl() + 'r/space?debug=1')
+    await page.locator('#card-0 .img').tap()
+    await page.waitForSelector('[data-photo].visible[alt="sky0"]')
+    await page.keyboard.press('ArrowDown')
+    await page.waitForSelector('[data-photo].visible[alt="sky1"]')
+    const loading = page.locator('.overlay').getByRole('status', { name: '正在加载更多', exact: true })
+    const brief = page.locator('.brief')
+    const notice = page.locator('.overlay').getByText('下一页未能载入', { exact: false })
+    await loading.waitFor()
+    if (first === 'panel') await brief.tap()
+    failedPage.resolve(502)
+    await notice.waitFor()
+    await loading.waitFor({ state: 'detached' })
+    if (first === 'notice') await brief.tap()
+    await checkNotice(page, '下一页未能载入')
+    await page.evaluate(() => { document.documentElement.style.fontSize = '20px' })
+    await checkNotice(page, '下一页未能载入')
+    await page.setViewportSize({ width: 844, height: 390 })
+    await checkNotice(page, '下一页未能载入')
+    await page.setViewportSize(portrait)
+    await brief.tap()
+    await page.locator('.diagnostics section').waitFor({ state: 'detached' })
+    await notice.waitFor()
+    await brief.tap()
+    await checkNotice(page, '下一页未能载入')
+    assert.equal(calls.length, 2)
+    await page.keyboard.press('ArrowDown')
+    await loading.waitFor()
+    await notice.waitFor({ state: 'detached' })
+    assert.equal(calls.length, 3)
+    retry.resolve([])
+    await checkNotice(page, '已经是最后一个帖子')
+    await loading.waitFor({ state: 'detached' })
+    assert.equal(calls.length, 3)
+  })
+}
+
+async function searchHistory(page, open) {
+  await page.addInitScript(() => {
+    const key = 'CapacitorStorage.searches'
+    if (localStorage.getItem(key) === null) localStorage.setItem(key, JSON.stringify(['moon', 'stars']))
+  })
+  await open()
+  await page.waitForSelector('#card-0 .shown')
+  await page.keyboard.press('/')
+  await page.waitForSelector('dialog .pick')
+}
+
+async function checkButtonFeedback(page, target, minimum = 44) {
+  const clip = await target.boundingBox()
+  assert.ok(clip && clip.width >= minimum && clip.height >= minimum)
+  const appearance = async () => {
+    await afterPaint(page)
+    await target.evaluate(el => Promise.all(el.getAnimations({ subtree: true }).map(a => a.finished)))
+    return page.screenshot({ clip })
+  }
+  await page.mouse.move(24, 380)
+  const rest = await appearance()
+  await page.mouse.move(clip.x + clip.width / 2, clip.y + clip.height / 2)
+  const hover = await appearance()
+  await page.mouse.down()
+  assert.ok(await target.evaluate(el => el.matches(':active')))
+  const down = await appearance()
+  assert.deepEqual(await target.boundingBox(), clip)
+  await page.mouse.move(24, 380)
+  await page.mouse.up()
+  assert.ok(!rest.equals(hover), 'hover should visibly identify the target')
+  assert.ok(!hover.equals(down), 'press should be distinguishable from hover')
+  assert.equal(await page.evaluate(() => getSelection()?.toString()), '', 'dragging out must not select a button label')
+  assert.ok(rest.equals(await appearance()), 'sliding out should release the decoration')
+}
+
+for (const control of ['clear all', 'history term', 'remove term']) {
+  test('[A1] search history distinguishes hover, press and a cancelled press on ' + control, async t => {
+    const { page, open, calls } = await fixture(t)
+    await page.emulateMedia({ reducedMotion: 'no-preference' })
+    await searchHistory(page, open)
+    await page.fill('#searchbar', 'mo')
+    await page.locator('dialog .pick').filter({ hasText: 'stars' }).waitFor({ state: 'detached' })
+    await page.mouse.click(24, 380)
+    const target = page.locator('dialog').getByRole('button', {
+      name: { 'clear all': '清除全部', 'history term': 'moon', 'remove term': '删除这条记录：moon' }[control],
+      exact: true
+    })
+    await checkButtonFeedback(page, target)
+    assert.equal(await page.locator('dialog .pick').innerText(), 'moon')
+    assert.equal(calls.length, 1)
+  })
+}
+
+test('[A1] enlarged search history supports touch, keyboard focus, undo and submission', async t => {
+  const { page, open, calls } = await fixture(t, (_n, url) => rows(60, url.searchParams.get('q') || 'sky'), true)
+  await page.setViewportSize({ width: 320, height: 568 })
+  await page.emulateMedia({ colorScheme: 'dark', contrast: 'more', reducedMotion: 'reduce' })
+  await searchHistory(page, open)
+  await page.evaluate(() => { document.documentElement.style.fontSize = '20px' })
+  assert.deepEqual(await smallTaps(page, 'dialog'), [])
+  const dialog = page.locator('dialog')
+  await dialog.getByRole('button', { name: '删除这条记录：moon' }).press('Enter')
+  await dialog.getByRole('button', { name: '删除这条记录：stars' }).waitFor()
+  assert.equal(await dialog.locator('.remove:focus-visible').count(), 1)
+  await dialog.getByRole('button', { name: '清除全部' }).tap()
+  await dialog.getByText('还没有搜索记录').waitFor()
+  await dialog.getByRole('button', { name: '撤销' }).tap()
+  assert.equal(await dialog.locator('.pick').innerText(), 'stars')
+  await dialog.locator('.pick').tap()
+  await page.waitForSelector('#card-0 .shown[alt="stars0"]')
+  assert.equal(calls.length, 2)
+})
+
+test('[A1] glass reset and the measurement switch show separate hover and press states', async t => {
+  const { page, open } = await fixture(t)
+  await page.goto(homeUrl() + 'settings')
+  const slider = page.locator('#glass')
+  const reset = page.getByRole('button', { name: '重置玻璃厚度' })
+  await slider.waitFor()
+  assert.ok(await reset.isDisabled())
+  await slider.press('End')
+  await checkButtonFeedback(page, reset)
+  assert.equal(await slider.inputValue(), '100')
+  await open()
+  await page.getByRole('button', { name: '换帖测量' }).click()
+  const toggle = page.getByRole('switch')
+  await toggle.waitFor()
+  await checkButtonFeedback(page, toggle)
+  assert.equal(await toggle.getAttribute('aria-checked'), 'false')
+})
+
+test('[A1 A3] desktop viewer measurement, original size and menu keep stable feedback targets', async t => {
+  const { page } = await fixture(t)
+  await page.goto(homeUrl() + 'r/space?debug=1')
+  await page.locator('#card-0 .img').click()
+  await page.waitForSelector('[data-photo].visible')
+  await checkButtonFeedback(page, page.locator('.brief'))
+  await checkButtonFeedback(page, page.locator('.original-size'), 36)
+  await page.locator('.more-btn').click()
+  await checkButtonFeedback(page, page.getByRole('menuitem').first())
+  assert.equal(await page.locator('.more-menu').count(), 1)
+})
+
+test('[A1 A3 A7] first-post feedback stays readable with measurement open and ends on navigation', async t => {
+  const { page, calls } = await fixture(t, undefined, true)
+  await page.setViewportSize({ width: 320, height: 568 })
+  await page.goto(homeUrl() + 'r/space?debug=1')
+  await page.locator('#card-0 .img').tap()
+  await page.waitForSelector('[data-photo].visible')
+  await page.locator('.brief').tap()
+  await page.keyboard.press('ArrowUp')
+  const hint = page.getByText('已经是第一个帖子')
+  await hint.waitFor({ state: 'attached' })
+  assert.ok(await hint.isVisible())
+  await checkNotice(page, '已经是第一个帖子')
+  await page.keyboard.press('ArrowDown')
+  await page.waitForSelector('[data-photo].visible[alt="sky1"]')
+  assert.equal(await hint.count(), 0)
+  await page.locator('.more-btn').tap()
+  await page.waitForSelector('.more-menu')
+  assert.ok(!await page.locator('.diagnostics section').isVisible())
+  await page.keyboard.press('Escape')
+  await page.locator('.diagnostics section').waitFor()
+  assert.equal(calls.length, 1)
+})
+
+test('[A1 A3 A8] a viewer result leaves the time-limited search undo usable across a photo change', async t => {
+  const { page, open, calls } = await fixture(t, undefined, true)
+  await page.setViewportSize({ width: 320, height: 568 })
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: async () => {} } })
+  })
+  await searchHistory(page, open)
+  await page.getByRole('button', { name: '清除全部' }).tap()
+  await page.getByText('还没有搜索记录').waitFor()
+  await page.keyboard.press('Escape')
+  await page.locator('dialog').waitFor({ state: 'detached' })
+  await page.locator('#card-0 .img').tap()
+  const viewer = page.locator('.overlay')
+  const undo = viewer.getByRole('button', { name: '撤销' })
+  await undo.waitFor()
+  await page.keyboard.press('c')
+  await viewer.getByText('已复制链接').waitFor()
+  assert.ok(await undo.isVisible())
+  assert.equal(await viewer.locator('.toast').count(), 1)
+  await page.keyboard.press('ArrowDown')
+  await page.waitForSelector('[data-photo].visible[alt="sky1"]')
+  assert.equal(await viewer.getByText('已复制链接').count(), 0)
+  await undo.tap()
+  await page.locator('.toast').waitFor({ state: 'detached' })
+  assert.equal(await viewer.count(), 1)
+  await page.goBack()
+  await page.waitForSelector('#card-1 .img:focus')
+  await page.keyboard.press('/')
+  await page.getByRole('button', { name: 'moon', exact: true }).waitFor()
+  assert.equal(calls.length, 1)
+})
+
+test('[A1 A8] undoing a history clear keeps a newer search after reload', async t => {
+  const { page, calls, open } = await fixture(t, (_n, url) => rows(60, url.searchParams.get('q') || 'sky'))
+  await searchHistory(page, open)
+  await page.getByRole('button', { name: '清除全部' }).click()
+  await page.fill('#searchbar', 'orion')
+  await page.locator('#searchbar').press('Enter')
+  await page.waitForSelector('#card-0 .shown[alt="orion0"]')
+  await page.getByRole('button', { name: '撤销' }).click()
+  const saved = await page.evaluate(async () => {
+    const key = 'CapacitorStorage.searches'
+    await navigator.locks?.request(key, () => {})
+    return JSON.parse(localStorage.getItem(key))
+  })
+  assert.deepEqual(saved, ['moon', 'orion', 'stars'])
+  await page.reload()
+  await page.waitForSelector('#card-0 .shown[alt="orion0"]')
+  await page.keyboard.press('/')
+  await page.getByRole('button', { name: '清除搜索词' }).click()
+  await page.getByRole('button', { name: 'moon', exact: true }).waitFor()
+  assert.deepEqual(await page.locator('dialog .pick').allInnerTexts(), ['moon', 'orion', 'stars'])
+  assert.equal(calls.length, 3)
+})
+
+test('[A1 A8] undo merges a search written from another tab without duplicates', async t => {
+  const { page, open } = await fixture(t)
+  await searchHistory(page, open)
+  const other = await page.context().newPage()
+  await other.goto(homeUrl() + 'r/space')
+  await other.waitForSelector('#card-0 .shown')
+  await page.getByRole('button', { name: '清除全部' }).click()
+  await other.waitForFunction(() => localStorage.getItem('CapacitorStorage.searches') === '[]')
+  await other.keyboard.press('/')
+  await other.fill('#searchbar', 'orion')
+  await other.locator('#searchbar').press('Enter')
+  await page.getByRole('button', { name: 'orion', exact: true }).waitFor()
+  await page.getByRole('button', { name: '撤销' }).click()
+  await page.getByRole('button', { name: 'stars', exact: true }).waitFor()
+  assert.deepEqual(await page.locator('dialog .pick').allInnerTexts(), ['moon', 'orion', 'stars'])
+})
+
+test('[A1 A2] short landscape keeps related communities tappable below time ranges', async t => {
+  const { page, open, calls } = await fixture(t, undefined, true)
+  await page.route('**/related.json*', route => route.fulfill({ json: { names: ['Moon', 'Cloud'] } }))
+  await page.setViewportSize({ width: 568, height: 320 })
+  await open()
+  await page.getByRole('tab', { name: '最受欢迎' }).tap()
+  await page.locator('.ranges').waitFor()
+  await page.waitForSelector('#card-0 .shown')
+  await page.getByRole('button', { name: '相关版块' }).tap()
+  const moon = page.locator('.related-row button').first()
+  await moon.waitFor()
+  for (const size of [16, 20]) {
+    await page.evaluate(px => { document.documentElement.style.fontSize = px + 'px' }, size)
+    await afterPaint(page)
+    assert.ok(await moon.evaluate(el => {
+      const r = el.getBoundingClientRect()
+      return el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2))
+    }), 'covered related community at font size ' + size)
+  }
+  const count = calls.length
+  await moon.tap()
+  await page.waitForURL(/\/r\/moon$/i)
+  await page.waitForSelector('#card-0 .shown')
+  assert.equal(calls.length, count + 1)
+})
+
+async function blockSearchWrites(page) {
+  await page.evaluate(() => {
+    const write = Storage.prototype.setItem
+    window.allowSaving = () => { Storage.prototype.setItem = write }
+    Storage.prototype.setItem = function (key, value) {
+      if (key === 'CapacitorStorage.searches') throw new DOMException('full', 'QuotaExceededError')
+      write.call(this, key, value)
+    }
+  })
+}
+
+test('[A1 A8] search undo keeps keyboard focus and survives a failed save with automatic recovery', async t => {
+  const { page, open } = await fixture(t)
+  await page.setViewportSize({ width: 320, height: 568 })
+  await searchHistory(page, open)
+  await blockSearchWrites(page)
+  await page.getByRole('button', { name: '清除全部' }).press('Enter')
+  const retry = page.getByRole('button', { name: '重试', exact: true })
+  const undo = page.getByRole('button', { name: '撤销', exact: true })
+  await retry.waitFor()
+  assert.ok(await undo.isVisible())
+  await page.evaluate(() => { window.allowSaving(); window.dispatchEvent(new Event('focus')) })
+  await page.waitForFunction(() => localStorage.getItem('CapacitorStorage.searches') === '[]')
+  await retry.waitFor({ state: 'detached' })
+  assert.ok(await undo.isVisible())
+  await page.keyboard.press('Tab')
+  assert.ok(await undo.evaluate(el => el === document.activeElement))
+  await page.keyboard.press('Enter')
+  await page.getByRole('button', { name: 'moon', exact: true }).waitFor()
+  assert.equal(await page.locator('#searchbar:focus').count(), 1)
+  await page.waitForFunction(() => JSON.parse(localStorage.getItem('CapacitorStorage.searches')).includes('moon'))
+})
+
+for (const undo of [false, true]) {
+  test('[A1 A8] replaying a failed clear keeps a query added by another tab, undo ' + undo, async t => {
+    const { page, open } = await fixture(t)
+    await searchHistory(page, open)
+    const other = await page.context().newPage()
+    await other.goto(homeUrl() + 'r/space')
+    await other.waitForSelector('#card-0 .shown')
+    await blockSearchWrites(page)
+    await page.getByRole('button', { name: '清除全部' }).press('Enter')
+    await page.getByRole('button', { name: '重试', exact: true }).waitFor()
+
+    await other.keyboard.press('/')
+    await other.fill('#searchbar', 'orion')
+    await other.locator('#searchbar').press('Enter')
+    const key = 'CapacitorStorage.searches'
+    await page.waitForFunction(k => JSON.parse(localStorage.getItem(k)).includes('orion'), key)
+    if (undo) await page.getByRole('button', { name: '撤销' }).press('Enter')
+    await page.evaluate(() => { window.allowSaving(); window.dispatchEvent(new Event('focus')) })
+    await page.getByRole('button', { name: '重试', exact: true }).waitFor({ state: 'detached' })
+    const expected = undo ? ['moon', 'orion', 'stars'] : ['orion']
+    const saved = await page.evaluate(async k => {
+      await navigator.locks?.request(k, () => {})
+      return JSON.parse(localStorage.getItem(k))
+    }, key)
+    assert.deepEqual(saved, expected)
+    assert.deepEqual(await page.locator('dialog .pick').allInnerTexts(), expected)
+    await other.reload()
+    await other.keyboard.press('/')
+    await other.getByRole('button', { name: '清除搜索词' }).click()
+    await other.getByRole('button', { name: 'orion', exact: true }).waitFor()
+    assert.deepEqual(await other.locator('dialog .pick').allInnerTexts(), expected)
+  })
+}
+
+test('[A1 A8] keyboard undo after reopening search returns focus to the new field', async t => {
+  const { page, open, calls } = await fixture(t)
+  await searchHistory(page, open)
+  await page.getByRole('button', { name: '清除全部' }).press('Enter')
+  await page.keyboard.press('Escape')
+  await page.locator('dialog').waitFor({ state: 'detached' })
+  await page.keyboard.press('/')
+  await page.getByRole('button', { name: '撤销' }).press('Enter')
+  await page.getByRole('button', { name: 'moon', exact: true }).waitFor()
+  assert.equal(await page.locator('#searchbar:focus').count(), 1)
+  await page.keyboard.type('sta')
+  assert.equal(await page.inputValue('#searchbar'), 'sta')
+  assert.deepEqual(await page.locator('dialog .pick').allInnerTexts(), ['stars'])
+  assert.equal(calls.length, 1)
 })

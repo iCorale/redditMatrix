@@ -66,7 +66,7 @@ export function solidText(hex: string) {
 }
 
 // Keep the chosen hue and stored value. Leave some contrast headroom for
-// the tinted surfaces under links, selection outlines and focus rings.
+// the tinted surfaces under links and focus rings.
 function readableAccent(picked: string, background: string) {
   const base = luminance(background)
   const target = base < 0.5 ? 255 : 0

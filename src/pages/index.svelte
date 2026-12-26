@@ -19,14 +19,14 @@
   const { navigate } = useNavigation()
 
   const previewCount = 24
-  const directoryUrl = 'https://theporndude.com/best-nsfw-reddit-sites'
+  const directoryUrl = import.meta.env.BASE_URL + 'discover.json'
   let value = $state(savedView.value)
   let expanded = $state(savedView.expanded)
   let input: HTMLInputElement
   let directory = $state.raw(savedView.names)
   let directoryFailed = $state(false)
   let directoryLoading = $state(!savedView.names.length)
-  let alive = true
+  const directoryRequest = new AbortController()
   let restoring = true
   let leaving = false
 
@@ -47,28 +47,29 @@
       restoring = false
     })
     return () => {
-      alive = false
+      directoryRequest.abort()
       cancelAnimationFrame(frame)
     }
   })
 
   async function loadNames() {
     try {
-      const res = await fetch(directoryUrl)
+      const { signal } = directoryRequest
+      const res = await fetch(directoryUrl, { signal, redirect: 'error' })
       if (!res.ok) throw new Error('directory')
       const json = await res.json()
       if (!Array.isArray(json?.names)) throw new Error('directory')
-      const names = json.names.filter(
-        (name: unknown) => typeof name === 'string' && /^[A-Za-z0-9_]+$/.test(name)
+      const names: string[] = json.names.filter(
+        (name: unknown) => typeof name === 'string' && /^[A-Za-z0-9_]{2,21}$/.test(name)
       )
-      savedView.names = names
-      if (!alive) return
-      directory = names
+      if (signal.aborted) return
+      savedView.names = [...new Set(names)]
+      directory = savedView.names
       directoryFailed = false
     } catch {
-      if (alive && !directory.length) directoryFailed = true
+      if (!directoryRequest.signal.aborted && !directory.length) directoryFailed = true
     } finally {
-      if (alive) directoryLoading = false
+      if (!directoryRequest.signal.aborted) directoryLoading = false
     }
   }
 
@@ -119,11 +120,11 @@
         autocomplete="off"
         autocapitalize="off"
         spellcheck="false"
-        placeholder="输入版块名，或粘贴 Reddit 链接"
+        placeholder="版块名或 Reddit 链接"
         aria-label="版块名或链接"
       />
       {#if value}
-        <button type="button" class="clear" aria-label="清除" onclick={() => ((value = ''), input.focus())}>
+        <button type="button" class="clear rm-press" aria-label="清除" onclick={() => ((value = ''), input.focus())}>
           <Close />
         </button>
       {:else}
@@ -132,7 +133,7 @@
     </label>
     {#if value.trim()}
       {#if target}
-        <button type="button" class="go" onclick={() => openSubreddit(target)}>
+        <button type="button" class="go rm-press" onclick={() => openSubreddit(target)}>
           打开 <b>r/{target}</b>
           <ArrowRight />
         </button>
@@ -187,7 +188,7 @@
     --home-secondary: color-mix(in srgb, var(--foreground-color) 68%, var(--background-color));
     display: flex;
     flex-direction: column;
-    gap: 2rem;
+    gap: clamp(1.5rem, 4vw, 2rem);
     padding: 1.25rem 0 calc(1.75rem + env(safe-area-inset-bottom));
   }
   section {
@@ -196,7 +197,7 @@
     gap: 0.75rem;
   }
   .hero {
-    padding: 0.75rem 1rem 0;
+    padding: var(--space-m) var(--page-inset) 0;
     gap: 0.9rem;
   }
   h1 {
@@ -210,9 +211,9 @@
     display: flex;
     align-items: center;
     gap: 0.65rem;
-    height: 3.4rem;
+    min-height: max(3.4rem, var(--tap));
     padding: 0 0.6rem 0 1.1rem;
-    border-radius: 16px;
+    border-radius: var(--radius-m);
     background: var(--surface-2);
     color: var(--muted-color);
     font-size: 1.35rem;
@@ -253,16 +254,17 @@
       font-weight: 600;
     }
   }
-  @media (pointer: coarse) {
+  @media (pointer: coarse), (max-width: 22.5rem) {
     .search kbd {
       display: none;
     }
   }
   .clear {
+    flex: none;
     display: grid;
     place-items: center;
-    width: 44px;
-    height: 44px;
+    width: var(--tap);
+    height: var(--tap);
     border: 0;
     border-radius: 50%;
     background: transparent;
@@ -288,11 +290,11 @@
     color: var(--on-solid-accent);
     font-size: 0.95rem;
     cursor: pointer;
-    min-height: 44px;
-    transition: transform 0.15s var(--ease-spring);
-    &:active {
-      transform: scale(0.96);
+    min-height: var(--tap);
+    @media (hover: hover) and (pointer: fine) {
+      &:hover { box-shadow: inset 0 0 0 2px color-mix(in srgb, currentColor 35%, transparent); }
     }
+    &:active { box-shadow: inset 0 0 0 4rem rgb(0 0 0 / 10%); }
     b {
       overflow: hidden;
       text-overflow: ellipsis;
@@ -305,14 +307,14 @@
     font-size: 0.88rem;
   }
   .hint.start {
-    margin: 0 1rem;
+    margin: 0 var(--page-inset);
   }
 
   .heading {
     display: flex;
     align-items: center;
     gap: 0.55rem;
-    margin: 0 1rem;
+    margin: 0 var(--page-inset);
   }
   h2 {
     margin: 0;
@@ -324,12 +326,14 @@
     display: flex;
     flex-wrap: wrap;
     gap: 0.45rem;
-    padding: 0 1rem;
+    padding: 0 var(--page-inset);
   }
   .chip {
     border: 0;
     border-radius: 999px;
-    min-height: 2.375rem;
+    min-height: var(--tap);
+    max-width: 100%;
+    overflow-wrap: anywhere;
     padding: 0.5rem 0.9rem;
     background: var(--surface-2);
     color: var(--foreground-color);
@@ -338,15 +342,12 @@
     cursor: pointer;
     transition:
       background 0.15s,
-      color 0.15s,
-      transform 0.15s var(--ease-spring);
+      color 0.15s;
     &:hover {
       background: var(--accent-soft);
       color: var(--accent-color);
     }
-    &:active {
-      transform: scale(0.95);
-    }
+    &:active { background: var(--surface-3); }
   }
   .more {
     background: transparent;
@@ -362,12 +363,13 @@
     opacity: 0.6;
   }
   .empty {
-    margin: 0 1rem;
+    margin: 0 var(--page-inset);
     color: var(--home-secondary);
   }
   .ghost {
     display: block;
-    height: 2.375rem;
+    height: var(--tap);
+    max-width: 100%;
     border-radius: 999px;
     background: var(--placeholder-color);
     position: relative;

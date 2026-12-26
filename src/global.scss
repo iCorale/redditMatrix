@@ -98,6 +98,7 @@ $accents: (
   --control-shadow: inset 0 1px var(--rim), inset 0 -1px var(--lens-edge),
     0 2px 8px rgb(var(--shadow-color) / 0.09);
   --glass-line: color-mix(in srgb, var(--foreground-color) 14%, transparent);
+  --glass-pressed: color-mix(in srgb, var(--foreground-color) 23%, transparent);
   --accent-gradient: linear-gradient(120deg, var(--accent-color), var(--accent-2));
   --progress-gradient: linear-gradient(to right, var(--accent-2), var(--accent-color));
   --accent-soft: color-mix(in srgb, var(--accent-color) 16%, transparent);
@@ -113,6 +114,20 @@ $accents: (
   --appbar-height: 3.5rem;
   /* Tap areas never shrink with the glass. Sizes are explained in docs/DESIGN.md. */
   --tap: 44px;
+  --dock-edge: 1.25rem;
+  --layer-dock: 500;
+  --layer-header: 600;
+  --layer-viewer: 1000;
+  --layer-toast: 2000;
+  --page-inset: 1rem;
+  --space-xs: 0.25rem;
+  --space-s: 0.5rem;
+  --space-m: 0.75rem;
+  --text-meta: 0.75rem;
+  --text-note: 0.85rem;
+  --text-control: 0.9rem;
+  --press-duration: 80ms;
+  --release-duration: 220ms;
   --float-face: 36px;
   --icon: 22px;
   --icon-small: 20px;

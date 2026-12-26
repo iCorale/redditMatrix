@@ -20,11 +20,6 @@
   let { showArrows, showPosts, firstPost, lastPost, onpost, atStart, atEnd, loading, prev, next }: Props = $props()
 </script>
 
-{#if loading}
-  <div class="edge-spinner" role="status" aria-label="正在加载更多">
-    <span class="btn-spinner"></span>
-  </div>
-{/if}
 {#if showPosts}
   <button class="nav-btn up chrome rm-glass rm-press" disabled={firstPost} onclick={() => onpost(-1)}
     aria-label="上一帖" title="上一帖 (↑)"><ChevronUp /></button>
@@ -72,15 +67,6 @@
     &:disabled { cursor: default; opacity: 0.35; }
   }
 
-  .edge-spinner {
-    position: fixed;
-    left: 50%;
-    bottom: calc(4.75rem + env(safe-area-inset-bottom));
-    z-index: 12;
-    transform: translateX(-50%);
-    pointer-events: none;
-  }
-
   /* Mouse: each side strip turns the page; the arrow brightens under the pointer. */
   .nav-zone {
     position: fixed;
@@ -116,21 +102,10 @@
     &:disabled .nav-face { opacity: 0.25; transform: none; }
   }
 
-  .btn-spinner {
-    display: block;
-    width: 1rem;
-    height: 1rem;
-    border: 2px solid rgba(255,255,255,0.25);
-    border-top-color: var(--accent-color);
-    border-radius: 50%;
-    animation: spin 0.7s linear infinite;
-  }
-
   :global(.overlay.chrome-off) .chrome {
     opacity: 0;
     pointer-events: none;
   }
 
   @keyframes enter { from { opacity: 0; } }
-  @keyframes spin { to { transform: rotate(360deg); } }
 </style>

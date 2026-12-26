@@ -16,7 +16,7 @@ export function createViewerHints(readEdge: () => ReturnType<typeof viewerEdge> 
     edgeHint = atEdge
     text = message
     clearTimeout(timer)
-    timer = setTimeout(() => { text = '' }, ms)
+    timer = setTimeout(() => { text = ''; edgeHint = false }, ms)
   }
 
   function showNotice(message: string) {
@@ -40,6 +40,6 @@ export function createViewerHints(readEdge: () => ReturnType<typeof viewerEdge> 
     get text() { return typeof text === 'function' ? text() : text },
     get edgeHint() { return edgeHint },
     get notice() { return notice },
-    flash, repeat: () => showNotice(notice)
+    flash, repeat: () => showNotice(notice), leavePost: () => showNotice('')
   }
 }

@@ -10,10 +10,9 @@
   import type { PageIntent } from '@utils/feed/paging'
   import type { GridPosition } from '@utils/feed/position'
   import { rememberCover, rememberSubreddit } from '@store/user'
-  import { showToast } from '@store/toast.svelte'
+  import { endGridGuide, showToast } from '@store/toast.svelte'
   import { getPosts } from '@utils/api'
   import type { SortType, TopRange } from '@utils/feed/model'
-  import { readPreference, writePreference } from '@utils/preferences'
   import { onDestroy, onMount, untrack } from 'svelte'
 
   const navigation = useNavigation()
@@ -30,9 +29,6 @@
     resetAfterRefresh, count => grid?.prepareTrim(count) ?? false
   )
   let coverRank = Infinity
-  const HINT_KEY = 'redditMatrix:hint:longpress'
-  let hintTimer: ReturnType<typeof setTimeout> | undefined
-
   let destination: ReturnType<typeof readVisit>
 
   // Read the destination first. Saving the departing feed may evict exactly
@@ -75,7 +71,7 @@
       feed.dismiss()
     }
     source = { subreddit, query, sort: order, range }
-    clearTimeout(hintTimer)
+    endGridGuide()
     revision++
     listing.reset(source, saved?.list)
     position = saved?.position
@@ -108,18 +104,12 @@
 
   async function loadPage(intent: PageIntent) {
     const active = source
-    if (intent === 'refresh') {
-      grid?.cancelPendingViewer()
-      clearTimeout(hintTimer)
-    }
+    if (intent === 'refresh') grid?.cancelPendingViewer()
     const result = await listing.load(intent)
     if (!result || active !== source) return
     if (result.kept) showToast('刷新失败，已保留原列表')
     if (result.refreshed) showToast('已刷新')
-    if (result.first) {
-      rememberSubreddit(navigation.route.subreddit)
-      if (!navigation.route.q) scheduleHint()
-    }
+    if (result.first) rememberSubreddit(navigation.route.subreddit)
   }
 
   function loadedCover(detail: { rank: number; url: string }) {
@@ -130,6 +120,7 @@
 
   onMount(() => feed.attachPage({
     get hasPosts() { return !empty },
+    get returning() { return grid?.isReturning() ?? false },
     get refreshing() { return busy === 'refresh' },
     refresh: () => void loadPage('refresh'),
     cancelRefresh: listing.cancelRefresh
@@ -138,18 +129,8 @@
   onDestroy(() => {
     source = undefined
     listing.cancel()
-    clearTimeout(hintTimer)
+    endGridGuide()
   })
-
-  function scheduleHint() {
-    if (navigator.maxTouchPoints > 0 && !readPreference(HINT_KEY)) {
-      hintTimer = setTimeout(() => {
-        if (feed.mode !== 'idle') return
-        writePreference(HINT_KEY, '1')
-        showToast('长按图片可以多选，再一起复制链接', undefined, 4200)
-      }, 1800)
-    }
-  }
 </script>
 
 <svelte:head><title>r/{navigation.route.subreddit} · RMatrix</title></svelte:head>
@@ -212,7 +193,7 @@
     color: var(--muted-color);
     text-align: center;
     text-wrap: balance;
-    font-size: 0.85rem;
+    font-size: var(--text-note);
     letter-spacing: 0.02em;
   }
   .state {
@@ -249,7 +230,7 @@
     }
     button {
       margin: 0.2rem;
-      min-height: 44px;
+      min-height: var(--tap);
       padding: 0.65rem 1.3rem;
       font-size: 0.92rem;
       font-weight: 600;

@@ -37,7 +37,7 @@ test('mixed subreddit results keep the poster separate from every direct video',
   const rows = [
     { url: photo },
     { url: webb, over_18: false },
-    { url: other, over_18: true },
+    { url: other, over_18: false },
     { url: adult },
     { url: 'https://www.redgifs.com/watch/exampleclip' },
     { url: 'https://v.redd.it/abc.mp4' }
@@ -54,4 +54,23 @@ test('mixed subreddit results keep the poster separate from every direct video',
   assert.equal(posts[3].embedUrl, adult)
   assert.equal(posts[4].embedUrl, 'https://www.redgifs.com/ifr/exampleclip')
   assert.equal(posts.length, 5)
+})
+
+test('feed and search exclude marked posts before loading media or recording covers', async t => {
+  const children = [true, false].map((flag, i) => ({
+    data: { name: 't3_sky' + i, title: 'Sky', url: photo, over_18: flag }
+  }))
+  const requests = []
+  t.mock.method(globalThis, 'fetch', async url => {
+    requests.push(new URL(url))
+    return Response.json({ data: { children } })
+  })
+  for (const query of ['', 'sky']) {
+    const posts = await getPosts('space', query, '')
+    assert.deepEqual(posts.map(p => p.id), ['t3_sky1'])
+  }
+  for (const { searchParams } of requests) {
+    assert.equal(searchParams.has('include_over_18'), false)
+    assert.equal(searchParams.has('nsfw'), false)
+  }
 })

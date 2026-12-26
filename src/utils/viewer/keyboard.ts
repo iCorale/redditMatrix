@@ -1,6 +1,6 @@
-type Context = { draggingTimeline: boolean; isZoomed: boolean; photo: boolean; video: boolean }
+export type ShortcutContext = { draggingTimeline: boolean; isZoomed: boolean; photo: boolean; video: boolean }
 
-export function viewerShortcut(e: KeyboardEvent, { draggingTimeline, isZoomed, photo, video }: Context) {
+export function viewerShortcut(e: KeyboardEvent, { draggingTimeline, isZoomed, photo, video }: ShortcutContext) {
   if (e.metaKey || e.ctrlKey || e.altKey) return
   if (draggingTimeline) {
     e.preventDefault()

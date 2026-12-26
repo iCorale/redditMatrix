@@ -1,6 +1,7 @@
 import { tick } from 'svelte'
 import { reducedMotion } from '../motion'
 import { frame as nextFrame } from './landing'
+import { inViewport } from './position'
 import { smoothScrollTo } from './scroll'
 
 export function focusCard(idx: number) {
@@ -14,9 +15,9 @@ export async function preserveCardFocus(element: HTMLElement, resized: boolean) 
   await tick()
   if (!element.isConnected || element.closest('[inert]')) return
   if (document.activeElement === document.body) element.focus({ preventScroll: true })
-  if (!before || before.bottom <= 0 || before.top >= innerHeight || document.activeElement !== element) return
+  if (!before || !inViewport(before) || document.activeElement !== element) return
   const after = element.getBoundingClientRect()
-  if (after.bottom <= 0 || after.top >= innerHeight) {
+  if (!inViewport(after)) {
     element.scrollIntoView({ block: 'center', behavior: 'instant' })
   }
 }
@@ -26,12 +27,14 @@ export async function preserveCardFocus(element: HTMLElement, resized: boolean) 
 export function createReturnAnchor() {
   let card: HTMLElement | undefined
   let centerFraction = 0.5
+  let alignedY: number | undefined
 
   function align() {
     if (!card?.isConnected) return
     const rect = card.getBoundingClientRect()
     const delta = rect.top + rect.height / 2 - centerFraction * innerHeight
     if (Math.abs(delta) > 0.5) window.scrollBy({ top: delta, behavior: 'instant' })
+    alignedY = window.scrollY
   }
 
   function hold(el: HTMLElement, target = innerHeight / 2) {
@@ -40,7 +43,11 @@ export function createReturnAnchor() {
     align()
   }
 
-  return { hold, align, release: () => { card = undefined } }
+  return {
+    hold, align,
+    ownsScroll: () => !!card?.isConnected && window.scrollY === alignedY,
+    release: () => { card = undefined }
+  }
 }
 
 export async function scrollToCard(idx: number, current: () => boolean, arrived: (el: HTMLElement) => void) {
@@ -53,13 +60,8 @@ export async function scrollToCard(idx: number, current: () => boolean, arrived:
     const delta = rect.top + (rect.height - innerHeight) / 2
     if (reducedMotion() || Math.abs(delta) > innerHeight * 2) {
       el.scrollIntoView({ block: 'center', behavior: 'instant' })
-      arrived(el)
-    } else {
-      smoothScrollTo(window.scrollY + delta, 450, () => {
-        if (!current()) return
-        arrived(el)
-      })
-    }
+    } else await smoothScrollTo(window.scrollY + delta, current)
+    if (current()) arrived(el)
     return
   }
 }

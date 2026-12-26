@@ -21,8 +21,7 @@ function createNavigation() {
     onDestroy(() => dialogs.splice(dialogs.indexOf(close), 1))
   }
 
-  let resumeVisit: 'viewer' | 'feed' | undefined
-  let resumeTries = 0
+  let restoring: number | undefined
 
   function beforeNavigate(callback: (next: Visit) => void) {
     listeners.add(callback)
@@ -37,7 +36,7 @@ function createNavigation() {
     return browser.viewer()
   }
 
-  // Search and selection are in-page layers. Back should close them without
+  // Search and reports are in-page layers. Back should close them without
   // discarding a forward lightbox entry, so this restores the current visit.
   function holdLayerBack(callback: () => boolean) {
     holdBack = callback
@@ -47,41 +46,28 @@ function createNavigation() {
   }
 
   function activate(next: Visit) {
+    restoring = undefined
     for (const capture of listeners) capture(next)
     route = next
     if (next.kind === 'settings' || next.kind === 'missing') window.scrollTo(0, 0)
   }
 
   function sync() {
-    const next = browser.read()
-    if (resumeVisit) {
-      if (sameVisit(next, route)) {
-        const wasViewer = resumeVisit === 'viewer'
-        resumeVisit = undefined
-        resumeTries = 0
-        if (!wasViewer) viewerChanged?.()
-        return
-      }
-      // A second Back can land further away before the restore finishes.
-      if (resumeTries < 3) {
-        resumeTries++
-        history.forward()
-        return
-      }
-      resumeVisit = undefined
-      resumeTries = 0
-    }
-    // Back from a report (or its copy dialog) dismisses only the top layer.
-    // Forward to an existing viewer still takes precedence over the toolbar.
+    const { next, from, to } = browser.traversal()
     const same = sameVisit(next, route)
+    const returning = restoring === to && same
+    restoring = undefined
+    if (returning) return
+
+    // Only Back is consumed by a temporary layer. Forward always activates
+    // its target, even when it is the very last entry in browser history.
     const dismiss = dialogs.at(-1)
-    if (same && (!dismiss || browser.viewer().current())) viewerChanged?.()
-    else if (dismiss || holdBack?.()) {
+    if (to < from && (dismiss || (!same && holdBack?.()))) {
       dismiss?.()
-      resumeVisit = same ? 'viewer' : 'feed'
-      resumeTries = 1
-      history.forward()
-    } else activate(next)
+      restoring = from
+      history.go(from - to)
+    } else if (same) viewerChanged?.()
+    else activate(next)
   }
 
   function navigate(path: AppPath) {

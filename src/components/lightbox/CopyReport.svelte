@@ -1,20 +1,25 @@
 <script lang="ts">
   import { onDestroy } from 'svelte'
-  import { showToast } from '@store/toast.svelte'
+  import { createClipboardSession, type ClipboardSession } from './clipboard'
   import { diagnosticsReport } from '@utils/viewer/report'
   import type { Sample } from '@utils/viewer/diagnostics'
   import { records } from './measurement.svelte'
   import MeasureDialog from './MeasureDialog.svelte'
 
-  let { live, full = false }: { live?: Sample; full?: boolean } = $props()
+  let { live, full = false, clipboard = createClipboardSession() }: {
+    live?: Sample
+    full?: boolean
+    clipboard?: ClipboardSession
+  } = $props()
   let manual = $state('')
   let copied = $state(false)
-  let version = 0
+  let release: (() => void) | undefined
   let timer: ReturnType<typeof setTimeout>
-  onDestroy(() => { version++; clearTimeout(timer) })
+  onDestroy(() => { release?.(); clearTimeout(timer) })
 
-  function success() {
-    if (!full) return showToast('已复制测量结果')
+  function success(request: ReturnType<ClipboardSession['start']>) {
+    if (!request.current()) return
+    if (!full) return request.notify('已复制测量结果')
     copied = true
     clearTimeout(timer)
     timer = setTimeout(() => { copied = false }, 2000)
@@ -44,17 +49,18 @@
   async function copy() {
     const environment = `${innerWidth}×${innerHeight}@${devicePixelRatio} · ${navigator.userAgent}`
     const text = diagnosticsReport(records.snapshot(live), environment)
-    const request = ++version
+    const request = clipboard.start()
+    release = request.release
     if (!window.isSecureContext || !navigator.clipboard) {
-      if (copyBySelection(text)) success()
-      else manual = text
+      if (copyBySelection(text)) success(request)
+      else if (request.current()) manual = text
       return
     }
     try {
       await navigator.clipboard.writeText(text)
-      if (request === version) success()
+      success(request)
     } catch {
-      if (request === version) manual = text
+      if (request.current()) manual = text
     }
   }
 

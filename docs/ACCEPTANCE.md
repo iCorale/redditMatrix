@@ -11,7 +11,7 @@
 | [A1 首页与搜索](UX.md#a1-首页排序搜索和刷新) | D08、D11、D15、D17、D18、D21、D22、D23、D30 | [首页](../src/pages/index.svelte)、[版块与刷新](../src/pages/r/%5Bsubreddit%5D.svelte)、[搜索](../src/utils/search.ts)、[外观](../src/pages/settings.svelte)、[测量](../src/store/diagnostics.svelte.ts) |
 | [A2 滚动与跳跃](UX.md#a2-滚动与跳跃) | D01、D04、D09、D12、D16、D21、D22、D30 | [网格](../src/components/Grid.svelte)、[布局](../src/utils/photo/window.ts)、[滚动](../src/utils/feed/scroll.ts)、[跳跃](../src/store/jump.svelte.ts) |
 | [A3 灯箱进出](UX.md#a3-打开与关闭灯箱) | D05、D06、D13、D14、D29、D30 | [会话](../src/components/lightbox/session.svelte.ts)、[灯箱](../src/components/Lightbox.svelte)、[返回](../src/utils/feed/return.ts) |
-| [A4 图集与换帖](UX.md#a4-图集与换帖) | D05、D09、D12、D13、D14、D16、D26、D30 | [换帖](../src/utils/viewer/pager.svelte.ts)、[手势](../src/utils/viewer/touch.svelte.ts)、[帖子](../src/utils/viewer/posts.ts)、[多选](../src/store/selection.ts) |
+| [A4 图集与换帖](UX.md#a4-图集与换帖) | D05、D09、D12、D13、D14、D16、D26、D30 | [换帖](../src/utils/viewer/pager.svelte.ts)、[手势](../src/utils/viewer/touch.svelte.ts)、[帖子](../src/utils/viewer/posts.ts)、[交互控制器](../src/components/lightbox/controls.svelte.ts) |
 | [A5 原图与缩放](UX.md#a5-原图与缩放) | D01、D02、D12、D14、D24、D30 | [缩放](../src/utils/viewer/photoZoom.svelte.ts)、[绘制](../src/components/PhotoDetail.svelte)、[解码](../src/utils/photo/decode.ts) |
 | [A6 视频与输入焦点](UX.md#a6-视频与输入焦点) | D07、D12、D13、D21、D22、D24、D26、D27、D28、D30、D31 | [播放](../src/components/VideoPlayer.svelte)、[进度](../src/components/VideoTimeline.svelte)、[调度](../src/utils/viewer/mediaScheduler.ts)、[声音](../src/utils/viewer/soundtrack.ts) |
 | [A7 翻页与弱网](UX.md#a7-翻页与弱网) | D03、D04、D15、D18 | [请求](../src/store/listing.svelte.ts)、[翻页](../src/utils/feed/paging.ts)、[重试](../src/utils/feed/retry.ts) |
@@ -22,15 +22,30 @@
 | 场景 | 主路径 | 中断或反例 | 自动化入口 |
 | --- | --- | --- | --- |
 | A1 首页到版块 | 手机输入 space，进入网格，看首图，再返回 | 切排序后点刷新并模拟失败。发现列表延迟或失败 | [首页](../tests/browser/feed.test.mjs)、[列表](../tests/browser/listing.test.mjs)、[刷新](../tests/browser/interactions.test.mjs) |
-| A1 刷新途中继续浏览 | 点刷新，响应前分别搜索、多选、打开灯箱换帖 | 旧响应到达后，焦点、输入、已选图片和当前帖都不变 | [刷新中断](../tests/browser/navigation.test.mjs)、[请求归属](../tests/state.test.mjs) |
-| A2 快速浏览 | 连续滚动、急停、反向、点图 | 等待下一页时点跳跃，不多拉一页，也不补跳 | [长滚动与跳跃](../tests/browser/portable.test.mjs)、[规模](../tests/feed-scale.test.mjs) |
-| A3 灯箱进出 | 开图、换帖、关闭，卡片可见、有焦点、高亮 | 邻图尺寸迟到。打开途中取消，不能晚弹出 | [网格](../tests/browser/grid.test.mjs)、[导航](../tests/browser/navigation.test.mjs) |
-| A4 连续图集 | 换到第二张，换帖再回，关闭重开 | 末帖翻页失败后反复横滑。复制时补入新图 | [图集与手势](../tests/browser/portable.test.mjs)、[帖子索引](../tests/viewer.test.mjs) |
+| A1 刷新途中继续浏览 | 点刷新，响应前分别搜索、查看测量报告、打开灯箱换帖 | 旧响应到达后，焦点、输入、测量开关和当前帖都不变 | [刷新中断](../tests/browser/navigation.test.mjs)、[请求归属](../tests/state.test.mjs) |
+| A2 快速浏览 | 连续滚动、急停、反向、点图。长按松手后再轻点 | 首次跳跃提示显示时反向点按。等待下一页时不多拉一页，也不补跳 | [长滚动与跳跃](../tests/browser/portable.test.mjs)、[规模](../tests/feed-scale.test.mjs) |
+| A3 灯箱进出 | 开图、换帖、关闭，卡片可见、有焦点、高亮 | 中段开图后横屏直接关闭。对比关图惯性和首帧前反向滚动。邻图尺寸迟到。打开途中取消，不能晚弹出 | [网格](../tests/browser/grid.test.mjs)、[返回与中断](../tests/browser/resilience.test.mjs)、[导航](../tests/browser/navigation.test.mjs) |
+| A4 连续图集 | 换到第二张，换帖再回，关闭重开 | 末帖翻页失败后反复横滑。翻页补入新图后封面不变。轻点后立即打开菜单，混用键盘和触屏 | [图集与手势](../tests/browser/portable.test.mjs)、[帖子索引](../tests/viewer.test.mjs) |
 | A5 大图细节 | 横竖屏看大图，缩放、1:1、平移、缩回、换图 | 第二次按住下拖后取消，再上滑换帖。切后台再回 | [单指缩放](../tests/browser/portable.test.mjs)、[大图](../tests/browser/resilience.test.mjs)、[回退](../tests/photo-fallback.test.mjs) |
-| A6 视频播放 | 拖动、换帖、清屏、长按倍速，图片与视频来回滑 | 连拖两次让旧帧晚到。片尾松手、取消拖动。拒绝有声播放 | [帧时序](../tests/seek-frame.test.mjs)、[拖动](../tests/video-scrub.test.mjs)、[浏览器](../tests/browser/portable.test.mjs) |
+| A6 视频播放 | 拖动、换帖、清屏、长按倍速，图片与视频来回滑 | 连拖两次让旧帧晚到。定位中暂停、片尾松手、取消拖动。拒绝有声播放。缓冲恢复时缺少 playing 事件 | [帧时序](../tests/seek-frame.test.mjs)、[拖动](../tests/video-scrub.test.mjs)、[浏览器](../tests/browser/portable.test.mjs) |
 | A7 弱网 | 依次模拟失败、重复页、空页 | 重排、跳跃、横滑不重试，上滑只重试一次 | [翻页](../tests/browser/portable.test.mjs)、[离线](../tests/browser/resilience.test.mjs)、[超时](../tests/browser/web.test.mjs) |
-| A8 返回与恢复 | 首页 → 网格 → 图集第二张 → 两次后退 → 两次前进 → 下一帖 → 关闭，全程只请求一次列表 | 动画未完就反向。搜索打开时后退。存储失败和双标签编辑 | [连续路径](../tests/browser/portable.test.mjs)、[历史](../tests/browser/navigation.test.mjs)、[存储](../tests/browser/web.test.mjs) |
-| 控件外观 | 按压、滑出、快速反向、键盘折返 | 增强对比度、减少动效、横竖屏、两个标签页同时打开 | [控件](../tests/browser/controls.test.mjs) |
+| A8 返回与恢复 | 首页 → 网格 → 图集第二张 → 两次后退 → 两次前进 → 下一帖 → 关闭，全程只请求一次列表 | 动画未完就反向。搜索或报告打开时分别前进、后退。恢复前滚动。存储失败和双标签编辑 | [连续路径](../tests/browser/portable.test.mjs)、[历史](../tests/browser/navigation.test.mjs)、[存储](../tests/browser/web.test.mjs) |
+| 控件外观 | 按压边缘、滑出、快速反向、键盘折返、窄屏放大文字 | 增强对比度、减少动效、横竖屏、两个标签页同时打开 | [控件](../tests/browser/controls.test.mjs) |
+
+### 组合操作回归
+
+核对实际命中、可见像素和操作结果。控件存在于 DOM 中不能证明用户能看到或点到它。
+
+| 场景 | 组合操作与预期 | 验证入口 |
+| --- | --- | --- |
+| A1、A8 | 搜索清空后遇到保存失败，另一个标签页新增词条。重试和撤销都保留新词。重新打开搜索后用键盘撤销，焦点回到新输入框，撤销期限不延长 | [搜索](../tests/browser/controls.test.mjs)、[计时](../tests/state.test.mjs) |
+| A1、A2、A7 | 短横屏展开时间范围后点相关版块。横滑不触发列表重试，外部滑动收起后键盘首次激活有效。回到网格纵滑只重试一次 | [控件](../tests/browser/controls.test.mjs)、[弱网](../tests/browser/resilience.test.mjs) |
+| A2、A3、A8 | 跳跃后立即反向，网格引导不跟进灯箱。长按卡片松手后再轻点。中段开图旋转后关闭并接管滚动。从搜索草稿或测量报告前进，核对访问、内容与位置 | [跳跃](../tests/browser/web.test.mjs)、[返回](../tests/browser/resilience.test.mjs)、[前进](../tests/browser/navigation.test.mjs) |
+| A3、A4、A8 | 轻点后马上开菜单，Tab、方向键和 Esc 只改变当前层。复制时换帖或从另一入口复制，迟到的成功和失败都不更新提示 | [控件](../tests/browser/controls.test.mjs)、[复制](../tests/browser/navigation.test.mjs) |
+| A4、A5、A6、A7 | 窄屏看图集，展开测量，旋转并重试。弱网下图像失败、分页、长标题、视频工具和边界提示互不遮挡 | [可见范围](../tests/browser/web.test.mjs)、[短横屏](../tests/browser/portable.test.mjs)、[重试](../tests/browser/resilience.test.mjs) |
+| A6 | 定位中改变播放意图，分别测试片尾取消与松手。缓冲恢复后，确认播放已前进才恢复预测 | [视频](../tests/browser/portable.test.mjs)、[音轨](../tests/soundtrack.test.mjs) |
+
+按[设计规范](DESIGN.md)核对适用的按压、滑出、悬停、选中、禁用、焦点与等待状态。图标和普通按钮的命中范围保持不动，强调按钮的文字在主题色两端都能读清。分段选择要试反向切换，输入框要试输入法确认、删除和撤销。开关重载后保留选择，滑块要试预览、取消、重置与失焦。加载、空列表、双重失败、引导和撤销提示要分别核对出现时机、相互避让、结束条件和重试对象。
 
 ## 运行测试
 
@@ -80,6 +95,9 @@ pnpm run review
 ## 需要人看的部分
 
 自动测试看不出手感、闪烁和真实的玻璃效果。桌面 WebKit 不能代替 iPhone Safari：它几乎不呈现 `backdrop-filter` 模糊。
+
+- 竖屏清空搜索后立即打开灯箱，复制当前链接。确认两个操作结果可读，仍能点撤销。反向快速切帖时不能弹出前一帖的复制框。
+- 弱网下展开测量，模拟末图与下一页同时失败，再横屏。核对重试目标、加载标记、详情、长标题和播放进度。触屏横屏同时打开热门时间范围和相关版块，点第一项应进入目标版块。
 
 真机测试时固定机型、系统、网络、方向和素材，先做一次，再连续重复。录屏标出首个异常动作。只用 https 页面，局域网用 `pnpm run dev:lan`，原因见[真机测量](BASELINE.md#真机测量)。
 
@@ -138,6 +156,28 @@ pnpm run review
 - **先复现再修。** 可复现缺陷的回归测试要在改前因该问题失败、改后通过。浏览器交互在支持的内核上逐条验证，跨内核路径对照 Chromium 和 WebKit。文档与工具用相应的索引检查、命令和反例验证。
 - **验证关键断言。** 对新增或重写的关键保护，在临时样例里故意引入对应错误，确认测试能发现。涉及画面时检查截图像素或实际位置，不只看样式计算值。
 - **比较性能时**在同一台机器上轮流跑新旧构建。WebKit 不支持 `longtask`，结果为 0 不代表流畅，改看帧间隔。
+
+## 交接核验
+
+会话切换或中断后先看用户最新要求、`git status --short`、`git diff HEAD`、暂存区和未跟踪文件。核对每项的实际实现、主路径、反例和证据。中断或未回报的任务保留为待办，接管后复验。待定决策、未验证的设备和发布状态单列。
+
+跨会话任务需要核验时，在完整审查前把本次范围写在本地 `reports/handoff.json`。普通开发和 CI 不需要这份文件。例如要核对搜索和返回，可从以下内容开始。
+
+```json
+{
+  "tasks": [
+    { "name": "搜索撤销", "status": "pending", "evidence": "" },
+    { "name": "返回后恢复原位", "status": "pending", "evidence": "" }
+  ],
+  "independent": { "status": "pending", "input": "", "evidence": "" }
+}
+```
+
+1. 运行 `pnpm run review`。新一轮启动时将本地报告标为未结束，旧进程无法覆盖它。输入在审查期间发生变化会失败。只有双内核、10 轮长滚动、整项检查无跳过且全部通过时，`reports/review.md` 才会在末尾写入「核验输入」。仍需查看各套件内部的跳过项。
+2. 逐项把已验证的结果写入 `evidence`，将对应的 `status` 改为 `passed`。完成[独立复核](#代码审查)后记录复核范围、结论与依据，将对应报告的 64 位核验输入填入 `independent.input`。证据不足时保留未完成状态。
+3. 运行 `pnpm run check:handoff` 核对工作区、任务和复核版本。源码、资源、配置、文档、测试、脚本（含未忽略的新文件）及任务名称和顺序参与核对。仅暂存、提交相同内容或补写结论不会改变输入。修改范围或实现后需重跑完整审查并复核差异。
+
+报告和任务记录只保存在本地。命令可以发现记录缺失或版本不一致，证据的真实性和覆盖范围仍需人工或独立审阅者判断。
 
 ## 经验归档
 

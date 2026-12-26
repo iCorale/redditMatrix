@@ -11,7 +11,7 @@ export type Layout = {
 }
 
 export const GAP = 3
-// Even a very wide panorama needs room for the selection mark and retry button.
+// Even a very wide panorama needs room for the gallery badge and retry button.
 export const MIN_CARD_HEIGHT = 48
 
 // Derive positions from aspect ratios, without requiring an element for every

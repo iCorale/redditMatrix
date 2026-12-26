@@ -38,7 +38,7 @@
     <li animate:flip={{ duration: reducedMotion() ? 0 : 180 }} transition:fade|local={{ duration: reducedMotion() ? 0 : 150 }}>
       <button
         type="button"
-        class="pick"
+        class="pick rm-plain"
         onmousedown={event => event.preventDefault()}
         onclick={() => onpick(item)}
       >
@@ -47,7 +47,7 @@
       </button>
       <button
         type="button"
-        class="remove"
+        class="remove rm-plain rm-press"
         use:register={item}
         aria-label={`删除这条记录：${item}`}
         onmousedown={event => event.preventDefault()}
@@ -72,20 +72,13 @@
   li {
     display: flex;
     align-items: center;
-    border-radius: var(--radius-m);
-    &:hover {
-      background: var(--surface-1);
-    }
-  }
-  button {
-    border: 0;
-    background: transparent;
-    color: inherit;
-    cursor: pointer;
+    gap: var(--space-xs);
   }
   .pick {
     flex: 1;
     min-width: 0;
+    color: var(--foreground-color);
+    border-radius: var(--radius-m);
     display: flex;
     align-items: center;
     gap: 0.85rem;
@@ -101,14 +94,9 @@
   .remove {
     display: grid;
     place-items: center;
-    width: 2.75rem;
-    height: 2.75rem;
+    width: max(var(--tap), 2.75rem);
+    height: max(var(--tap), 2.75rem);
     border-radius: 50%;
-    color: var(--muted-color);
     font-size: 1.05rem;
-    &:hover {
-      color: var(--foreground-color);
-      background: var(--surface-2);
-    }
   }
 </style>

@@ -29,7 +29,7 @@ export function backdrop(node: HTMLElement) {
     const sources = document.querySelectorAll<HTMLImageElement | HTMLCanvasElement | HTMLVideoElement>(
       preview ? '.player:not(.concealed) video.sized' :
       photo ? '.img-wrap:not(.moving) img.fit.visible[data-photo]:not([data-region-photo])' :
-      '.masonry .img:not(.dim) :is(img.shown, .overview.shown canvas)')
+      '.masonry .img :is(img.shown, .overview.shown canvas)')
     for (const source of sources) {
       const rect = source.getBoundingClientRect()
       if (rect.right <= box.left || rect.left >= box.right || rect.top >= box.bottom || rect.bottom <= box.top) continue

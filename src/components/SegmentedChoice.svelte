@@ -1,4 +1,5 @@
 <script lang="ts" generics="T extends string | boolean">
+  import { choiceIndex } from './choiceKeyboard'
   import { indicator } from './choiceIndicator'
 
   let { label, options, value, onchange }: {
@@ -16,19 +17,8 @@
   }
 
   function move(event: KeyboardEvent, index: number) {
-    if (event.altKey || event.ctrlKey || event.metaKey || event.isComposing) return
-    const count = options.length
-    let next: number
-    switch (event.key) {
-      case 'Home': next = 0; break
-      case 'End': next = count - 1; break
-      case 'ArrowUp':
-      case 'ArrowLeft': next = (index + count - 1) % count; break
-      case 'ArrowDown':
-      case 'ArrowRight': next = (index + 1) % count; break
-      default: return
-    }
-    event.preventDefault()
+    const next = choiceIndex(event, index, options.length)
+    if (next == null) return
     group.querySelectorAll('button')[next]?.focus()
     if (next !== index) onchange(options[next].value)
   }
@@ -66,7 +56,7 @@
     button {
       position: relative;
       min-width: 0;
-      min-height: 2.75rem;
+      min-height: max(var(--tap), 2.75rem);
       border: 0;
       border-radius: 999px;
       background: transparent;
@@ -74,6 +64,9 @@
       font-size: 0.92rem;
       font-weight: 600;
       cursor: pointer;
+      @media (hover: hover) and (pointer: fine) {
+        &:hover { color: var(--foreground-color); }
+      }
       &:active { color: var(--foreground-color); }
       &.active {
         color: var(--foreground-color);

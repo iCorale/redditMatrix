@@ -67,10 +67,17 @@ export function forgetSearch(key: string) {
 
 export function clearSearches() {
   const previous = [...searches.current]
-  if (previous.length) searches.update(() => [])
+  if (previous.length) {
+    // A failed edit can replay against a newer history from another tab.
+    // Only remove the terms present when the user chose Clear.
+    const removed = new Set(previous)
+    searches.update(items => items.filter(item => !removed.has(item)))
+  }
   return previous
 }
 
 export function restoreSearches(items: readonly string[]) {
-  searches.update(() => [...items])
+  // The undo is still available after submitting a new query. Merge into
+  // the latest history, including edits from another tab.
+  searches.update(current => current.length ? [...new Set([...current, ...items])].sort() : [...items])
 }

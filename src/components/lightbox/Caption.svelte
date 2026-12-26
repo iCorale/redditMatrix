@@ -22,11 +22,6 @@
 
 <style lang="scss">
   .caption {
-    position: fixed;
-    left: 0;
-    right: 0;
-    bottom: 0;
-    z-index: 9;
     padding: 1.5rem calc(1rem + max(env(safe-area-inset-left), env(safe-area-inset-right)))
       calc(0.75rem + env(safe-area-inset-bottom));
     background: linear-gradient(to top, rgb(0 0 0 / 72%), rgb(0 0 0 / 42%) 47%, transparent);

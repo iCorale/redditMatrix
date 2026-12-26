@@ -28,7 +28,7 @@ test('cancelling search preserves the feed, scroll offset and lightbox history',
   assert.equal(calls.length, 1)
 })
 
-test('a cancelled touch does not select, a long press selects once and a tap toggles', async t => {
+test('[A2 A3] a cancelled touch or long hold leaves the grid idle and the next tap opens the picture', async t => {
   const { page, open } = await fixture(t, undefined, true)
   await open()
   await page.waitForSelector('#card-0 .shown')
@@ -39,13 +39,13 @@ test('a cancelled touch does not select, a long press selects once and a tap tog
   await touch('touchStart')
   await touch('touchCancel')
   await page.waitForTimeout(780)
-  assert.equal(await page.locator('.check').count(), 0)
+  assert.equal(await page.locator('.overlay, .check').count(), 0)
   await touch('touchStart')
-  await page.waitForSelector('.check')
+  await page.waitForTimeout(780)
   await touch('touchEnd')
-  await page.locator('#card-1 .img').tap()
-  assert.equal(await page.locator('.check').count(), 2)
-  await page.locator('[aria-label="取消选择"]').tap()
+  await page.waitForTimeout(380)
+  assert.equal(await page.locator('.overlay, .check, .masonry [aria-pressed]').count(), 0)
+  assert.equal(await page.getByText(/多选|复制链接/).count(), 0)
   await page.locator('#card-0 .img').tap()
   await page.waitForSelector('[data-photo].visible')
   await touch('touchStart')

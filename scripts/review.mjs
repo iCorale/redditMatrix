@@ -1,12 +1,13 @@
 import { execFileSync, spawnSync } from 'node:child_process'
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { appendFileSync, closeSync, fstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { reviewInputs } from './check-handoff.mjs'
 
 const report = 'reports/review.md'
-const revision = execFileSync('git', ['rev-parse', '--short', 'HEAD'], { encoding: 'utf8' }).trim()
-const dirty = execFileSync('git', ['status', '--porcelain'], { encoding: 'utf8' }).length > 0
+const pending = 'reports/.review-' + randomUUID() + '.tmp'
 const started = new Date().toISOString()
 const soak = process.env.MATRIX_SOAK ?? '1'
 // GitHub splits the review: Chromium and the static checks on Linux, WebKit on a Mac.
@@ -49,8 +50,17 @@ function run(script, { args = [], env = {}, needsSite = false } = {}) {
 }
 
 let built = false
+let output
 try {
   mkdirSync('reports', { recursive: true })
+  // Each run owns its file descriptor. Replacing the path at startup unlinks
+  // the old run's file, so even a late write cannot overwrite a newer run.
+  writeFileSync(pending, '## Reddit Matrix · 审查未结束\n\n' + started + '\n', { flag: 'wx' })
+  output = openSync(pending, 'r+')
+  renameSync(pending, report)
+  const revision = execFileSync('git', ['rev-parse', '--short', 'HEAD'], { encoding: 'utf8' }).trim()
+  const dirty = execFileSync('git', ['status', '--porcelain'], { encoding: 'utf8' }).length > 0
+  const inputs = reviewInputs()
   mkdirSync(site)
   writeFileSync(details, '')
   // Independent checks still provide evidence when an earlier check fails.
@@ -75,6 +85,9 @@ try {
   if (only !== 'chromium') run('test:portable', { needsSite: true, env: { MATRIX_BROWSER: 'webkit' } })
   if (only !== 'webkit') run('report:ux', { needsSite: true })
 
+  const changed = inputs !== reviewInputs()
+  if (changed) process.exitCode = 1
+  const complete = !only && soak === '1' && !process.exitCode && results.every(([, state]) => state === '通过')
   const summary = [
     '## Reddit Matrix · ' + (process.exitCode ? '检查失败' : '自动检查通过'),
     '',
@@ -88,13 +101,18 @@ try {
     '| --- | --- | ---: |',
     ...results.map(row => '| ' + row.join(' | ') + ' |'),
     '',
+    ...changed ? ['审查期间输入有变化，需重验。', ''] : [],
     ...failed.length ? ['### 失败的用例', '', ...failed] : []
   ].join('\n')
-  console.log('\n' + summary)
-  const markdown = summary + '\n' + readFileSync(details, 'utf8')
-  writeFileSync(report, markdown)
+  const signature = complete ? '\n核验输入 `' + inputs + '`\n' : ''
+  const markdown = summary + '\n' + readFileSync(details, 'utf8') + signature
+  writeFileSync(output, markdown)
+  if (!fstatSync(output).nlink) throw Error('本轮审查已被替代，未更新报告')
+  console.log('\n' + summary + signature)
   console.log('Report: ' + report)
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, markdown)
 } finally {
+  if (output !== undefined) closeSync(output)
+  rmSync(pending, { force: true })
   rmSync(work, { recursive: true, force: true })
 }

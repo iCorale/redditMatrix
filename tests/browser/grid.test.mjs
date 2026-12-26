@@ -2,17 +2,20 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { afterPaint, fixture, rows, searchFor } from './fixture.mjs'
 
-test('[A2] virtual cards unmount and keep the selected originals across a long scroll', async t => {
+test('[A2] virtual cards unmount and reopen the correct originals across a long scroll', async t => {
   const { page, open } = await fixture(t, n => n === 1 ? rows(400) : [])
-  await page.addInitScript(() => {
-    Object.defineProperty(navigator, 'clipboard', { value: { async writeText(text) { window.copied = text } } })
-  })
   await open()
   await page.waitForSelector('#card-0 .shown')
   const cards = page.locator('.masonry > div')
   assert.ok(await cards.count() < 60)
-  await page.getByRole('button', { name: '多选', exact: true }).press('Enter')
-  await page.locator('#card-0 .img').press('Space')
+  const view = async id => {
+    await page.locator('#card-' + id + ' .img').press('Space')
+    await page.waitForSelector('[data-photo][alt="sky' + id + '"].visible')
+    assert.equal(await page.evaluate(() => history.state.rmLightbox), 't3_sky' + id)
+    await page.keyboard.press('Escape')
+    await page.waitForSelector('#card-' + id + ' .img:focus')
+  }
+  await view(0)
   const move = y => page.evaluate(offset => {
     document.activeElement.blur()
     window.scrollTo(0, offset)
@@ -21,12 +24,11 @@ test('[A2] virtual cards unmount and keep the selected originals across a long s
   await page.waitForSelector('#card-399 .shown')
   assert.equal(await page.locator('#card-0').count(), 0)
   assert.ok(await cards.count() < 60)
-  await page.locator('#card-399 .img').press('Space')
+  await view(399)
   await move(0)
-  await page.waitForSelector('#card-0 .check')
+  await page.waitForSelector('#card-0 .shown')
   assert.equal(await page.locator('#card-399').count(), 0)
-  await page.getByRole('button', { name: '复制链接' }).press('Enter')
-  assert.equal(await page.evaluate(() => window.copied), 'https://images.example/sky0.svg\nhttps://images.example/sky399.svg')
+  await view(0)
 })
 
 test('virtual grid mounts the destination before returning from a distant picture', async t => {
@@ -150,18 +152,19 @@ test('[A3] virtual viewer return keeps an unsized target in view after surroundi
   assert.equal(await page.locator('#card-45 .img:focus').count(), 1)
 })
 
-test('virtual panoramas keep the selection badge inside their own row', async t => {
+test('virtual panoramas keep the tap target inside their own row', async t => {
   const panoramas = rows(32).map(({ data }) => ({ data: { ...data, width: 3000, height: 300 } }))
   const { page, open } = await fixture(t, n => n === 1 ? panoramas : [])
   await page.setViewportSize({ width: 320, height: 720 })
   await page.route('https://images.example/**', route => mockPicture(route, 3000, 300))
   await open()
   await page.waitForSelector('#card-0 .shown')
-  await page.getByRole('button', { name: '多选', exact: true }).press('Enter')
-  await page.locator('#card-0 .img').press('Space')
-  const badge = await page.locator('#card-0 .check-dot').boundingBox()
+  const target = await page.locator('#card-0 .img').boundingBox()
   const next = await page.locator('#card-1').boundingBox()
-  assert.ok(badge.y + badge.height <= next.y, JSON.stringify({ badge, next }))
+  assert.ok(target.height >= 44 && target.y + target.height <= next.y, JSON.stringify({ target, next }))
+  await page.mouse.click(target.x + 12, target.y + target.height - 1)
+  await page.waitForSelector('[data-photo].visible')
+  assert.equal(await page.evaluate(() => history.state.rmLightbox), 't3_sky0')
 })
 
 test('virtual resize keeps a focused card in view midway through a long feed', async t => {

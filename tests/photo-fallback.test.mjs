@@ -705,6 +705,47 @@ test('PNG scanlines reconstruct all five filters before cropping and preserve al
   await assert.rejects(pngPixels({ file, rawWidth, rawHeight, region: { ...region, outputWidth: 1000000 } }))
 })
 
+test('PNG overviews average uneven rows and columns across all four supported colour modes', async () => {
+  const { pngPixels } = await server.ssrLoadModule('/src/utils/photo/png.ts')
+  // 5 × 5 to 2 × 2 splits each axis into 3 and 2. Red varies by column,
+  // green by row. Transparency weights the right side of each bin more.
+  const expected = [
+    [0, [20, 20, 20, 255, 70, 70, 70, 255, 20, 20, 20, 255, 70, 70, 70, 255]],
+    [2, [20, 20, 80, 255, 70, 20, 30, 255, 20, 70, 80, 255, 70, 70, 30, 255]],
+    [4, [33, 33, 33, 50, 71, 71, 71, 175, 33, 33, 33, 50, 0, 0, 0, 0]],
+    [6, [33, 20, 67, 50, 71, 20, 29, 175, 33, 70, 67, 50, 0, 0, 0, 0]]
+  ]
+  for (const [mode, rgba] of expected) {
+    const bytes = []
+    for (let y = 0; y < 5; y++) {
+      bytes.push(0)
+      for (let x = 0; x < 5; x++) {
+        bytes.push(20 * x)
+        if (mode === 2 || mode === 6) bytes.push(20 * y, 100 - 20 * x)
+        if (mode === 4 || mode === 6) bytes.push(x >= 3 && y >= 3 ? 0 : 50 * x)
+      }
+    }
+    const file = new Blob([png(5, 5, mode, Buffer.from(bytes))])
+    const image = await pngPixels({ file, rawWidth: 5, rawHeight: 5, targetWidth: 2 })
+    assert.deepEqual([image.width, image.height], [2, 2])
+    assert.deepEqual([...image.pixels], rgba, 'PNG colour type ' + mode)
+  }
+})
+
+test('1:1 PNG crops preserve unpremultiplied RGBA values at an offset', async () => {
+  const { pngPixels } = await server.ssrLoadModule('/src/utils/photo/png.ts')
+  const stride = 1 + 3 * 4
+  const data = Buffer.alloc(stride * 3)
+  const top = [17, 231, 81, 1, 253, 59, 7, 127]
+  const bottom = [14, 224, 3, 254, 50, 19, 233, 255]
+  data.set(top, stride + 1 + 4)
+  data.set(bottom, 2 * stride + 1 + 4)
+  const file = new Blob([png(3, 3, 6, data)])
+  const region = { x: 1, y: 1, width: 2, height: 2, denominator: 1, outputWidth: 2, outputHeight: 2 }
+  const result = await pngPixels({ file, rawWidth: 3, rawHeight: 3, targetWidth: 1, region })
+  assert.deepEqual([...result.pixels], [...top, ...bottom])
+})
+
 test('two baseline decodes can overlap while a heavy overview runs alone and an aborted job releases its place', async () => {
   const { decodeQueue } = await server.ssrLoadModule('/src/utils/photo/scheduler.ts')
   const schedule = decodeQueue(2, entry => entry.rank)

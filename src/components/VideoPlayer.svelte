@@ -26,6 +26,7 @@
     hidden: boolean
     clean: boolean
     controls?: Snippet
+    pageProgress?: Snippet
     audio: AudioSession
     nextVideo: () => HTMLVideoElement | undefined
     measure?: (id: string, event: SoundEvent) => void
@@ -45,7 +46,7 @@
 
   let {
     current, currentIndex, count, done, promoted, videoUrl, host, aspectWidth = 0, aspectHeight = 0,
-    finePointer, hidden, clean,
+    finePointer, hidden, clean, pageProgress,
     controls, audio, nextVideo, measure, soundOn, rate, rateLocked, onreset, ondenied, onsound, onhold, onlock, ontogglechrome, onbegin, onwake, onreveal
   }: Props = $props()
   let timeline = $state.raw<ReturnType<typeof VideoTimeline>>()
@@ -56,7 +57,9 @@
   let followTarget: number | null = null
   let followIssued = -1
   let scrubFrom = 0
-  let resumeAfterSeek = false
+  // The rail pauses the element on drag. Keyboard seeks leave it running.
+  // Keep one intent across both interactions until the last frame settles.
+  let seekIntent: 'play' | 'pause' | undefined
   let seekAttempts = 0
   // Playing a looping clip from its exact end restarts it at the first frame.
   const END_GAP = 0.1
@@ -84,7 +87,6 @@
   let started = $state(false)
   let currentTime = $state(0)
   let duration = $state(0)
-  let resumeOnRelease = false
   let seekTarget = $state<number | null>(null)
   let seekDelayed = $state(false)
   let cancelSeekWatch: (() => void) | undefined
@@ -184,16 +186,17 @@
     if (!video) return
     // The play button remains available when a paused clip's toolbar is hidden.
     if (!finePointer && hidden && !clean) onreveal()
-    // Play now would start from whatever seek is still decoding.
-    if (seekTarget !== null) {
-      resumeAfterSeek = !resumeAfterSeek
+    if (seekIntent) {
+      // Pause immediately. Play must wait for the requested frame.
+      if (seekIntent === 'play') pause()
+      else seekIntent = 'play'
       return
     }
     if (video.paused) {
       if (blocked) toggleSound()
       start(video)
     } else {
-      video.pause()
+      pause()
     }
   }
 
@@ -218,13 +221,23 @@
     const video = videoEl
     const duration = video?.duration ?? 0
     const safe = Math.max(0, seconds)
-    // A paused loop can sit on the last frame. Starting playback there wraps to 0.
-    if (!video?.loop || video.paused || !(duration > END_GAP)) return safe
-    return Math.min(safe, duration - END_GAP)
+    // WebKit wraps an exact-end seek to zero even on a paused loop.
+    // Stay inside the last frame when paused, leave headroom while playing.
+    if (!video?.loop || !(duration > END_GAP)) return safe
+    return Math.min(safe, duration - (video.paused ? 0.01 : END_GAP))
   }
 
   function atMediaTime(video: HTMLVideoElement, time: number) {
     return !video.seeking && Math.abs(video.currentTime - time) < 0.08
+  }
+
+  function settleSeek(video: HTMLVideoElement, time: number) {
+    currentTime = video.currentTime
+    const play = seekIntent === 'play'
+    seekIntent = undefined
+    seekTarget = null
+    seekDelayed = false
+    if (play && video.paused && atMediaTime(video, time)) start(video)
   }
 
   function armSeek(video: HTMLVideoElement, time: number) {
@@ -241,31 +254,20 @@
         armSeek(video, time)
         return
       }
-      currentTime = video.currentTime
-      seekTarget = null
-      seekDelayed = false
-      if (resumeAfterSeek && atMediaTime(video, time)) start(video)
-      resumeAfterSeek = false
+      settleSeek(video, time)
     })
   }
 
   // Commit once, so decoding a new keyframe is never interrupted by a pointermove.
   // Playback waits until that frame is the one on screen.
-  function seekTo(target: number, resume = false) {
+  function seekTo(target: number) {
     const video = videoEl
     if (!video || !Number.isFinite(target)) return
     const time = mediaTime(target)
-    const duration = video.duration
     clearSeekFeedback()
-    resumeAfterSeek = resume && !(video.loop && duration > END_GAP && target >= duration - END_GAP)
+    seekIntent ??= video.paused ? 'pause' : 'play'
     seekAttempts = 0
-    if (atMediaTime(video, time)) {
-      currentTime = video.currentTime
-      const play = resumeAfterSeek
-      resumeAfterSeek = false
-      if (play) start(video)
-      return
-    }
+    if (atMediaTime(video, time)) return settleSeek(video, time)
     armSeek(video, time)
   }
 
@@ -275,9 +277,9 @@
     draggingTimeline = true
     followTarget = null
     followIssued = -1
-    resumeOnRelease = resumeAfterSeek || !videoEl.paused
-    resumeAfterSeek = false
+    seekIntent ??= videoEl.paused ? 'pause' : 'play'
     scrubFrom = videoEl.currentTime
+    playAttempt++
     videoEl.pause()
     clearSeekFeedback()
     onbegin()
@@ -308,8 +310,7 @@
   function onVideoError() {
     if (!videoUrl) return
     hold.cancel()
-    resumeOnRelease = false
-    resumeAfterSeek = false
+    seekIntent = undefined
     playAttempt++
     releaseSound(videoEl)
     failedId = current.id
@@ -330,8 +331,6 @@
   }
 
   function finishScrub(target: number | null) {
-    const resume = resumeOnRelease
-    resumeOnRelease = false
     followTarget = null
     followIssued = -1
     if (draggingTimeline) {
@@ -339,8 +338,11 @@
       onreveal()
     }
     if (!videoEl || videoError) return
-    // Esc and a cancelled drag put the clip back where the gesture started.
-    seekTo(target === null ? scrubFrom : target, resume)
+    // Only releasing at the loop tail chooses pause. Cancellation restores
+    // the original position even if the clip was about to loop.
+    if (target === null) return seekTo(scrubFrom)
+    if (videoEl.loop && videoEl.duration > END_GAP && target >= videoEl.duration - END_GAP) seekIntent = 'pause'
+    seekTo(target)
   }
 
   // Listed size wins over the file. Learning the file's size later must not resize a box already on screen.
@@ -417,7 +419,8 @@
     const node = videoEl, src = videoUrl
     if (!node || !clipId) return
     untrack(() => {
-      draggingTimeline = resumeOnRelease = resumeAfterSeek = false
+      draggingTimeline = false
+      seekIntent = undefined
       followTarget = null
       currentTime = duration = 0
       blocked = started = false
@@ -478,7 +481,12 @@
     return videoEl
   }
   export function cancelDrag() { timeline?.cancel() }
-  export function pause() { playAttempt++; hold.cancel(); videoEl?.pause() }
+  export function pause() {
+    playAttempt++
+    hold.cancel()
+    if (seekIntent) seekIntent = 'pause'
+    videoEl?.pause()
+  }
 </script>
 
 <svelte:window onresize={syncViewport} />
@@ -496,11 +504,11 @@
 {/if}
 {#if videoUrl && videoError}
   <div class="detail-error rm-glass" role="alert">视频加载失败
-    <button type="button" onclick={retryVideo}>重新加载</button>
+    <button class="rm-glass-action" type="button" onclick={retryVideo}>重新加载</button>
   </div>
 {:else if videoUrl}
   {#key current.id}
-    <VideoTimeline {controls} {clean} bind:this={timeline} {current}
+    <VideoTimeline {controls} {clean} {pageProgress} bind:this={timeline} {current}
       index={currentIndex} {count} {done} time={displayTime} {duration} {paused}
       {hidden} seeking={seekTarget !== null} waiting={seekDelayed}
       onbegin={beginTimelineDrag} onfollow={followFrame}
@@ -556,6 +564,5 @@
     z-index: 5;
   }
   // Same shape as the photo and Redgifs notices in Lightbox.
-  .detail-error button { min-height: var(--tap); color: inherit; padding: 0.5rem 0.8rem; background: none; border: 0; font: inherit; font-weight: 600; cursor: pointer; }
   .detail-error { position: absolute; bottom: 12%; --glass-floor: 60%; padding: 0.75rem; border-radius: 0.8rem; font-size: 0.875rem; }
 </style>

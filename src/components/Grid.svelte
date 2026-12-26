@@ -48,6 +48,10 @@
       anchor: anchorIndex == null ? undefined : posts[anchorIndex]?.id }
   })
 
+  // A history restore can be interrupted. Prefix removal still has to
+  // compensate for the missing rows under a continuously scrolling finger.
+  let restoringVisit = !!pendingPosition
+
   function openCard(card: number) {
     const index = expanded ? card : catalog.resume(card, opened)
     if (index != null) void viewer.open(index)
@@ -56,12 +60,6 @@
   let masonry: HTMLDivElement
 
   const feed = feedControls()
-  $effect.pre(() => {
-    if (expanded || !feed.selecting) return
-    const current = catalog, base = offset
-    untrack(() => feed.syncGalleries(current, base))
-  })
-
   const jump = createJump((edge, signal) => {
     resetMotion()
     return moveGrid(masonry, edge, signal, currentLayout, target => {
@@ -143,41 +141,63 @@
   })
 
   function onWheelGesture(event: WheelEvent) {
+    if (event.ctrlKey || Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return
     retries.wheel(event.timeStamp)
     releaseRetry()
   }
 
+  // These listeners also see swipes on the horizontal community list.
+  // Only a vertical, single-finger scroll should resume or retry the feed.
+  let touchOrigin: { x: number; y: number } | undefined
+  function onTouchStart(event: TouchEvent) {
+    viewer.releaseReturn()
+    const finger = event.touches?.length === 1 ? event.touches[0] : undefined
+    touchOrigin = finger && { x: finger.clientX, y: finger.clientY }
+    if (finger) retries.touch()
+  }
+
+  function onTouchMove(event: TouchEvent) {
+    if (!touchOrigin || event.touches?.length !== 1) return
+    const finger = event.touches[0]
+    if (Math.abs(finger.clientY - touchOrigin.y) > Math.abs(finger.clientX - touchOrigin.x)) releaseRetry()
+  }
+
   // A layout change can clamp scrollY after a jump. Only input from the
   // reader resumes automatic paging, never a scroll or resize notification.
-  function resumeAfterJump() {
+  function resumeOnInput() {
     if (jump.moving) jump.cancel()
-    if (!jump.paused || jump.moving || lightboxIndex !== null || feed.modal) return
+    if (jump.moving || lightboxIndex !== null || feed.modal) return
+    if (restoringVisit && pendingPosition) {
+      pendingPosition = undefined
+      scheduleMaintain()
+    }
+    if (!jump.paused) return
     bottomPosts = undefined
     jump.resume()
     scheduleMaintain()
   }
 
   function onNavigationKey(event: KeyboardEvent) {
-    viewer.anchor.release()
+    viewer.releaseReturn()
     if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return
     if (event.target instanceof Element && event.target.closest('input, textarea, [contenteditable]')) return
     if (event.key === 'Escape') viewer.cancelPending()
     if (event.key === ' ' && event.target instanceof Element && event.target.closest('button, [role="button"]')) return
-    if (event.key === 'Tab' && event.target instanceof Element && masonry.contains(event.target)) resumeAfterJump()
-    if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) resumeAfterJump()
+    if (event.key === 'Tab' && event.target instanceof Element && masonry.contains(event.target)) resumeOnInput()
+    if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) resumeOnInput()
   }
 
   function onPointerDown(event: PointerEvent) {
-    viewer.anchor.release()
+    viewer.releaseReturn()
     // A scrollbar drag or middle-button autoscroll is also explicit input.
-    if (event.button === 1 || event.clientX >= document.documentElement.clientWidth) resumeAfterJump()
+    if (event.button === 1 || event.clientX >= document.documentElement.clientWidth) resumeOnInput()
   }
 
   function releaseRetry() {
     if (document.hidden) return
-    viewer.anchor.release()
+    viewer.releaseReturn()
     if (lightboxIndex !== null || feed.modal) return
-    resumeAfterJump()
+    resumeOnInput()
     if (jump.moving) return
     if (phase === 'ready' || !canLoadPage(phase, busy, 'gesture')) return
     retryGesture = true
@@ -225,7 +245,7 @@
       })
     }
     // Wait until the new absolute card positions are in the DOM.
-    void tick().then(viewer.anchor.align)
+    void tick().then(viewer.alignReturn)
     return layout
   }
 
@@ -242,7 +262,7 @@
     const count = catalog.card(mediaCount)
     const saved = lightboxIndex === null ? capturePosition() : undefined
     if (saved && (saved.anchorIndex === undefined || saved.anchorIndex < count)) return false
-    if (!viewer.trimPrefix(mediaCount, count)) return false
+    if (!viewer.trimPrefix(mediaCount)) return false
     for (let i = 0; i < mediaCount; i++) opened.delete(media[i].postName)
 
     const focused = document.activeElement?.closest('[id^="card-"]')
@@ -251,13 +271,14 @@
     for (const [i, size] of sizes) if (i >= count) retained.set(i - count, size)
     sizes = retained
     scheduler.cancel()
-    viewer.anchor.release()
+    viewer.releaseReturn()
     layout = null
     changedFrom = Infinity
     mounted = []
     active = new Map()
     if (saved) {
       const target = { ...saved, sizes, anchorIndex: saved.anchorIndex! - count }
+      restoringVisit = false
       pendingPosition = target
       // The listing publishes the shorter array immediately after this hook.
       void tick().then(async () => {
@@ -274,16 +295,20 @@
     viewer.cancelPending()
   }
 
+  export function isReturning() {
+    return viewer.returning
+  }
+
   async function restorePosition(saved: GridPosition) {
     currentLayout()
     await tick()
     await frame()
-    if (destroyed) return
+    if (destroyed || saved !== pendingPosition) return
     const measured = currentLayout()
     await tick()
-    if (destroyed) return
+    if (destroyed || saved !== pendingPosition) return
     const origin = window.scrollY + masonry.getBoundingClientRect().top
-    window.scrollTo(0, restoredTop(saved, measured, posts, origin))
+    window.scrollTo(0, restoredTop(saved, measured, posts, origin, innerHeight))
     pendingPosition = undefined
     refreshActive()
     scheduleMaintain()
@@ -373,7 +398,7 @@
   async function onJump(dir: JumpDir) {
     if (pendingPosition || document.hidden || !posts.length || jump.moving || feed.mode === 'viewer' || feed.modal) return
     viewer.cancelPending()
-    viewer.anchor.release()
+    viewer.releaseReturn()
     bottomPosts = undefined
     const local = posts
     const target = jumpTarget(dir, document.documentElement.scrollHeight - innerHeight - window.scrollY)
@@ -422,7 +447,6 @@
   onDestroy(() => {
     destroyed = true
     scheduler.cancel()
-    viewer.anchor.release()
     jump.cancel()
     clearRecent()
     syncPrimes([])
@@ -436,8 +460,8 @@
   onpointerdown={onPointerDown}
   onkeydown={onNavigationKey}
   onwheel={onWheelGesture}
-  ontouchstart={retries.touch}
-  ontouchmove={releaseRetry}
+  ontouchstart={onTouchStart}
+  ontouchmove={onTouchMove}
 />
 
 <div class="masonry media-surface" use:guardMediaTouch aria-busy={viewer.opening} bind:this={masonry} onfocusin={() => refreshActive()} style:height={gridHeight + 'px'}>
@@ -452,13 +476,12 @@
         <Card
           onmeasure={size => handleCardLoad(i, size)}
           onview={() => openCard(i)}
-          gallery={catalog.links(i)}
+          gallerySize={catalog.gallerySize(i)}
           url={post.fullUrl ?? post.url}
           embedUrl={post.embedUrl ?? ''}
           title={post.title}
           isEmbed={!!post.embedUrl}
           priority={active.get(i) ?? 0}
-          postId={post.id}
           rank={offset + catalog.first(i)}
           {targetWidth}
           panorama={height <= MIN_CARD_HEIGHT}
@@ -475,6 +498,7 @@
 {#if Lightbox && lightboxIndex !== null}
   <Lightbox
     bind:this={lightbox}
+    clipboard={viewer.clipboard}
     tools={viewer.tools}
     audio={viewer.audio}
     {catalog}

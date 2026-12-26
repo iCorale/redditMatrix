@@ -10,3 +10,7 @@ package-lock.json
 .pnpm-debug.log
 /coverage/
 /reports/review.md
+/reports/.review-*.tmp
+/reports/handoff.json
+/reports/lightbox-handoff.md
+/reports/lightbox-audit/

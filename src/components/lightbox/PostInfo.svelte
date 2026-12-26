@@ -50,6 +50,7 @@
 
 <style lang="scss">
   .info {
+    container-type: inline-size;
     display: flex;
     flex-direction: column;
     gap: 0.25rem;
@@ -86,25 +87,26 @@
     min-width: 0;
     max-width: 48rem;
     overflow-wrap: anywhere;
+    text-wrap: balance;
     font-size: 0.95rem;
     font-weight: 600;
     line-height: 1.375rem;
     display: -webkit-box;
-    -webkit-line-clamp: 2;
-    line-clamp: 2;
+    -webkit-line-clamp: var(--title-lines, 2);
+    line-clamp: var(--title-lines, 2);
     -webkit-box-orient: vertical;
     overflow: hidden;
   }
   .foot {
     display: flex;
-    align-items: center;
+    align-items: flex-end;
     gap: 0.5rem;
     min-width: 0;
     min-height: 1.375rem;
   }
   .line {
     display: flex;
-    align-items: center;
+    align-items: flex-end;
     gap: 0.5rem;
     min-width: 0;
     flex: 1;
@@ -114,14 +116,22 @@
     display: flex;
     min-width: 0;
     flex: 1;
+    // Let whole fields wrap. Only the author may use an ellipsis.
+    flex-wrap: wrap;
     white-space: nowrap;
-    overflow: hidden;
     align-items: center;
-    gap: 0.625rem;
-    font-size: 0.75rem;
+    align-content: center;
+    min-height: 1.375rem;
+    gap: 0.2rem var(--space-s);
+    line-height: 1.125rem;
+    > span { flex: none; }
+    font-size: var(--text-meta);
     font-weight: 500;
     color: rgb(255 255 255 / 90%);
     .author {
+      flex: 0 1 auto;
+      max-width: 100%;
+      min-width: min(100%, 4em);
       overflow: hidden;
       text-overflow: ellipsis;
     }
@@ -133,8 +143,8 @@
     }
   }
   .album, .counter {
-    font-size: 0.75rem;
-    line-height: 1.125rem;
+    font-size: var(--text-meta);
+    line-height: 1.25rem;
     white-space: nowrap;
   }
   .album {
@@ -151,9 +161,28 @@
   }
   .counter {
     flex: none;
+    line-height: 1.375rem;
     margin-left: auto;
     font-weight: 600;
     color: rgb(255 255 255 / 86%);
+  }
+  @media (max-width: 30rem) {
+    .line, .foot { gap: var(--space-xs); }
+    .meta { column-gap: 0.35rem; }
+    .album + .meta { justify-content: center; }
+    .album { padding-inline: 0.375rem; }
+  }
+  // Below this width even a single time label can overlap four-digit
+  // counters. Keep both end labels anchored and use the whole row above.
+  @container (width < 18rem) {
+    .foot:has(.album + .meta) {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      .line { display: contents; }
+      .meta { grid-area: 1 / 1 / 2 / -1; }
+      .album { grid-area: 2 / 1; justify-self: start; }
+      .counter { grid-area: 2 / 2; }
+    }
   }
   @media (max-width: 720px) {
     .title { text-align: center; }

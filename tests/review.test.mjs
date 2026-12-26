@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { test } from 'node:test'
+import { checkHandoff } from '../scripts/check-handoff.mjs'
 
-test('review reports failures, runs independent checks and never reuses an old site', {
-  skip: process.platform === 'win32'
-}, t => {
+const platform = { skip: process.platform === 'win32' }
+
+function workspace(t) {
   const cwd = mkdtempSync(join(tmpdir(), 'matrix-review-test-'))
   t.after(() => rmSync(cwd, { recursive: true, force: true }))
   const summary = join(cwd, 'summary.md')
@@ -16,9 +17,10 @@ test('review reports failures, runs independent checks and never reuses an old s
     GITHUB_STEP_SUMMARY: summary, MATRIX_TEST_BUILD: 'stale', MATRIX_BROWSER: 'chrome',
     GITHUB_ACTIONS: 'true'
   }
-  execFileSync('git', ['init', '--quiet'], { cwd, env })
-  execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
-    'commit', '--allow-empty', '-qm', 'fixture'], { cwd, env })
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+    ...args], { cwd, env })
+  git('init', '--quiet')
+  git('commit', '--allow-empty', '-qm', 'fixture')
   writeFileSync(join(cwd, 'pnpm'), `#!/bin/sh
 set -eu
 if [ "$2" = check:standards ]; then
@@ -30,6 +32,13 @@ if [ "$2" = "$FAIL" ]; then
   if [ "$2" = test:chromium ]; then node --test broken.mjs; fi
   exit 1
 fi
+if [ "$2" = validate ]; then
+  case "$DURING" in
+    edit) echo "changed" >> README.md ;;
+    replace) DURING=cancel node "$CLI" || exit 0 ;;
+    cancel) kill -TERM $$ ;;
+  esac
+fi
 if [ "$2" = build ]; then touch "$3/built"; fi
 if [ "$2" = report:ux ] && [ -f "$MATRIX_TEST_BUILD/built" ]; then
   echo 'measured the fresh build' >> "$GITHUB_STEP_SUMMARY"
@@ -39,15 +48,26 @@ fi
 test('passes', () => {})
 test('closing the viewer', () => { throw Error('2 !== 1') })
 `)
-  function review(fail, only, base = 'HEAD') {
+  function invoke(extra = {}) {
     writeFileSync(summary, '')
     writeFileSync(join(cwd, 'steps'), '')
-    const result = spawnSync(process.execPath, [resolve('scripts/review.mjs')], { cwd, env: { ...env, FAIL: fail, MATRIX_BASE: base, ...only && { MATRIX_REVIEW: only } } })
-    assert.equal(result.status, fail ? 1 : 0, result.stderr.toString())
-    const report = readFileSync(join(cwd, 'reports/review.md'), 'utf8')
-    assert.equal(readFileSync(summary, 'utf8'), report)
-    return { report, output: result.stdout.toString(), steps: readFileSync(join(cwd, 'steps'), 'utf8') }
+    const cli = resolve('scripts/review.mjs')
+    return spawnSync(process.execPath, [cli], { cwd, encoding: 'utf8',
+      env: { ...env, CLI: cli, FAIL: '', DURING: '', MATRIX_BASE: 'HEAD', ...extra } })
   }
+  const read = name => readFileSync(join(cwd, name), 'utf8')
+  function review(fail, only = '', base = 'HEAD') {
+    const result = invoke({ FAIL: fail, MATRIX_BASE: base, MATRIX_REVIEW: only })
+    assert.equal(result.status, fail ? 1 : 0, result.stderr)
+    const report = read('reports/review.md')
+    assert.equal(read('summary.md'), report)
+    return { report, output: result.stdout, steps: read('steps') }
+  }
+  return { cwd, git, review, invoke, read }
+}
+
+test('review reports failures, runs independent checks and never reuses an old site', platform, t => {
+  const { review } = workspace(t)
   const failed = review('build')
   assert.doesNotMatch(failed.steps, /test:chromium|test:portable|report:ux|report:size|report:paths/)
   assert.match(failed.report, /test:chromium .*跳过/)
@@ -60,20 +80,102 @@ test('closing the viewer', () => { throw Error('2 !== 1') })
   assert.match(partial.output, /^::error title=test:chromium::.*- closing the viewer · `2 !== 1`/m)
   assert.match(failed.output, /^::error title=build::/m)
   const { steps, report } = review('')
+  assert.match(report, /核验输入 `[a-f0-9]{64}`/)
+  assert.doesNotMatch(partial.report, /核验输入 `[a-f0-9]{64}`/)
   assert.match(steps, /check:standards .* --base HEAD/)
-  assert.match(review('', 'chromium', '0'.repeat(40)).report, /跳过（无可比较的提交）/)
-  const unavailable = review('', 'chromium', 'f'.repeat(40))
-  assert.match(unavailable.report, /跳过（找不到基准提交）/)
-  assert.doesNotMatch(unavailable.steps, /check:standards/)
-  assert.match(unavailable.steps, /test:chromium/)
   assert.match(report, /measured the fresh build/)
   assert.doesNotMatch(report, /失败的用例/)
   const site = steps.match(/test:portable webkit (.+)/)[1]
   assert.equal(steps.match(/report:paths chrome (.+)/)[1], site)
   assert.notEqual(site, 'stale')
   assert.equal(existsSync(site), false)
+  assert.match(review('', 'chromium', '0'.repeat(40)).report, /跳过（无可比较的提交）/)
+  const unavailable = review('', 'chromium', 'f'.repeat(40))
+  assert.match(unavailable.report, /跳过（找不到基准提交）/)
+  assert.doesNotMatch(unavailable.steps, /check:standards/)
+  assert.match(unavailable.steps, /test:chromium/)
   // The two halves together run every step, and only the build twice.
   const names = text => text.trim().split('\n').map(line => line.split(' ')[0])
   const halves = ['chromium', 'webkit'].flatMap(only => names(review('', only).steps))
   assert.deepEqual(halves.sort(), [...names(steps), 'build'].sort())
+  assert.doesNotMatch(review('', 'webkit').report, /核验输入 /)
+})
+
+test('handoff requires all declared tasks, the same content and an independent review', platform, t => {
+  const { cwd, git, review, invoke, read } = workspace(t)
+  mkdirSync(join(cwd, 'reports'))
+  const save = data => writeFileSync(join(cwd, 'reports/handoff.json'), JSON.stringify(data))
+  const signature = report => report.match(/核验输入 `([a-f0-9]{64})`/)[1]
+  const verify = () => checkHandoff(cwd)
+  assert.throws(verify, /review\.md/)
+  review('')
+  assert.throws(verify, /handoff\.json/)
+  const tasks = ['导航', '搜索'].map(name => ({ name, status: 'passed', evidence: 'main and reverse' }))
+  save({ tasks })
+  const { report } = review('')
+  assert.throws(verify, /独立复核/)
+  const independent = { status: 'passed', input: signature(report), evidence: 'another reviewer' }
+  const completed = { tasks, independent }
+  save(completed)
+  verify()
+  for (const [change, message] of [[{ status: 'interrupted' }, /搜索.*尚未验收/], [{ evidence: '  ' }, /搜索.*缺少证据/]]) {
+    save({ tasks: [tasks[0], { ...tasks[1], ...change }], independent })
+    assert.throws(verify, message)
+  }
+  save({ tasks, independent: { ...independent, status: 'pending' } })
+  assert.throws(verify, /独立复核.*尚未验收/)
+  save({ tasks, independent: { ...independent, evidence: '—' } })
+  assert.throws(verify, /独立复核.*缺少证据/)
+  for (const scope of [[], [tasks[0], tasks[0]], tasks.slice(0, 1), [...tasks].reverse()]) {
+    save({ tasks: scope, independent })
+    assert.throws(verify, /任务|没有匹配/)
+  }
+  save(completed)
+  mkdirSync(join(cwd, 'src'))
+  writeFileSync(join(cwd, 'src/new.ts'), 'new source')
+  assert.throws(verify, /没有匹配/)
+  independent.input = signature(review('').report)
+  assert.throws(verify, /独立复核记录/)
+  save(completed)
+  verify()
+  // Staging and then committing identical bytes must preserve a valid review.
+  git('add', 'src/new.ts')
+  verify()
+  git('commit', '-qm', 'identical files')
+  verify()
+  const source = join(cwd, 'src/new.ts')
+  rmSync(source)
+  assert.throws(verify, /没有匹配/)
+  writeFileSync(source, 'new source')
+  for (const path of ['.gitignore', 'README.md']) {
+    writeFileSync(join(cwd, path), 'changed')
+    assert.throws(verify, /没有匹配/)
+    rmSync(join(cwd, path))
+  }
+  verify()
+  assert.equal(invoke({ MATRIX_SOAK: '0' }).status, 0)
+  assert.doesNotMatch(read('reports/review.md'), /核验输入 /)
+  assert.throws(verify, /没有匹配/)
+  review('', 'webkit')
+  assert.throws(verify, /没有匹配/)
+  writeFileSync(join(cwd, 'reports/review.md'), '## Reddit Matrix · 审查未结束\n')
+  assert.throws(verify, /审查未结束/)
+})
+
+test('an edit during review fails the run instead of reporting a pass', platform, t => {
+  const { invoke, read } = workspace(t)
+  const result = invoke({ DURING: 'edit' })
+  assert.equal(result.status, 1, result.stderr)
+  const report = read('reports/review.md')
+  assert.match(report, /^## Reddit Matrix · 检查失败/)
+  assert.match(report, /输入有变化/)
+  assert.doesNotMatch(report, /核验输入 /)
+})
+
+test('a slower review cannot replace a newer interrupted run', platform, t => {
+  const { invoke, read } = workspace(t)
+  const result = invoke({ DURING: 'replace' })
+  assert.equal(result.status, 1, result.stderr)
+  assert.match(read('reports/review.md'), /^## Reddit Matrix · 审查未结束/)
+  assert.doesNotMatch(read('summary.md'), /自动检查通过/)
 })

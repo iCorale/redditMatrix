@@ -1,19 +1,13 @@
 <script lang="ts">
   import Images from '~icons/mdi/image-multiple-outline'
-  import Check from '~icons/mdi/check-circle'
-  import { feedControls } from '@store/feed.svelte'
-  import { showToast } from '@store/toast.svelte'
-  import { videoSource } from '@utils/videoSource'
-  import { longpress, releaseImage } from '@utils/actions'
+  import { releaseImage } from '@utils/actions'
   import { getRedgifsMedia, peekRedgifsMedia, redgifsSlug, sharpCover } from '@utils/api'
   import { mountOverview, intrinsicHeight, intrinsicWidth, rememberSurface, showRecent, type PhotoSurface } from '@utils/photo/browser'
   import { PHOTO_PRIORITY } from '@utils/photo/grid'
   import { photoDisplayError, retryPhoto, watchPhoto } from '@utils/photo/photos'
-  import { spinup } from '@utils/transition'
 
   interface Props {
-    postId: string
-    gallery?: string[]
+    gallerySize?: number
     title: string
     url: string
     embedUrl?: string
@@ -28,16 +22,25 @@
   }
 
   let {
-    postId, gallery, title, url, embedUrl = '', isEmbed = false, priority = 0, rank = 0,
+    gallerySize, title, url, embedUrl = '', isEmbed = false, priority = 0, rank = 0,
     targetWidth = 0, panorama = false, onmeasure, onview
   }: Props = $props()
-  const feed = feedControls()
-  const checked = $derived(feed.isSelected(postId))
   const active = $derived(priority > 0)
   // Touch browsers can keep :active after release, even across a viewer round trip.
   let pressedPointer = $state<number>()
+  let started = 0
+  let held = false
+  function beginPress(event: PointerEvent) {
+    if (!event.isPrimary || event.button !== 0) return
+    pressedPointer = event.pointerId
+    started = event.timeStamp
+    held = false
+  }
   function releasePress(event: PointerEvent) {
-    if (event.pointerId === pressedPointer) pressedPointer = undefined
+    if (event.pointerId !== pressedPointer) return
+    pressedPointer = undefined
+    // A resting finger can still produce a compatibility click on release.
+    held = event.pointerType === 'touch' && event.timeStamp - started >= 700
   }
   let fetched = $state('')
   let posterState = $state<'idle' | 'pending' | 'none' | 'failed' | 'done'>('idle')
@@ -96,35 +99,14 @@
     onmeasure({ url: cover, width: w, height: h })
   }
 
-  function handleSelection() {
-    const link = isEmbed ? videoSource(embedUrl) : url
-    if (!link) {
-      showToast('此项没有可复制的直链')
-      return
-    }
-    feed.toggleSelection(postId, { rank, url: link, gallery })
-  }
-
-  function activate() {
-    if (feed.selecting) handleSelection()
-    else onview()
-  }
-
   const missingPoster = $derived(isEmbed && !cover && (posterState === 'none' || posterState === 'done' || posterState === 'failed'))
   const pending = $derived(active && !loaded && !failedImage && !missingPoster && photo?.kind !== 'error')
 </script>
 
-<section class:checked={checked} class:pressing={pressedPointer !== undefined}>
-  {#if checked}
-    <div class="check">
-      <div class="check-dot" transition:spinup|local>
-        <Check />
-      </div>
-    </div>
-  {/if}
-  {#if gallery}
+<section class:pressing={pressedPointer !== undefined}>
+  {#if gallerySize}
     <div class="gallery-badge rm-glass rm-badge" aria-hidden="true">
-      <Images />{feed.selecting ? `整组 ${gallery.length} 张` : gallery.length}
+      <Images />{gallerySize}
     </div>
   {/if}
   {#if isEmbed}
@@ -138,31 +120,27 @@
     class="img"
     role="button"
     tabindex="0"
-    aria-label={gallery ? `${title || '图集'}，共 ${gallery.length} 张${feed.selecting ? '，整组选取' : ''}` : title || '查看图片'}
-    aria-pressed={feed.selecting ? checked : undefined}
-    class:dim={checked}
+    aria-label={gallerySize ? `${title || '图集'}，共 ${gallerySize} 张` : title || '查看图片'}
     class:onscreen={priority >= PHOTO_PRIORITY.visible}
     class:pending
     class:panorama
-    use:longpress={{ callback: handleSelection }}
-    onpointerdown={event => { if (event.isPrimary && event.button === 0) pressedPointer = event.pointerId }}
+    onpointerdown={beginPress}
     onpointerup={releasePress}
     onpointercancel={releasePress}
     onpointerleave={releasePress}
-    onclick={activate}
+    onclick={event => { if (!held || event.detail === 0) onview() }}
     onkeydown={(event) => {
       if (event.target !== event.currentTarget) return
       if (event.key !== 'Enter' && event.key !== ' ') return
       event.preventDefault()
-      if (!event.repeat) activate()
+      if (!event.repeat) onview()
     }}
   >
-    <div class="backdrop"></div>
     {#if pending}
       <div class="recent" use:showRecent={cover} aria-hidden="true"></div>
     {/if}
     {#if active && photo?.kind === 'error'}
-      <button type="button" class="image-error" onclick={event => {
+      <button type="button" class="image-error rm-pill" onclick={event => {
         event.stopPropagation()
         retryPhoto(cover)
       }}>重新加载图片</button>
@@ -213,35 +191,13 @@
     overflow: hidden;
     isolation: isolate;
     cursor: pointer;
-    transition:
-      box-shadow 0.2s,
-      transform 0.15s var(--ease-spring);
     * {
       grid-area: 1 / -1;
     }
-    &.checked {
-      box-shadow: inset 0 0 0 3px var(--accent-color);
+    &.pressing :is(img, .overview) {
+      scale: 0.985;
+      transition-duration: var(--press-duration);
     }
-    &.pressing {
-      transform: scale(0.985);
-    }
-  }
-  div.check {
-    pointer-events: none;
-    padding-block-start: 0.75rem;
-    padding-inline-end: 0.75rem;
-    z-index: 4;
-  }
-  div.check-dot {
-    display: grid;
-    place-items: center;
-    width: 1.9rem;
-    height: 1.9rem;
-    border-radius: 50%;
-    background: var(--accent-gradient);
-    color: var(--on-accent);
-    font-size: 1.2rem;
-    box-shadow: 0 4px 14px rgb(0 0 0 / 0.35);
   }
   .gallery-badge {
     z-index: 3;
@@ -296,18 +252,6 @@
       animation: rm-shimmer 1.6s ease-in-out infinite;
       pointer-events: none;
     }
-    &.dim {
-      div.backdrop {
-        clip-path: circle(200% at center bottom);
-      }
-    }
-  }
-  div.backdrop {
-    grid-area: 1 / -1;
-    z-index: 2;
-    clip-path: circle(0% at center bottom);
-    transition: clip-path 0.2s ease-in-out;
-    background: rgb(0 0 0 / 50%);
   }
   .recent, .overview {
     position: absolute;
@@ -331,7 +275,7 @@
     height: 100%;
     object-fit: cover;
     opacity: 0;
-    transition: transform 0.18s var(--ease-out);
+    transition: transform 0.18s var(--ease-out), scale var(--release-duration) var(--ease-spring);
     &.shown {
       opacity: 1;
     }
@@ -362,12 +306,9 @@
   }
   .img:focus-visible { outline-offset: -3px; }
   button.image-error {
-    min-height: 44px;
+    min-height: var(--tap);
     padding-inline: 1rem;
-    background: var(--control-face);
-    border: 0;
     border-radius: var(--radius-s);
-    cursor: pointer;
   }
   .caption {
     grid-area: 1 / -1;
@@ -404,7 +345,7 @@
         transform: none;
       }
       img.shown, .overview.shown {
-        transition: transform 0.25s 0.12s var(--ease-out);
+        transition: transform 0.25s 0.12s var(--ease-out), scale var(--release-duration) var(--ease-spring);
         transform: scale(1.025);
       }
     }

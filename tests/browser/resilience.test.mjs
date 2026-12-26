@@ -2,7 +2,7 @@ import { png } from '../support/png.mjs'
 import { greyJpeg } from '../support/jpeg.mjs'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { afterPaint, fixture, rows } from './fixture.mjs'
+import { afterPaint, assertSeparated, fixture, homeUrl, rows } from './fixture.mjs'
 
 async function setHidden(page, hidden) {
   // Drive the same event path in WebKit and Chromium without OS window focus.
@@ -32,10 +32,10 @@ test('[A7] offline feed waits for a new gesture and a slow retry owns the only r
   })
   await afterPaint(page)
   await setHidden(page, true)
-  await page.evaluate(() => {
-    window.dispatchEvent(new Event('touchstart'))
-    window.dispatchEvent(new Event('touchmove'))
-  })
+  const feed = page.getByText('没有读到列表')
+  await feed.dispatchEvent('touchstart', { touches: [{ identifier: 0, clientX: 100, clientY: 400 }] })
+  await feed.dispatchEvent('touchmove', { touches: [{ identifier: 0, clientX: 100, clientY: 220 }] })
+  await feed.dispatchEvent('touchend', { touches: [] })
   await setHidden(page, false)
   assert.equal(requests, 1)
   const retried = page.waitForRequest('**/best.json*')
@@ -50,6 +50,44 @@ test('[A7] offline feed waits for a new gesture and a slow retry owns the only r
   await afterPaint(page)
   assert.equal(requests, 2)
 })
+
+for (const surface of ['related communities', 'feed']) {
+  test('[A2 A7] horizontal gestures on the ' + surface + ' leave the next vertical retry available', async t => {
+    const { page, open, calls } = await fixture(t, n => n === 1 ? 502 : rows(60), true)
+    await page.setViewportSize({ width: 360, height: 720 })
+    await page.route('**/related.json*', route => route.fulfill({ json: {
+      names: ['Moon', 'Sky', 'Astronauts', 'Planets', 'Clouds', 'Stars', 'Rovers']
+    } }))
+    await open()
+    await page.getByText('没有读到列表').waitFor()
+    const hub = page.getByRole('button', { name: '相关版块' })
+    const related = surface === 'related communities'
+    if (related) await hub.tap()
+    const target = related ? page.locator('.related-list') : page.getByText('没有读到列表')
+    await target.hover()
+    await page.mouse.wheel(140, 0)
+    if (related) await page.waitForFunction(() => document.querySelector('.related-list').scrollLeft > 0)
+    await afterPaint(page)
+    assert.equal(calls.length, 1, 'wheel')
+    const finger = x => [{ identifier: 0, clientX: x, clientY: 300 }]
+    await target.dispatchEvent('touchstart', { touches: finger(260) })
+    await target.dispatchEvent('touchmove', { touches: finger(100) })
+    await target.dispatchEvent('touchend', { touches: [] })
+    await afterPaint(page)
+    assert.equal(calls.length, 1, 'touch')
+    if (related) {
+      await hub.tap()
+      await page.mouse.move(150, 280)
+      await page.mouse.wheel(0, 120)
+    } else {
+      await target.dispatchEvent('touchstart', { touches: finger(180) })
+      await target.dispatchEvent('touchmove', { touches: [{ identifier: 0, clientX: 180, clientY: 120 }] })
+      await target.dispatchEvent('touchend', { touches: [] })
+    }
+    await page.waitForSelector('#card-0 .shown')
+    assert.equal(calls.length, 2)
+  })
+}
 
 test('hiding releases grid images and restoring keeps the same scroll position', async t => {
   const { page, open, calls } = await fixture(t, () => rows(150), true)
@@ -67,6 +105,193 @@ test('hiding releases grid images and restoring keeps the same scroll position',
   await setHidden(page, false)
   await page.waitForSelector('#card-21 .shown')
   assert.equal(await page.evaluate(() => scrollY), y)
+  assert.equal(calls.length, 1)
+})
+
+for (const motion of ['reduce', 'no-preference']) {
+  test('[A3 A5] closing mid-feed after a column change returns to the same card, motion ' + motion, async t => {
+    const { page, open, calls } = await fixture(t, () => rows(120), true)
+    await page.emulateMedia({ reducedMotion: motion })
+    const portrait = { width: 390, height: 844 }
+    await page.setViewportSize(portrait)
+    await open()
+    await page.waitForSelector('#card-0 .shown')
+    await page.evaluate(() => window.scrollTo(0, 6000))
+    await page.waitForSelector('#card-21 .shown')
+    await page.waitForSelector('header.hidden')
+    const enter = async () => {
+      await page.locator('#card-21 .img').tap()
+      await page.waitForSelector('[data-photo].visible[alt="sky21"]')
+      await page.waitForFunction(() => !document.documentElement.classList.contains('rm-morph'))
+    }
+    await enter()
+    await page.setViewportSize({ width: 844, height: 390 })
+    await afterPaint(page)
+    await page.getByRole('button', { name: '返回', exact: true }).tap()
+    await page.waitForSelector('#card-21[data-returned] .img:focus')
+    const top = await page.locator('#card-21').evaluate(el => {
+      const box = el.getBoundingClientRect()
+      return box.top >= 0 && box.bottom <= innerHeight ? box.top : null
+    })
+    assert.notEqual(top, null)
+    await afterPaint(page)
+    assert.ok(await page.locator('header').evaluate(el => el.classList.contains('hidden')))
+    assert.ok(await page.locator('#card-21').evaluate(el => {
+      const r = el.getBoundingClientRect()
+      return el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + 12))
+    }))
+    // Another trip with the same geometry must preserve the exact offset.
+    await enter()
+    await page.goBack()
+    await page.waitForSelector('#card-21[data-returned] .img:focus')
+    assert.equal(await page.locator('#card-21').evaluate(el => el.getBoundingClientRect().top), top)
+    // A real upward scroll must still reveal the bar on the very next input.
+    await page.evaluate(() => {
+      dispatchEvent(new WheelEvent('wheel', { deltaY: -60 }))
+      scrollBy(0, -60)
+    })
+    await page.waitForSelector('header:not(.hidden)')
+    assert.equal(calls.length, 1)
+  })
+}
+
+test('[A2 A3] desktop scroll locking preserves a visible bar and the upward jump direction', async t => {
+  const { page, open, calls } = await fixture(t, () => rows(120))
+  await open()
+  await page.waitForSelector('#card-0 .shown')
+  await page.evaluate(() => scrollTo(0, 6250))
+  await page.waitForSelector('header.hidden')
+  await page.evaluate(() => {
+    dispatchEvent(new WheelEvent('wheel', { deltaY: -250 }))
+    scrollBy(0, -250)
+  })
+  await page.waitForSelector('header:not(.hidden)')
+  const up = page.getByRole('button', { name: '回到顶部' })
+  await up.waitFor()
+  await page.locator('#card-36 .img').click()
+  await page.waitForSelector('[data-photo].visible[alt="sky36"]')
+  await afterPaint(page)
+  await page.goBack()
+  await page.waitForSelector('#card-36[data-returned] .img:focus')
+  await afterPaint(page)
+  assert.equal(await page.evaluate(() => scrollY), 6000)
+  assert.equal(await page.locator('header.hidden').count(), 0)
+  assert.equal(await up.count(), 1)
+  assert.equal(calls.length, 1)
+})
+
+async function shortReturn(t, motion, touch = true) {
+  const { page, open, calls } = await fixture(t, () => rows(120), touch)
+  await page.emulateMedia({ reducedMotion: motion })
+  // Exercise the same fallback as a large photo without a view transition.
+  await page.addInitScript(() => Object.defineProperty(document, 'startViewTransition', { value: undefined }))
+  await page.setViewportSize({ width: 390, height: 844 })
+  await open()
+  await page.waitForSelector('#card-0 .shown')
+  const previous = async () => {
+    await page.evaluate(() => scrollTo(0, 6000))
+    await page.waitForSelector('#card-21 .shown')
+    await page.waitForSelector('header.hidden')
+    const card = page.locator('#card-21 .img')
+    if (touch) await card.tap()
+    else await card.click()
+    await page.waitForSelector('[data-photo].visible[alt="sky21"]')
+    await page.keyboard.press('ArrowUp')
+    await page.waitForSelector('[data-photo].visible[alt="sky20"]')
+  }
+  return { page, calls, previous }
+}
+
+for (const motion of ['reduce', 'no-preference']) {
+  test('[A2 A3] new input before the first return frame wins, motion ' + motion, async t => {
+    const { page, calls, previous } = await shortReturn(t, motion)
+    await previous()
+    await page.evaluate(() => {
+      document.addEventListener('focusin', function interrupt(event) {
+        if (!event.target.closest('#card-20')) return
+        document.removeEventListener('focusin', interrupt)
+        queueMicrotask(() => {
+          dispatchEvent(new WheelEvent('wheel', { deltaY: 240 }))
+          scrollTo(0, 6240)
+          window.interruptedAt = performance.now()
+        })
+      })
+    })
+    await page.goBack()
+    await page.waitForFunction(() => performance.now() - window.interruptedAt > 500)
+    assert.equal(await page.evaluate(() => scrollY), 6240)
+    assert.equal(await page.locator('[data-returned]').count(), 0)
+    assert.equal(calls.length, 1)
+  })
+}
+
+test('[A2 A3] swallowed trackpad momentum cannot interrupt its own animated return', async t => {
+  const { page, calls, previous } = await shortReturn(t, 'no-preference', false)
+  await previous()
+  await page.evaluate(() => {
+    const swipe = selector => {
+      const wheel = new WheelEvent('wheel', { deltaX: -100, bubbles: true, cancelable: true })
+      Object.defineProperty(wheel, 'webkitDirectionInvertedFromDevice', { value: true })
+      return document.querySelector(selector).dispatchEvent(wheel)
+    }
+    // Momentum is a stream. Waiting for 50 px of movement before sending
+    // the first event can exceed the quiet period on a slow device.
+    document.addEventListener('focusin', function start(event) {
+      if (!event.target.closest('#card-20')) return
+      document.removeEventListener('focusin', start)
+      window.swallowed = !swipe('.masonry')
+      requestAnimationFrame(function momentum() {
+        const blocked = !swipe('.masonry')
+        window.swallowed &&= blocked
+        if (scrollY >= 5950) requestAnimationFrame(momentum)
+        else window.lastMomentum = performance.now()
+      })
+    })
+    swipe('.photo-box')
+  })
+  await page.waitForFunction(() => window.lastMomentum != null)
+  assert.ok(await page.evaluate(() => window.swallowed))
+  await page.waitForSelector('#card-20[data-returned] .img:focus')
+  const box = await page.locator('#card-20').boundingBox()
+  assert.ok(Math.abs(box.y + box.height / 2 - 422) <= 1)
+  await page.waitForFunction(() => performance.now() - window.lastMomentum > 300)
+  assert.ok(await page.evaluate(() => document.querySelector('.masonry').dispatchEvent(
+    new WheelEvent('wheel', { deltaY: 160, cancelable: true, bubbles: true })
+  )))
+  assert.equal(calls.length, 1)
+})
+
+test('[A2 A3] a short animated return keeps the bar hidden until the reader takes over', async t => {
+  const { page, calls, previous } = await shortReturn(t, 'no-preference')
+  await previous()
+  await page.goBack()
+  await page.waitForSelector('#card-20[data-returned] .img:focus')
+  await afterPaint(page)
+  assert.ok(await page.evaluate(() => scrollY < 5800))
+  assert.equal(await page.locator('header.hidden').count(), 1)
+  assert.equal(await page.getByRole('button', { name: '跳到已加载内容底部' }).count(), 1)
+  await page.evaluate(() => {
+    dispatchEvent(new WheelEvent('wheel', { deltaY: -200 }))
+    scrollBy(0, -200)
+  })
+  await page.waitForSelector('header:not(.hidden)')
+  await page.getByRole('button', { name: '回到顶部' }).waitFor()
+  // Reverse direction during the next animation. The old destination
+  // should neither take back the scroll nor receive the return highlight.
+  await previous()
+  await page.evaluate(() => {
+    window.addEventListener('scroll', function interrupt() {
+      if (document.querySelector('.overlay') || scrollY >= 5950) return
+      window.removeEventListener('scroll', interrupt)
+      dispatchEvent(new WheelEvent('wheel', { deltaY: 200 }))
+      scrollTo(0, 6150)
+      window.reversedAt = performance.now()
+    })
+  })
+  await page.goBack()
+  await page.waitForFunction(() => performance.now() - window.reversedAt > 450)
+  assert.equal(await page.evaluate(() => scrollY), 6150)
+  assert.equal(await page.locator('[data-returned]').count(), 0)
   assert.equal(calls.length, 1)
 })
 
@@ -535,4 +760,66 @@ test('140 MP originals stay card-sized through grid scroll, lightbox and return'
   await page.keyboard.press('Escape')
   await page.waitForSelector('#card-8[data-returned] .img:focus')
   assert.ok(types.length > 2 && types.every(type => type === 'fetch'))
+})
+
+const captionRows = () => rows(2).map(({ data }) => ({ data: {
+  ...data, title: 'Very long image caption describing the bright comet crossing the horizon in midwinter under the moonlight',
+  author: 'sky_observer', score: 34567, num_comments: 128, created_utc: Date.now() / 1000 - 2800
+} }))
+
+for (const state of ['photo failed', 'photo loading', 'page loading', 'landscape caption']) {
+  test('[A3 A5 A7] enlarged viewer separates measurement and feedback under weak network, ' + state, async t => {
+    const gate = Promise.withResolvers()
+    t.after(() => gate.resolve([]))
+    const { page, calls } = await fixture(t, n => n === 1 ? captionRows() : state === 'page loading' ? gate.promise : 502, true)
+    if (state.startsWith('photo')) {
+      await page.route('**/sky1.svg', route => state === 'photo loading' ? undefined : route.fulfill({ status: 404 }))
+    }
+    const short = state === 'landscape caption'
+    await page.setViewportSize(short ? { width: 568, height: 320 } : { width: 320, height: 568 })
+    await page.goto(homeUrl() + 'r/space?debug=1')
+    await page.waitForSelector('#card-0 .shown')
+    await page.evaluate(() => { document.documentElement.style.fontSize = '20px' })
+    await page.locator('#card-0 .img').tap()
+    await page.waitForSelector('[data-photo].visible')
+    await page.keyboard.press('ArrowDown')
+    await page.locator('.brief').tap()
+    const elements = ['.diagnostics section', '.overlay .caption .title',
+      state === 'page loading' ? '.edge-spinner' : '.hint.edge-notice']
+    if (state === 'photo loading') elements.push('.overlay .spinner')
+    if (state === 'photo failed') elements.push('.overlay .photo-error')
+    for (const selector of elements) await page.waitForSelector(selector)
+    await assertSeparated(page, elements)
+    if (state === 'photo failed') {
+      const button = page.locator('.photo-error button')
+      assert.ok(await button.evaluate(el => {
+        const r = el.getBoundingClientRect()
+        return el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2))
+      }))
+    }
+    assert.equal(calls.length, 2)
+  })
+}
+
+test('[A3 A5 A7] short landscape keeps the caption onscreen through a photo error and pending page', async t => {
+  const listing = Promise.withResolvers()
+  t.after(() => listing.resolve([]))
+  const { page, calls } = await fixture(t, n => n === 1 ? captionRows() : listing.promise, true)
+  await page.route('**/sky1.svg', r => r.fulfill({ status: 404 }))
+  await page.setViewportSize({ width: 568, height: 320 })
+  await page.goto(homeUrl() + 'r/space?debug=1')
+  await page.locator('#card-0 .img').tap()
+  await page.waitForSelector('[data-photo].visible')
+  await page.keyboard.press('ArrowDown')
+  await page.locator('.brief').tap()
+  await page.waitForSelector('.photo-error button')
+  const items = ['.diagnostics section', '.photo-error', '.overlay .caption .info']
+  for (const size of [16, 20]) {
+    await page.evaluate(px => { document.documentElement.style.fontSize = px + 'px' }, size)
+    await assertSeparated(page, [...items, '.edge-spinner'])
+  }
+  listing.resolve(502)
+  await page.waitForSelector('.hint.edge-notice')
+  await assertSeparated(page, [...items, '.hint.edge-notice'])
+  assert.equal(calls.length, 2)
 })

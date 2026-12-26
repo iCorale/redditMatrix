@@ -72,8 +72,8 @@
       <h2>最近</h2>
       <div class="tools">
         {#if canBack || canForward}
-          <button type="button" class="arrow" aria-label="向左" disabled={!canBack} onclick={() => page(-1)}><ChevronLeft /></button>
-          <button type="button" class="arrow" aria-label="向右" disabled={!canForward} onclick={() => page(1)}><ChevronRight /></button>
+          <button type="button" class="arrow rm-press" aria-label="向左" disabled={!canBack} onclick={() => page(-1)}><ChevronLeft /></button>
+          <button type="button" class="arrow rm-press" aria-label="向右" disabled={!canForward} onclick={() => page(1)}><ChevronRight /></button>
         {/if}
         <button type="button" class="edit" class:on={editing} aria-pressed={editing} onclick={() => (editing = !editing)}>
           {editing ? '完成' : '编辑'}
@@ -99,7 +99,7 @@
                 <span class="label"><span class="prefix">r/</span>{name}</span>
               </button>
               {#if editing}
-                <button type="button" class="remove" aria-label={`移除 r/${name}`} onclick={() => remove(name)}>
+                <button type="button" class="remove rm-press" aria-label={`移除 r/${name}`} onclick={() => remove(name)}>
                   <Close />
                 </button>
               {/if}
@@ -116,8 +116,8 @@
     display: flex;
     align-items: center;
     gap: 0.55rem;
-    margin: 0 1rem;
-    min-height: 2.25rem;
+    margin: 0 var(--page-inset);
+    min-height: var(--tap);
   }
   h2 {
     margin: 0;
@@ -157,13 +157,14 @@
     .arrow { display: grid; }
   }
   .edit {
-    min-height: 2.25rem;
+    min-height: var(--tap);
     padding: 0 0.85rem;
     border-radius: 999px;
     color: var(--home-secondary);
-    font-size: 0.9rem;
+    font-size: var(--text-control);
     font-weight: 600;
     &:hover { color: var(--foreground-color); }
+    &:active { background: var(--surface-2); }
     &.on {
       background: var(--accent-soft);
       color: var(--accent-color);
@@ -218,15 +219,15 @@
     border-radius: var(--radius-m);
     background: linear-gradient(150deg, hsl(var(--hue) 72% 52%), hsl(calc(var(--hue) + 48) 70% 30%));
     box-shadow: 0 10px 24px -14px rgb(var(--shadow-color) / 0.7);
-    transition: transform 0.25s var(--ease-spring);
-    &:enabled:active { transform: scale(0.96); }
+    &:enabled:active img { scale: 1.04; }
+    &:enabled:active::after { background-color: rgb(0 0 0 / 10%); }
     img {
       position: absolute;
       inset: 0;
       width: 100%;
       height: 100%;
       object-fit: cover;
-      transition: transform 0.5s var(--ease-out);
+      transition: transform 0.5s var(--ease-out), scale var(--release-duration) var(--ease-out);
     }
     &::after {
       content: '';
@@ -270,8 +271,8 @@
     position: absolute;
     top: -0.75rem;
     right: -0.25rem;
-    width: 2.5rem;
-    height: 2.5rem;
+    width: var(--tap);
+    height: var(--tap);
     display: grid;
     place-items: center;
     border-radius: 50%;

@@ -56,7 +56,7 @@
   <section>
     <div class="glass-title">
       <h2><label for="glass">玻璃厚度</label></h2>
-      <button type="button" aria-label="重置玻璃厚度" disabled={glass.weight === DEFAULT_GLASS}
+      <button type="button" class="rm-plain" aria-label="重置玻璃厚度" disabled={glass.weight === DEFAULT_GLASS}
         onclick={() => { glass.preview = undefined; theme.setGlass(DEFAULT_GLASS); slider.focus() }}>重置</button>
     </div>
     <div class="glass-sample" bind:clientWidth={sampleWidth} style:--copy-width={sampleWidth + 'px'} aria-hidden="true">
@@ -112,7 +112,7 @@
 
   <section>
     <h2>图集展示</h2>
-    <p class="hint">{expanded ? '每张图片单独展示，可以逐张多选。' : '只显示首图，多选时选中整组。'}</p>
+    <p class="hint">{expanded ? '每张图片单独展示，点按可直接查看。' : '只显示首图和张数，打开后可左右换图。'}</p>
     <SegmentedChoice label="图集展示" value={expanded} onchange={setGallery}
       options={[{ value: false, label: '折叠图集' }, { value: true, label: '展开图集' }]} />
   </section>
@@ -152,7 +152,7 @@
   }
   .hint {
     margin: -0.4rem 0 0.9rem;
-    font-size: 0.85rem;
+    font-size: var(--text-note);
     color: var(--muted-color);
   }
   .glass-title, .level {
@@ -161,19 +161,15 @@
     justify-content: space-between;
     gap: 0.8rem;
     color: var(--muted-color);
-    font-size: 0.85rem;
+    font-size: var(--text-note);
   }
   .glass-title {
     margin-top: -0.6rem;
     h2 { margin: 0; }
     button {
-      background: none;
-      border: none;
-      color: inherit;
-      padding: 0;
-      min-width: 44px;
-      min-height: 44px;
-      cursor: pointer;
+      border-radius: 999px;
+      padding-inline: var(--space-s);
+      min-width: var(--tap);
       &:disabled { opacity: 0.5; cursor: default; }
     }
   }
@@ -206,7 +202,7 @@
   .level input {
     flex: 1;
     min-width: 0;
-    height: 44px;
+    height: var(--tap);
     margin: 0;
     accent-color: var(--foreground-color);
     cursor: pointer;
@@ -227,11 +223,15 @@
       }
       &::-webkit-slider-thumb { @include thumb; }
       &::-moz-range-thumb { @include thumb; }
+      @media (hover: hover) and (pointer: fine) {
+        &:hover::-webkit-slider-thumb { scale: 1.06; }
+        &:hover::-moz-range-thumb { scale: 1.06; }
+      }
       &:active::-webkit-slider-thumb { scale: 1.14 1.06; }
       &:active::-moz-range-thumb { scale: 1.14 1.06; }
     }
   }
-  .solid-note { margin: 0; color: var(--muted-color); font-size: 0.85rem; }
+  .solid-note { margin: 0; color: var(--muted-color); font-size: var(--text-note); }
   @supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
     .solid-note { display: none; }
     @media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
@@ -257,7 +257,10 @@
     font-weight: 600;
     cursor: pointer;
     transition: background 150ms, border-color 150ms;
-    &:is(button):active .dot { scale: 0.9; }
+    @media (hover: hover) and (pointer: fine) {
+      &:hover .dot { scale: 1.06; }
+    }
+    &:active .dot { scale: 0.9; }
     &:has(input:focus-visible) {
       outline: 2px solid var(--accent-color);
       outline-offset: 2px;
@@ -340,10 +343,10 @@
     &:last-child { background: var(--foreground-color); color: var(--background-color); }
   }
   .reset {
-    min-height: 2.75rem;
+    min-height: max(var(--tap), 2.75rem);
     align-self: center;
     padding: 0.65rem 1.3rem;
-    font-size: 0.9rem;
+    font-size: var(--text-control);
     font-weight: 600;
   }
 </style>

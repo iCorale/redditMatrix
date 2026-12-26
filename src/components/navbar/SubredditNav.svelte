@@ -1,6 +1,6 @@
 <script lang="ts">
   import { indicator } from '../choiceIndicator'
-  import { tick } from 'svelte'
+  import { choiceIndex } from '../choiceKeyboard'
 
   // icons
   import { measurement } from '@store/diagnostics.svelte'
@@ -8,7 +8,6 @@
   import Pulse from '~icons/mdi/pulse'
   import ArrowBack from '~icons/mdi/arrow-left'
   import Search from '~icons/mdi/magnify'
-  import Select from '~icons/mdi/checkbox-multiple-marked-outline'
   import Close from '~icons/mdi/close'
 
   // components
@@ -52,17 +51,20 @@
     ordering.chooseTopRange(value)
   }
 
-  async function moveRange(event: KeyboardEvent) {
-    const delta = event.key === 'ArrowRight' || event.key === 'ArrowDown' ? 1
-      : event.key === 'ArrowLeft' || event.key === 'ArrowUp' ? -1 : 0
-    const group = event.currentTarget
-    if (!delta || !(group instanceof HTMLElement)) return
-    event.preventDefault()
-    const index = TOP_RANGES.indexOf(ordering.topRange)
-    const next = TOP_RANGES[(index + delta + TOP_RANGES.length) % TOP_RANGES.length]
-    pickRange(next)
-    await tick()
-    group.querySelector<HTMLElement>('[aria-checked="true"]')?.focus()
+  // Tabs use manual activation so exploring them never starts a request.
+  let focusedSort = $derived(ordering.sort)
+  function moveSort(event: KeyboardEvent, index: number) {
+    const next = choiceIndex(event, index, SORTS.length, true)
+    if (next == null || !(event.currentTarget instanceof HTMLElement)) return
+    focusedSort = SORTS[next]
+    event.currentTarget.parentElement?.querySelectorAll('button')[next]?.focus()
+  }
+
+  function moveRange(event: KeyboardEvent) {
+    const next = choiceIndex(event, TOP_RANGES.indexOf(ordering.topRange), TOP_RANGES.length)
+    if (next == null || !(event.currentTarget instanceof HTMLElement)) return
+    event.currentTarget.querySelectorAll('button')[next]?.focus()
+    pickRange(TOP_RANGES[next])
   }
 
   const searching = $derived(!!navigation.route.q)
@@ -104,18 +106,6 @@
         aria-label={measurement.enabled ? '换帖测量，已开启' : '换帖测量，已关闭'}
         title="换帖测量" aria-haspopup="dialog"
         onclick={feed.startReport}><Pulse /></button>
-      {#if feed.hasPosts}
-        <button
-          type="button"
-          class="bar-btn"
-          data-select-posts
-          aria-label="多选"
-          title="多选"
-          onclick={feed.startSelection}
-        >
-          <Select />
-        </button>
-      {/if}
       <button
         type="button"
         class="bar-btn"
@@ -129,14 +119,19 @@
 
   {#snippet below()}
     <div class="below">
-      <div class="sorts rm-choices" role="tablist" aria-label="排序">
-        {#each SORTS as value (value)}
+      <div class="sorts rm-choices" role="tablist" aria-label="排序"
+        onfocusout={event => {
+          if (!(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))) focusedSort = ordering.sort
+        }}>
+        {#each SORTS as value, index (value)}
           <button
             type="button"
             role="tab"
             class="sort"
             class:active={ordering.sort === value}
             aria-selected={ordering.sort === value}
+            tabindex={focusedSort === value ? 0 : -1}
+            onkeydown={event => moveSort(event, index)}
             title={sortLabels[value]}
             onclick={() => pickSort(value)}
           >
@@ -240,7 +235,7 @@
       padding-block: 0.375rem;
       .name {
         max-width: 100%;
-        font-size: 0.9rem;
+        font-size: var(--text-control);
       }
       .query {
         max-width: 100%;
@@ -284,7 +279,7 @@
     button {
       position: relative;
       z-index: 1;
-      min-height: 44px;
+      min-height: var(--tap);
       background: transparent;
       border: 0;
       border-radius: 999px;
@@ -315,8 +310,8 @@
     --choice-color: light-dark(#ffffff60, #ffffff12);
     margin-bottom: 0.2rem;
     button {
-      flex: 1 0 0;
-      min-width: min-content;
+      flex: 1 0 auto;
+      min-width: var(--tap);
       padding: 0 0.15rem;
       font-size: 0.82rem;
     }
@@ -331,8 +326,13 @@
     .sort {
       flex: 1 0 auto;
       justify-content: center;
-      min-width: 2.25rem;
+      min-width: var(--tap);
       padding: 0 0.25rem;
     }
+  }
+  @media (max-width: 22.5rem) {
+    .below { padding-inline: 0.5rem; }
+    .sorts { gap: 0.15rem; }
+    .sort { padding-inline: 0.15rem; }
   }
 </style>

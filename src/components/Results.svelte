@@ -7,19 +7,28 @@
   let { input, onpick }: { input: string; onpick: (item: string) => void } = $props()
   const items = $derived(matchHistory(recent.searches, input))
 
-  function clearAll() {
+  function focusSearch(from: Element | null) {
+    from?.closest('dialog[open]')?.querySelector<HTMLInputElement>('#searchbar')?.focus({ preventScroll: true })
+  }
+
+  function clearAll(event: MouseEvent) {
     const previous = clearSearches()
     if (!previous.length) return
+    if (event.detail === 0) focusSearch(event.currentTarget as HTMLElement)
     showToast('已清除搜索记录', {
       label: '撤销',
-      run: () => restoreSearches(previous)
+      run: () => {
+        restoreSearches(previous)
+        // Undo can outlive this dialog or be invoked from the viewer.
+        focusSearch(document.activeElement?.closest('.toast') ?? null)
+      }
     }, 4000)
   }
 </script>
 
 {#if recent.searches.length}
   <div class="tools">
-    <button type="button" onclick={clearAll}>清除全部</button>
+    <button class="rm-plain" type="button" onclick={clearAll}>清除全部</button>
   </div>
 {/if}
 <CList {items} removeItem={forgetSearch} {onpick}>
@@ -40,14 +49,11 @@
     padding: 0 0.75rem;
   }
   .tools button {
-    min-height: 44px;
-    border: 0;
-    background: transparent;
-    color: var(--muted-color);
+    padding-inline: var(--space-m);
+    border-radius: 999px;
     font: inherit;
-    font-size: 0.88rem;
+    font-size: var(--text-control);
     font-weight: 600;
-    cursor: pointer;
   }
   .item {
     overflow: hidden;

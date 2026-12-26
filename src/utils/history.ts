@@ -15,19 +15,35 @@ export function sameVisit(a: Visit, b: Visit) {
 export function createAppHistory({ history, location }: Pick<Window, 'history' | 'location'>, base: string) {
   let sequence = 0
   const newEntry = () => Date.now() + '-' + ++sequence
+  // A visit ID identifies a cached feed. This position orders entries,
+  // including home, settings and a viewer sharing the underlying visit ID.
+  let position = 0
 
   function read(): Visit {
     const route = parseRoute(new URL(location.href), base)
-    if (route.kind !== 'feed') return { ...route, entry: '' }
-    const saved = history.state?.rmFeed
-    if (typeof saved === 'string' && saved) return { ...route, entry: saved }
-    const entry = newEntry()
-    try {
-      history.replaceState({ ...history.state, rmFeed: entry }, '')
-    } catch {
-      // Keep the in-memory ID when the browser throttles history writes.
+    const state = history.state
+    const saved = state?.rmFeed
+    const entry = route.kind !== 'feed' ? '' : typeof saved === 'string' && saved ? saved : newEntry()
+    if (Number.isSafeInteger(state?.rmPosition)) position = state.rmPosition
+    if (state?.rmPosition !== position || (entry && entry !== saved)) {
+      try {
+        history.replaceState({ ...state, rmPosition: position, ...(entry && { rmFeed: entry }) }, '')
+      } catch {
+        // Keep the in-memory ID when the browser throttles history writes.
+      }
     }
     return { ...route, entry }
+  }
+
+  function append(state: object, url?: URL) {
+    history.pushState({ ...state, rmPosition: position + 1 }, '', url)
+    position++
+  }
+
+  function traversal() {
+    const from = position
+    const next = read()
+    return { next, from, to: position }
   }
 
   function push(active: Visit, path: AppPath): Visit | undefined {
@@ -36,7 +52,7 @@ export function createAppHistory({ history, location }: Pick<Window, 'history' |
     if (sameRoute(next, active)) return
     const entry = next.kind === 'feed' ? newEntry() : ''
     try {
-      history.pushState(entry ? { rmFeed: entry } : {}, '', url)
+      append(entry ? { rmFeed: entry } : {}, url)
     } catch {
       // A browser may temporarily throttle History API writes. Let a normal
       // navigation load the target without activating a nonexistent visit.
@@ -63,7 +79,7 @@ export function createAppHistory({ history, location }: Pick<Window, 'history' |
       const state = { ...history.state, rmLightbox: id }
       try {
         if (previous) history.replaceState(state, '')
-        else history.pushState(state, '')
+        else append(state)
       } catch {
         // A throttled history write should not prevent viewing a picture.
       }
@@ -71,5 +87,5 @@ export function createAppHistory({ history, location }: Pick<Window, 'history' |
     return { current, open, sameFeed, close() { if (current()) history.back() } }
   }
 
-  return { read, push, viewer }
+  return { read, push, viewer, traversal }
 }

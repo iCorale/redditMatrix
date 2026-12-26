@@ -3,7 +3,7 @@ import { SvelteMap } from 'svelte/reactivity'
 import { getRelated } from '@utils/api'
 
 export function createRelatedCommunities(readCommunity: () => string) {
-  // The dock outlives both toolbars, so selecting cards or searching the
+  // The dock outlives the viewer, so opening a picture or searching the
   // same community never restarts its request.
   const RELATED_CACHE_LIMIT = 24
   const communities = new SvelteMap<string, string[]>()

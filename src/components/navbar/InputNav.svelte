@@ -56,14 +56,14 @@
         placeholder={`在 r/${subreddit} 中搜索`}
       />
       {#if query}
-        <button type="button" class="clear rm-press" aria-label="清除搜索词" onclick={clearQuery}>
+        <button type="button" class="clear rm-press rm-plain" aria-label="清除搜索词" onclick={clearQuery}>
           <Close />
         </button>
       {/if}
     </label>
   {/snippet}
   {#snippet actions()}
-    <button type="button" class="go rm-pill" disabled={!query.trim()} onclick={() => onsubmit(query)}>搜索</button>
+    <button type="button" class="go rm-pill rm-primary" disabled={!query.trim()} onclick={() => onsubmit(query)}>搜索</button>
   {/snippet}
 </AppBar>
 
@@ -74,7 +74,7 @@
     display: flex;
     align-items: center;
     gap: 0.5rem;
-    height: 2.75rem;
+    height: max(var(--tap), 2.75rem);
     margin-right: 0.35rem;
     padding: 0 0.15rem 0 0.9rem;
     border-radius: 999px;
@@ -103,22 +103,12 @@
     flex: none;
     display: grid;
     place-items: center;
-    width: 2.75rem;
-    height: 2.75rem;
-    border: 0;
+    width: max(var(--tap), 2.75rem);
+    height: max(var(--tap), 2.75rem);
     border-radius: 50%;
-    background: transparent;
-    color: var(--muted-color);
-    cursor: pointer;
   }
   .go {
-    min-height: 44px;
     padding: 0 0.9rem;
-    &:enabled {
-      background: var(--accent-gradient);
-      color: var(--on-accent);
-    }
-    font-size: 0.9rem;
-    font-weight: 600;
+    font-size: var(--text-control);
   }
 </style>

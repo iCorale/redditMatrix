@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from 'svelte'
   import { lens } from '@components/GlassLens.svelte'
   import { createRelatedCommunities } from '@store/related.svelte'
   import ChevronUp from '~icons/mdi/chevron-up'
@@ -9,7 +10,7 @@
   import { useNavigation } from '@utils/navigation.svelte'
   import { feedPath } from '@utils/routes'
   import { feedControls } from '@store/feed.svelte'
-  import { showToast } from '@store/toast.svelte'
+  import { showGridGuide } from '@store/toast.svelte'
   import { readPreference, writePreference } from '@utils/preferences'
 
   const navigation = useNavigation()
@@ -45,14 +46,15 @@
     feed.requestRefresh()
   }
 
-  // Ignore the displacement of a jump when measuring manual scroll direction.
+  // Pinning the body under a desktop viewer temporarily resets scrollY.
   function onScroll() {
+    if (feed.mode === 'viewer') return
     scrollY = window.scrollY
     if (scrollY <= 0) {
       direction = 'down'
       prevScrollY = 0
       accumulated = 0
-    } else if (jump.status === 'leaping' || Math.abs(scrollY - prevScrollY) > viewportHeight) {
+    } else if (jump.status === 'leaping' || feed.returning || Math.abs(scrollY - prevScrollY) > viewportHeight) {
       prevScrollY = scrollY
       accumulated = 0
     } else {
@@ -77,8 +79,8 @@
   function handleClick() {
     if (jump.status === 'preparing' && !goingUp) return
     if (feedBound && !readPreference(JUMP_HINT_KEY)) {
-      writePreference(JUMP_HINT_KEY, '1')
-      showToast(goingUp ? '回到顶部，不会请求新图片' : '跳到已加载内容的底部，不会请求下一页', undefined, 3200)
+      const message = goingUp ? '回到顶部，不会请求新图片' : '跳到已加载内容的底部，不会请求下一页'
+      if (showGridGuide(message, 3200)) writePreference(JUMP_HINT_KEY, '1')
     }
     if (!feedBound) {
       const top = goingUp ? 0 : document.documentElement.scrollHeight
@@ -93,7 +95,27 @@
 
   // ── Related subreddits ────────────────────────────────────────────────────
   let open = $state(false)
+  let hub = $state.raw<HTMLButtonElement>()
+  let row = $state.raw<HTMLDivElement>()
   let swallowClick = false
+  $effect(() => {
+    if (feed.mode !== 'idle' || !related.length) open = false
+  })
+
+  async function toggleRelated(event: MouseEvent) {
+    open = !open
+    if (!open || event.detail !== 0) return
+    await tick()
+    if (open) row?.querySelector('button')?.focus({ preventScroll: true })
+  }
+
+  function closeRelated(event: KeyboardEvent) {
+    if (!open || event.key !== 'Escape' || event.isComposing || event.defaultPrevented) return
+    event.preventDefault()
+    open = false
+    hub?.focus({ preventScroll: true })
+  }
+
   navigation.beforeNavigate(() => { open = false })
 
   function openRelated(name: string) {
@@ -115,7 +137,8 @@
   }
 
   function swallow(event: MouseEvent) {
-    if (!swallowClick) return
+    // Keyboard and accessibility activation never complete a pointer press.
+    if (!swallowClick || event.detail === 0) return
     swallowClick = false
     event.preventDefault()
     event.stopPropagation()
@@ -124,16 +147,18 @@
 
 <svelte:window
   onscroll={onScroll}
+  onkeydown={closeRelated}
   bind:innerHeight={viewportHeight}
   onpointerdowncapture={maybeClose}
+  onpointercancelcapture={() => { swallowClick = false }}
   onclickcapture={swallow}
 />
 
 {#if open && related.length}
-  <div {@attach lens} class="related-row rm-glass-before rm-menu" style="--segments: {segments}">
+  <div bind:this={row} {@attach lens} class="related-row rm-glass-before rm-menu" style="--segments: {segments}">
     <div class="related-list">
       {#each related as name (name)}
-        <button type="button" onclick={() => openRelated(name)}>
+        <button type="button" class="rm-glass-action" onclick={() => openRelated(name)}>
           <span class="prefix">r/</span>{name}
         </button>
       {/each}
@@ -142,7 +167,7 @@
 {/if}
 
 {#if segments}
-  <div {@attach lens} class="dock rm-glass-before rm-floating">
+  <div {@attach lens} data-page-dock class="dock rm-glass-before rm-floating">
     {#if related.length}
       <button
         type="button"
@@ -150,7 +175,8 @@
         aria-label="相关版块"
         aria-expanded={open}
         title="相关版块"
-        onclick={() => (open = !open)}
+        bind:this={hub}
+        onclick={toggleRelated}
       >
         {#if open}<Close />{:else}<HubOutline />{/if}
       </button>
@@ -197,7 +223,7 @@
 
 <style lang="scss">
   $size: var(--tap);
-  $edge: 1.25rem;
+  $edge: var(--dock-edge);
 
   .dock {
     --dock-inset: 2px;
@@ -211,7 +237,7 @@
     position: fixed;
     bottom: calc(#{$edge} + env(safe-area-inset-bottom));
     right: max(#{$edge}, env(safe-area-inset-right));
-    z-index: 500;
+    z-index: var(--layer-dock);
     width: $size;
     display: flex;
     flex-direction: column;
@@ -303,10 +329,18 @@
     width: max-content;
     max-width: calc(100% - max(0.75rem, env(safe-area-inset-left)) - max(0.75rem, env(safe-area-inset-right)));
     bottom: calc(#{$edge} + env(safe-area-inset-bottom) + var(--segments) * #{$size} + 0.5rem);
-    z-index: 500;
+    z-index: var(--layer-dock);
     border-radius: 999px;
     animation: dockIn 0.15s ease;
     text-shadow: var(--glass-text-shadow);
+    @media (orientation: landscape) and (max-height: 26rem) {
+      // The top bar can occupy half of a short landscape screen.
+      // Open alongside the dock and leave the range controls above it.
+      --side: calc(max(#{$edge}, env(safe-area-inset-right)) + #{$size} + var(--space-s));
+      right: var(--side);
+      max-width: calc(100% - var(--side) - max(0.75rem, env(safe-area-inset-left)));
+      bottom: calc(#{$edge} + env(safe-area-inset-bottom) + (var(--segments) - 1) * #{$size} / 2 - 3px);
+    }
   }
 
   // Keep the lens edge stationary while the names scroll inside it.
@@ -322,22 +356,13 @@
     button {
       position: relative;
       flex: none;
-      min-height: 44px;
       padding: 0 0.85rem;
-      border: 0;
       border-radius: 999px;
-      background: transparent;
       color: var(--foreground-color);
       text-shadow: inherit;
       font: 600 0.875rem var(--font-sans);
-      cursor: pointer;
       white-space: nowrap;
-      -webkit-tap-highlight-color: transparent;
       &:focus-visible { outline-color: currentColor; outline-offset: -4px; }
-      @media (hover: hover) {
-        &:hover { background: var(--glass-line); }
-      }
-      &:active { background: var(--glass-line); }
       & + button::before {
         content: '';
         position: absolute;

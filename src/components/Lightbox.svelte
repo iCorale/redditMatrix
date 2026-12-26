@@ -33,7 +33,8 @@
   import { viewerEdge, type PagePhase, type RequestKind } from '@utils/feed/paging'
   import type { PostIndex } from '@utils/viewer/posts'
   import { createWheel } from '@utils/viewer/wheel'
-  import { viewerShortcut } from '@utils/viewer/keyboard'
+  import { createViewerControls } from './lightbox/controls.svelte'
+  import Toast from './Toast.svelte'
   import { createViewerTouch } from '@utils/viewer/touch.svelte'
   import { swipeTiming } from '@utils/viewer/transition'
   import { lockViewer } from '@utils/viewer/modal'
@@ -45,9 +46,10 @@
   import { PHOTO_PRIORITY } from '@utils/photo/grid'
   import { watchPhoto, retryPhoto, photoDisplayError, photoTrace, restrictFullDecode, type Photo } from '@utils/photo/photos'
   import PhotoDetail from './PhotoDetail.svelte'
-  import { showToast } from '@store/toast.svelte'
+  import type { ClipboardSession } from './lightbox/clipboard'
 
   interface Props {
+    clipboard: ClipboardSession
     audio: AudioSession
     tools?: typeof import('./lightbox/diagnosticTools')
     catalog: PostIndex
@@ -62,7 +64,7 @@
   }
 
   let {
-    audio, tools: providedTools, catalog, opened, offset, currentIndex, onindexchange,
+    clipboard, audio, tools: providedTools, catalog, opened, offset, currentIndex, onindexchange,
     phase, busy, onedge, onclose
   }: Props = $props()
 
@@ -131,27 +133,26 @@
   const lockProgress = $derived(player?.status.lockProgress ?? 0)
 
   // ── Share / copy ──────────────────────────────────────────────────────────
-  async function copyLink() {
-    if (!shareUrl) return
-    try {
-      await navigator.clipboard.writeText(shareUrl)
-      showToast('已复制链接')
-    } catch {
-      showToast('复制失败，浏览器没有允许访问剪贴板')
-    }
-  }
-
-  async function share() {
-    if (!shareUrl) return
-    if (canShare) {
+  // An old share sheet must not fall back to copying the next photo.
+  async function copyLink(share = false) {
+    const link = shareUrl
+    if (!link) return
+    const request = clipboard.start()
+    if (!request.current()) return
+    if (share && canShare) {
       try {
-        await navigator.share({ title, url: shareUrl })
+        await navigator.share({ title, url: link })
         return
       } catch (err) {
-        if ((err as DOMException)?.name === 'AbortError') return
+        if (!request.current() || (err as DOMException)?.name === 'AbortError') return
       }
     }
-    copyLink()
+    try {
+      await navigator.clipboard.writeText(link)
+      request.notify('已复制链接')
+    } catch {
+      request.notify('复制失败，未获授权')
+    }
   }
 
   function openPost() {
@@ -161,7 +162,7 @@
   /** The user pushed past either end. Past the last one it asks the parent for more. */
   function hitEdge(dir: -1 | 1) {
     if (dir < 0) {
-      hints.flash(offset ? '更早的帖子已释放' : '已经是第一个帖子')
+      hints.flash(offset ? '更早的帖子已释放' : '已经是第一个帖子', 1400, true)
       return
     }
     if (busy) return
@@ -242,14 +243,13 @@
   })
 
   function go(index: number, animateVideo: boolean) {
-    moreOpen = false
-    touch.resetTap()
     const previous = currentIndex
     const previousPost = postIndex
     const wasReady = player?.status.ready
     // A closing session can reject a move. Its keyed image then stays
     // mounted and will never fire another load event.
     if (!onindexchange(index)) return false
+    if (catalog.postOf[index] !== previousPost) hints.leavePost()
     const leaving = posts[previous]
     const target = posts[index]
     const transfer = scheduler.take(target.id, !!player && soundOn && !wasReady && !promoted)
@@ -276,7 +276,7 @@
       photo: video ? undefined : photoTrace(target.fullUrl ?? target.url)
     })
     travel = advance(travel, previous, index, catalog.postOf[index] - previousPost)
-    if (clean || (!finePointer && posts[index]?.embedUrl)) reveal()
+    controls.changed(video)
     zoomOut()
     return true
   }
@@ -334,7 +334,7 @@
       }
       return animations
     },
-    toggleChrome() { chromeHidden = !chromeHidden }
+    toggleChrome() { controls.toggle() }
   }
   const zoom = createPhotoZoom(view)
   const {
@@ -547,59 +547,24 @@
     onclose({ gesture })
   }
 
-  // ── Controls hide on a tap (touch) or after the mouse rests (desktop) ─────
-  // Explicit clean mode also hides the scrub rail and stays on during mouse movement.
-  let clean = $state(false)
-  let chromeHidden = $state(false)
-  let moreOpen = $state(false)
-  let idleTimer: ReturnType<typeof setTimeout> | undefined
   const finePointer =
     typeof window !== 'undefined' && window.matchMedia('(hover: hover) and (pointer: fine)').matches
   const canShare = !finePointer && typeof navigator !== 'undefined' && typeof navigator.share === 'function'
-
-  function reveal() {
-    clean = false
-    chromeHidden = false
-    wake()
-  }
-
-  function closeMore() {
-    moreOpen = false
-    wake()
-  }
-
-  function toggleMore() {
-    if (moreOpen) return closeMore()
-    moreOpen = true
-    chromeHidden = false
-    clearTimeout(idleTimer)
-  }
-
-  function toggleClean() {
-    if (clean) return reveal()
-    if (draggingTimeline || videoError) return
-    overlayEl.focus({ preventScroll: true })
-    moreOpen = false
-    clean = true
-  }
-
-  function wake(event?: MouseEvent) {
-    if (!finePointer) return
-    chromeHidden = false
-    clearTimeout(idleTimer)
-    const target = event?.target
-    if (draggingTimeline || (target instanceof Element && target.closest('.scrub'))) return
-    if (target instanceof Element && target.closest('button:not(.nav-zone), select, a, .caption')) return
-    idleTimer = setTimeout(() => {
-      if (moreOpen) return
-      chromeHidden = true
-    }, 2800)
-  }
-
+  const controls = createViewerControls({
+    finePointer,
+    get root() { return overlayEl },
+    get draggingTimeline() { return draggingTimeline },
+    get videoError() { return videoError },
+    get obscured() { return pager.revealing || (boosting && lockProgress > 0) },
+    resetTap: touch.resetTap
+  })
+  const { wake, reveal, toggleClean, toggleMore, closeMore } = controls
+  const { clean, menu: moreOpen, hidden: chromeOff } = $derived(controls)
   const dockControls = $derived(!finePointer || viewW < 720)
-  const chromeOff = $derived(clean || chromeHidden || pager.revealing || (boosting && lockProgress > 0))
   const hints = createViewerHints(() => isZoomed ? undefined : edge)
   const showCaption = $derived(!!current && !embedUrl)
+  // A covered player or a clean screen cannot paint timeline children.
+  const progressOnTimeline = $derived(nativeVideo && !!videoUrl && !videoError && !veiled && !clean && !concealVideo)
 
   let overlayEl: HTMLDivElement
 
@@ -664,7 +629,10 @@
     const unlock = lockViewer(overlayEl, !finePointer)
     // These gestures must be able to cancel the browser's default scroll.
     const offMove = on(overlayEl, 'touchmove', swipeMove, { passive: false })
-    const offWheel = on(overlayEl, 'wheel', e => wheel.handle(e, isZoomed, draggingTimeline), { passive: false })
+    const offWheel = on(overlayEl, 'wheel', e => {
+      if (moreOpen && !e.ctrlKey) e.preventDefault()
+      else wheel.handle(e, isZoomed, draggingTimeline)
+    }, { passive: false })
     wake()
     if (!hints.notice && embedUrl) {
       if (finePointer && !readFlag(VIDEO_KEYS_HINT_KEY)) {
@@ -689,24 +657,12 @@
     }
   })
 
-  onDestroy(() => {
-    wheel.destroy()
-    clearTimeout(idleTimer)
-  })
+  onDestroy(wheel.destroy)
 
   function handleKeydown(event: KeyboardEvent) {
     // A button removed by a dialog action can leave the key target on body.
     if (diagnostics && document.querySelector('dialog:modal')) return
-    if (moreOpen && event.key === 'Escape') {
-      event.preventDefault()
-      closeMore()
-      return
-    }
-    if (event.target instanceof HTMLSelectElement && !['Escape', 'm', 'M'].includes(event.key)) return
-    const action = viewerShortcut(event, { draggingTimeline, isZoomed, photo: !embedUrl, video: playback === 'video' })
-    if (!action) return
-    if (moreOpen) closeMore()
-    if (!draggingTimeline) wake()
+    const action = controls.shortcut(event, { isZoomed, photo: !embedUrl, video: playback === 'video' })
     switch (action) {
       case 'cancel': player?.cancelDrag(); break
       case 'fit':
@@ -767,12 +723,20 @@
   </button>
 {/snippet}
 
+{#snippet pageProgress()}
+  {#if !isZoomed && edge === 'loading'}
+    <div class="edge-spinner" role="status" aria-label="正在加载更多">
+      <span class="btn-spinner"></span>
+    </div>
+  {/if}
+{/snippet}
+
 <div
   class="overlay media-surface rm-toolbar"
   use:guardMediaTouch
   class:has-timeline={playback === 'video' && !videoError}
   class:chrome-off={chromeOff || draggingTimeline}
-  class:idle={chromeHidden && finePointer}
+  class:idle={controls.idle}
   role="dialog"
   aria-modal="true"
   aria-label={title || '查看图片'}
@@ -782,10 +746,10 @@
   onclickcapture={swallowClick}
   onpointerdowncapture={event => {
     ignoreClickUntil = 0
-    if (moreOpen && event.target instanceof Element && !event.target.closest('.more-menu, .more-btn')) closeMore()
+    controls.press(event.target)
   }}
   ontouchstart={event => {
-    if (moreOpen && event.target instanceof Element && !event.target.closest('.more-menu, .more-btn')) closeMore()
+    controls.press(event.target)
     swipeStart(event)
   }}
   ontouchend={swipeEnd}
@@ -839,26 +803,26 @@
       <DotsHorizontal />
     </button>
   </div>
-  {#if moreOpen && !chromeOff}
+  {#if moreOpen}
     <div
       {@attach lens} class="more-menu chrome rm-glass-before rm-menu"
+      {@attach controls.menuMounted}
       role="menu"
       tabindex="-1"
       aria-label="更多操作"
-      ontouchstart={event => event.stopPropagation()}
     >
       {#if canShare}
-        <button type="button" role="menuitem" onclick={() => { closeMore(); void share() }}>
+        <button class="rm-glass-action" type="button" role="menuitem" tabindex="-1" onclick={() => { closeMore(); void copyLink(true) }}>
           <ShareVariant />
           分享
         </button>
       {:else}
-        <button type="button" role="menuitem" onclick={() => { closeMore(); void copyLink() }}>
+        <button class="rm-glass-action" type="button" role="menuitem" tabindex="-1" onclick={() => { closeMore(); void copyLink() }}>
           <LinkVariant />
           复制链接
         </button>
       {/if}
-      <a href={postUrl} target="_blank" rel="noopener noreferrer" role="menuitem" onclick={closeMore}>
+      <a class="rm-glass-action" href={postUrl} target="_blank" rel="noopener noreferrer" role="menuitem" tabindex="-1" onclick={closeMore}>
         <Reddit />
         在 Reddit 打开原帖
       </a>
@@ -871,14 +835,8 @@
 
   {#if isZoomed && !touch.previewing && detailFailed}
     <div class="detail-error rm-glass" role="status">原图细节加载失败
-      <button type="button" onclick={() => { detailFailed = false; detailView?.retry() }}>重试</button>
+      <button class="rm-glass-action" type="button" onclick={() => { detailFailed = false; detailView?.retry() }}>重试</button>
     </div>
-  {/if}
-
-  {#if isZoomed && huge && !touch.previewing && detailView?.status.loading}
-    <div class="hint refining rm-glass" role="status">正在加载原图细节</div>
-  {:else if hints.text}
-    <div class="hint rm-glass" class:edge-notice={hints.edgeHint} role="status">{hints.text}</div>
   {/if}
 
   <!-- Content. Video stays outside the transformed track: a transformed clip goes black on iPhone. -->
@@ -932,14 +890,7 @@
       {@const source = item.fullUrl ?? item.url}
       {@const regional = picture?.kind === 'browser' || picture?.kind === 'large' ? picture : undefined}
       {@const size = regional ? fittedPhoto(regional.width, regional.height, viewW, viewH) : null}
-      {#if picture?.kind === 'error'}
-        {#if active}
-          <div class="photo-error rm-glass" role="status">
-            <span>{picture.message}</span>
-            <button type="button" onclick={() => retryPhoto(source)}>重新加载图片</button>
-          </div>
-        {/if}
-      {:else if picture}
+      {#if picture && picture.kind !== 'error'}
         <div class:photo-box={active} class:page={!active} class:regional={active && !!regional}
           use:trackBox={item.id} inert={!active} aria-hidden={!active}
           role="button" tabindex={active ? 0 : -1} aria-pressed={active && isZoomed} aria-label={item.title || '图片'}
@@ -988,7 +939,8 @@
     <div class="media-layer" class:concealed={concealVideo}
       style:top={(pager.verticalOffset ?? 0) + 'px'}
       style:bottom={-(pager.verticalOffset ?? 0) + 'px'}>
-      <VideoPlayer {audio} nextVideo={scheduler.nextVideo} measure={diagnostics?.sound} host={hosts[activeSlot]} bind:this={player} ondenied={restoreSoundPlayer} {promoted} {soundOn} {rateLocked} rate={rateLocked ? 2 : rate}
+      <VideoPlayer {audio} pageProgress={progressOnTimeline ? pageProgress : undefined}
+        nextVideo={scheduler.nextVideo} measure={diagnostics?.sound} host={hosts[activeSlot]} bind:this={player} ondenied={restoreSoundPlayer} {promoted} {soundOn} {rateLocked} rate={rateLocked ? 2 : rate}
         {videoUrl} {current} currentIndex={offset + postIndex} count={offset + catalog.count} {done}
         aspectWidth={current?.width ?? 0}
         aspectHeight={current?.height ?? 0}
@@ -998,10 +950,10 @@
           writeFlag(SOUND_KEY, enabled)
         }}
         onhold={() => { touch.cancelTouch(); markGesture() }}
-        onlock={() => { rateLocked = true; chromeHidden = false; wake() }}
+        onlock={() => { rateLocked = true; if (!clean) reveal() }}
         onreset={() => { rateLocked = false; rate = 1 }}
         ontogglechrome={view.toggleChrome}
-        onbegin={() => clearTimeout(idleTimer)}
+        onbegin={controls.stopIdle}
         onwake={() => wake()} onreveal={reveal} />
     </div>
   {:else if embedUrl && lookupFailed && !pager.moving}
@@ -1017,27 +969,50 @@
   {/if}
   </div>
 
-  {#if spinnerFor && spinnerFor === current?.id && pendingMedia && !pager.moving}
+  {#if !embedUrl && photo?.kind === 'error' && !pager.moving}
+    <div class="photo-error rm-glass" role="status">
+      <span>{photo.message}</span>
+      <button class="rm-glass-action" type="button" onclick={() => retryPhoto(url)}>重新加载图片</button>
+    </div>
+  {:else if spinnerFor && spinnerFor === current?.id && pendingMedia && !pager.moving}
     <div class="spinner" class:clip-spinner={!!embedUrl} role="status"
       aria-label={embedUrl ? '正在加载视频' : '正在加载图片'}></div>
   {/if}
-  {#if showCaption}
-    <Caption {current} {gallery} number={offset + postIndex + 1} count={offset + catalog.count} {done} zoomed={isZoomed} hidden={chromeOff} />
+  {#if !progressOnTimeline}
+    <div class="viewer-footer">
+      {@render pageProgress()}
+      {#if showCaption}
+        <Caption {current} {gallery} number={offset + postIndex + 1} count={offset + catalog.count} {done} zoomed={isZoomed} hidden={chromeOff} />
+      {/if}
+    </div>
   {/if}
-  {#if diagnostics && tools}
-    <tools.Panel {diagnostics} hidden={chromeOff || draggingTimeline || moreOpen} />
-  {/if}
+  <div class="feedback">
+    {#if diagnostics && tools}
+      <tools.Panel {diagnostics} {clipboard} hidden={chromeOff || draggingTimeline || moreOpen} />
+    {/if}
+    <div class="notices">
+      {#if isZoomed && huge && !touch.previewing && detailView?.status.loading}
+        <div class="hint refining rm-glass" role="status">正在加载原图细节</div>
+      {:else if hints.text}
+        <div class="hint rm-glass" class:edge-notice={hints.edgeHint} role="status">{hints.text}</div>
+      {/if}
+      <Toast viewer />
+    </div>
+  </div>
 </div>
 
 <style lang="scss">
   .overlay {
     position: fixed;
     inset: 0;
-    z-index: 1000;
+    z-index: var(--layer-viewer);
     background: #000;
-    display: flex;
-    align-items: center;
-    justify-content: center;
+    /* Media stays full-bleed. Only the status UI participates in these
+       rows. A tall notice can displace a spinner without resizing a photo. */
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(min-content, 1fr) auto minmax(min-content, 1fr);
+    place-items: center;
     cursor: default;
     touch-action: none;
     overscroll-behavior: none;
@@ -1067,7 +1042,34 @@
     text-align: center;
     z-index: 5;
   }
-  .photo-error button, .detail-error button, .detail-error a { min-height: var(--tap); color: inherit; padding: 0.5rem 0.8rem; background: none; border: 0; font: inherit; font-weight: 600; cursor: pointer; }
+  .photo-error, .spinner {
+    grid-area: 2 / 1;
+    margin-block: var(--space-s);
+    max-width: calc(100% - 2rem);
+    box-sizing: border-box;
+  }
+  .viewer-footer {
+    grid-area: 3 / 1;
+    place-self: end stretch;
+    z-index: 9;
+    pointer-events: none;
+  }
+  .viewer-footer:has(> .edge-spinner:only-child) { padding-bottom: calc(1rem + env(safe-area-inset-bottom)); }
+  .edge-spinner {
+    display: grid;
+    place-items: center;
+    pointer-events: none;
+    padding-bottom: var(--space-xs);
+  }
+  .btn-spinner {
+    width: 1rem;
+    height: 1rem;
+    border: 2px solid rgb(255 255 255 / 25%);
+    border-top-color: var(--accent-color);
+    border-radius: 50%;
+    animation: spin 0.7s linear infinite;
+  }
+  .detail-error button:not(.rm-glass-action), .detail-error a { min-height: var(--tap); color: inherit; padding: 0.5rem 0.8rem; background: none; border: 0; font: inherit; font-weight: 600; cursor: pointer; }
   .detail-error a { display: inline-flex; align-items: center; text-decoration: none; }
   .detail-error {
     position: absolute;
@@ -1203,7 +1205,6 @@
 
   /* ── Spinner ── */
   .spinner {
-    position: absolute;
     z-index: 3;
     pointer-events: none;
     box-sizing: border-box;
@@ -1230,8 +1231,8 @@
     }
   }
 
-  .more-menu ~ .hint,
-  .overlay:has(:global(.diagnostics section)) .hint:not(.edge-notice),
+  .more-menu ~ .feedback .notices,
+  .feedback:has(:global(.diagnostics section)) .hint:not(.edge-notice, .refining),
   .has-timeline.chrome-off .hint:not(.edge-notice) { display: none; }
 
   .top-actions, .close-btn {
@@ -1279,20 +1280,11 @@
       display: flex;
       align-items: center;
       gap: 0.65rem;
-      min-height: 44px;
       padding: 0 0.8rem;
-      border: 0;
       border-radius: 10px;
-      background: transparent;
-      color: inherit;
       font: 600 0.9rem/1.2 var(--font-sans);
       text-decoration: none;
-      cursor: pointer;
       :global(svg) { width: 1.15rem; height: 1.15rem; }
-      &:active { background: var(--glass-line); }
-    }
-    @media (hover: hover) and (pointer: fine) {
-      button:hover:not(:active), a:hover:not(:active) { background: var(--glass-line); }
     }
   }
   @media (pointer: coarse) {
@@ -1322,7 +1314,7 @@
       &.close-btn :global(svg) { width: 24px; height: 24px; }
     }
     &:disabled { opacity: 0.48; cursor: default; }
-    &:enabled:active:not(.active) { background-color: var(--glass-line); }
+    &:enabled:active:not(.active) { background-color: var(--glass-pressed); }
     &:focus-visible { outline-color: currentColor; outline-offset: -5px; }
     &.active {
       background: var(--control-face);
@@ -1391,30 +1383,60 @@
     cursor: none !important;
   }
 
-  .hint {
-    position: fixed;
-    top: calc(4rem + env(safe-area-inset-top));
-    left: 50%;
+  /* Reserve the toolbar row. An open measurement panel and the current
+     notice share the remaining width, wrapping below the actual panel. */
+  .feedback {
+    position: relative;
+    grid-area: 1 / 1;
+    place-self: start stretch;
+    margin: var(--lb-top) var(--lb-right) 0 calc(12px + env(safe-area-inset-left));
     z-index: 11;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: var(--space-s);
+    --status-offset: calc(var(--tap) + 10px);
+    padding-top: var(--status-offset);
+    pointer-events: none;
+  }
+
+  .notices {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: center;
+    flex: 1 0 min(100%, 11rem);
+    min-width: 0;
+    gap: var(--space-s);
+  }
+  .hint {
     width: max-content;
     box-sizing: border-box;
-    max-width: calc(100vw - 2rem);
-    transform: translateX(-50%);
-    padding: 0.5rem 1rem;
+    max-width: 100%;
+    padding: 0.45rem 0.65rem;
     border-radius: 999px;
     --glass-floor: 62%;
     color: var(--foreground-color);
     font-size: 0.82rem;
     font-weight: 600;
     text-align: center;
-    pointer-events: none;
+    text-wrap: balance;
     animation: hintIn 0.22s var(--ease-out);
   }
 
   .hint.refining { animation-delay: 400ms; animation-fill-mode: backwards; }
 
+  @media (orientation: landscape) and (max-height: 420px) {
+    .feedback { --status-offset: calc(var(--tap) + 4px); }
+    .notices { gap: 4px; }
+    .hint { padding-block: var(--space-xs); }
+    .photo-error { padding-block: 2px; margin-block: 2px; }
+  }
+  @media (orientation: landscape) and (max-height: 360px) {
+    .overlay:has(:global(.diagnostics section)) { --title-lines: 1; }
+  }
+
   @keyframes hintIn {
-    from { opacity: 0; transform: translate(-50%, -6px); }
+    from { opacity: 0; transform: translateY(-6px); }
   }
 
   /* Tap (touch) or a resting mouse (desktop) hides everything but the picture. */

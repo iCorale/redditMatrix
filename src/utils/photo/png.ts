@@ -80,6 +80,7 @@ export async function pngPixels({ file, rawWidth: w, rawHeight: h, targetWidth, 
   const dx = Math.max(1, Math.min(w - x, region ? region.width * scaleX : w) / width)
   const dy = Math.max(1, Math.min(h - y, region ? region.height * scaleY : h) / height)
   const { channels, reader } = scanlines(new Uint8Array(await file.arrayBuffer()), w, h)
+  const colour = channels >= 3, opaque = channels % 2 === 1
   const pixels = new Uint8ClampedArray(width * height * 4)
   const sums = new Float64Array(width * 4)
   let row = new Uint8Array(w * channels + 1), above = new Uint8Array(row.length)
@@ -104,18 +105,30 @@ export async function pngPixels({ file, rawWidth: w, rawHeight: h, targetWidth, 
           for (let j = 0; j < width; j++) {
             const left = Math.round(x + j * dx), right = Math.round(x + (j + 1) * dx)
             const k = j * 4
-            for (let i = 1 + left * channels; i < 1 + right * channels; i += channels) {
-              const alpha = channels % 2 ? 255 : row[i + channels - 1]
-              sums[k] += row[i] * alpha
-              sums[k + 1] += row[channels < 3 ? i : i + 1] * alpha
-              sums[k + 2] += row[channels < 3 ? i : i + 2] * alpha
-              sums[k + 3] += alpha
+            // Only unfinished rows need a write to the partial sums. Keep
+            // grayscale as one channel until the final RGBA conversion.
+            let red = sums[k], green = sums[k + 1], blue = sums[k + 2], alpha = sums[k + 3]
+            const end = 1 + right * channels
+            for (let i = 1 + left * channels; i < end; i += channels) {
+              const a = opaque ? 255 : row[i + channels - 1]
+              red += row[i] * a
+              if (colour) {
+                green += row[i + 1] * a
+                blue += row[i + 2] * a
+              }
+              alpha += a
             }
             if (lastRow) {
               const dst = out * width * 4 + k
-              const alpha = sums[k + 3]
-              for (let c = 0; c < 3; c++) pixels[dst + c] = sums[k + c] / (alpha || 1)
+              pixels[dst] = red / (alpha || 1)
+              pixels[dst + 1] = colour ? green / (alpha || 1) : pixels[dst]
+              pixels[dst + 2] = colour ? blue / (alpha || 1) : pixels[dst]
               pixels[dst + 3] = alpha / ((right - left) * (bottom - Math.round(y + out * dy)))
+            } else {
+              sums[k] = red
+              sums[k + 1] = green
+              sums[k + 2] = blue
+              sums[k + 3] = alpha
             }
           }
           if (lastRow) {

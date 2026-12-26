@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { png } from '../support/png.mjs'
 import { greyJpeg } from '../support/jpeg.mjs'
-import { afterPaint, fixture, homeInput, homeUrl, rows } from './fixture.mjs'
+import { afterPaint, assertSeparated, fixture, homeInput, homeUrl, rows } from './fixture.mjs'
 
 test('[A7] failure and repeated pages wait for a gesture, only an empty page ends the feed', async t => {
   const results = [rows(2), 502, rows(2).reverse(), []]
@@ -68,10 +68,12 @@ test('[A3] returning immediately after a tap restores the full card and permits 
   assert.deepEqual(await card.boundingBox(), before)
   await page.mouse.move(before.x + before.width / 2, before.y + before.height / 2)
   await page.mouse.down()
-  assert.ok((await card.boundingBox()).width < before.width)
+  assert.deepEqual(await card.boundingBox(), before)
+  assert.ok((await card.locator('.shown').boundingBox()).width < before.width)
   await page.mouse.move(0, 0)
   await page.mouse.up()
   assert.deepEqual(await card.boundingBox(), before)
+  assert.deepEqual(await card.locator('.shown').boundingBox(), before)
   assert.equal(await page.locator('.overlay').count(), 0)
 })
 
@@ -108,29 +110,31 @@ test('[A2 A7] a jump with insufficient local cards never requests or moves on la
   assert.equal(calls.length, 2)
 })
 
-test('[A4] a late clipboard response never clears a newer selection of the same size', async t => {
-  const { page, open } = await fixture(t)
-  await page.addInitScript(() => {
-    Object.defineProperty(navigator, 'clipboard', { value: {
-      writeText(text) {
-        window.copied = text
-        return new Promise(resolve => { window.finishCopy = resolve })
-      }
-    } })
-  })
+test('[A2 A4] grid offers only direct viewing after a touch hold, including on a gallery', async t => {
+  const { page, open, calls } = await albumFixture(t, true)
+  await page.setViewportSize({ width: 390, height: 844 })
   await open()
+  const cover = page.locator('#card-0 .img')
   await page.waitForSelector('#card-0 .shown')
-  await page.getByRole('button', { name: '多选', exact: true }).click()
-  await page.locator('#card-0 .img').click()
-  await page.getByRole('button', { name: '复制链接' }).click()
-  await page.waitForFunction(() => !!window.finishCopy)
-  await page.locator('#card-1 .img').click()
-  await page.locator('#card-0 .img').click()
-  await page.evaluate(() => window.finishCopy())
-  await page.getByText('已复制 1 个链接').waitFor()
-  assert.equal(await page.evaluate(() => window.copied), 'https://images.example/sky0.svg')
-  assert.equal(await page.locator('#card-0 .img').getAttribute('aria-pressed'), 'false')
-  assert.equal(await page.locator('#card-1 .img').getAttribute('aria-pressed'), 'true')
+  const finger = { pointerId: 3, pointerType: 'touch', isPrimary: true, button: 0 }
+  await cover.dispatchEvent('pointerdown', finger)
+  await cover.dispatchEvent('touchstart', { touches: [{ clientX: 100, clientY: 180, identifier: 0 }] })
+  await page.waitForTimeout(780)
+  await cover.dispatchEvent('pointerup', finger)
+  await cover.dispatchEvent('touchend', { changedTouches: [{ clientX: 100, clientY: 180, identifier: 0 }] })
+  await cover.dispatchEvent('click', { detail: 1 })
+  await afterPaint(page)
+  assert.equal(await page.locator('.masonry').getAttribute('aria-busy'), 'false')
+  assert.equal(await page.locator('.masonry [aria-pressed], .check, .overlay').count(), 0)
+  assert.equal(await page.getByRole('button', { name: /多选|复制链接|取消选择/ }).count(), 0)
+  await cover.tap()
+  await page.getByText('图集 1/2').waitFor()
+  await page.keyboard.press('ArrowRight')
+  await page.getByText('图集 2/2').waitFor()
+  await page.goBack()
+  await page.waitForSelector('#card-0 .img:focus')
+  assert.equal(await cover.getAttribute('aria-label'), 'Colors，共 2 张')
+  assert.equal(calls.length, 1)
 })
 
 // Sample the composited screenshot. Reading img.src alone misses blank or obscured images.
@@ -365,33 +369,21 @@ test('virtual grid measures once per frame for bursts of scrolling and image loa
   assert.equal(calls.length, 1)
 })
 
-test('virtual selection changes one card and ignores an earlier copy after reselecting the same ID', async t => {
+test('[A2 A3] virtual card hit boxes stay fixed on press and releasing the edge opens that card', async t => {
   const { page, open } = await fixture(t)
-  await page.addInitScript(() => {
-    Object.defineProperty(navigator, 'clipboard', { value: {
-      writeText() { return new Promise(resolve => { window.finishCopy = resolve }) }
-    } })
-  })
   await open()
   await page.waitForSelector('#card-2 .shown')
-  const select = page.getByRole('button', { name: '多选', exact: true })
-  await select.click()
-  await page.evaluate(() => {
-    window.changedCards = []
-    const observer = new MutationObserver(changes => {
-      for (const change of changes) window.changedCards.push(change.target.closest('[id^="card-"]').id)
-    })
-    observer.observe(document.querySelector('.masonry'), { subtree: true, attributeFilter: ['aria-pressed'] })
-  })
-  await page.locator('#card-2 .img').click()
-  assert.deepEqual(await page.evaluate(() => window.changedCards), ['card-2'])
-  await page.getByRole('button', { name: '复制链接' }).click()
-  await page.getByRole('button', { name: '取消选择' }).click()
-  await select.click()
-  await page.locator('#card-2 .img').click()
-  await page.evaluate(() => window.finishCopy())
-  await page.getByText('已复制 1 个链接').waitFor()
-  assert.equal(await page.locator('#card-2 .img').getAttribute('aria-pressed'), 'true')
+  const card = page.locator('#card-2 .img')
+  const rect = await card.boundingBox()
+  await page.mouse.move(rect.x + 1, rect.y + rect.height / 2)
+  await page.mouse.down()
+  await afterPaint(page)
+  assert.deepEqual(await card.boundingBox(), rect)
+  await page.mouse.up()
+  await page.waitForSelector('[data-photo].visible[alt="sky2"]')
+  await page.goBack()
+  await page.waitForSelector('#card-2 .img:focus')
+  assert.deepEqual(await card.boundingBox(), rect)
 })
 
 test('[A6] swiping through clips keeps sound and speed, including after a rejected autoplay', async t => {
@@ -1138,20 +1130,14 @@ test('[A4] collapsed gallery loads one cover, remembers both directions and rest
   assert.equal(calls.length, 1)
 })
 
-test('gallery settings persist and multi-select copies the group or a single original in grid order', async t => {
-  const { page, open } = await albumFixture(t)
-  await page.addInitScript(() => {
-    Object.defineProperty(navigator, 'clipboard', { value: { writeText: value => { window.copied = value } } })
-  })
+test('[A4] gallery settings persist and open the original at the tapped position', async t => {
+  const { page, open, requested } = await albumFixture(t)
   await open()
   await page.waitForSelector('#card-0 .gallery-badge')
-  const select = async (...cards) => {
-    await page.getByRole('button', { name: '多选' }).click()
-    for (const i of cards) await page.locator('#card-' + i + ' .img').click()
-    await page.getByRole('button', { name: '复制链接' }).click()
-    return page.evaluate(() => window.copied)
-  }
-  assert.equal(await select(1, 0), 'https://i.redd.it/red.png\nhttps://i.redd.it/lime.png\nhttps://images.example/sky0.svg')
+  await page.waitForSelector('#card-0 .shown')
+  assert.equal(await page.locator('#card-0 .gallery-badge').textContent(), '2')
+  assert.ok(requested.includes('red') && !requested.includes('lime'))
+  await page.waitForSelector('#card-1 .shown[alt="sky0"]')
   await page.locator('[aria-label="回到首页"]').click()
   await page.locator('[aria-label="外观与浏览设置"]').click()
   const expanded = page.getByRole('radio', { name: '展开图集' })
@@ -1162,7 +1148,12 @@ test('gallery settings persist and multi-select copies the group or a single ori
   await open()
   await page.waitForSelector('#card-1 .shown[alt="Colors"]')
   assert.equal(await page.locator('.gallery-badge').count(), 0)
-  assert.equal(await select(1), 'https://i.redd.it/lime.png')
+  assert.ok(requested.includes('lime'))
+  await page.locator('#card-1 .img').click()
+  await page.getByText('图集 2/2').waitFor()
+  await page.waitForSelector('[data-photo].visible')
+  assert.equal(await page.evaluate(() => history.state.rmLightbox), 't3_colors_lime')
+  await checkPixels(page, [{ x: 450, y: 325, rgb: [0, 255, 0] }])
 })
 
 test('[A4 A7] touch gallery never retries a failed page horizontally and keeps its cover on close', async t => {
@@ -1274,7 +1265,7 @@ for (const touch of [false, true]) {
   })
 }
 
-test('[A4] a late gallery member joins the original card and an existing selection across intervening posts', async t => {
+test('[A4] a late gallery member joins the original card across intervening posts without rebuilding its cover', async t => {
   const late = colorsAlbum()
   late.data.gallery_data.items.push({ media_id: 'blue' })
   late.data.media_metadata.blue = { ...late.data.media_metadata.red,
@@ -1282,35 +1273,17 @@ test('[A4] a late gallery member joins the original card and an existing selecti
   const gate = Promise.withResolvers()
   t.after(() => gate.resolve([]))
   const { page, open, calls } = await albumFixture(t, false, n => n === 1 ? [colorsAlbum(), ...rows(1)] : n === 2 ? gate.promise : [])
-  await page.addInitScript(() => {
-    Object.defineProperty(navigator, 'clipboard', { value: { writeText(value) {
-      window.copied = value
-      if (!window.finishCopy) return new Promise(resolve => { window.finishCopy = resolve })
-      return Promise.resolve()
-    } } })
-  })
   await open()
-  await page.waitForSelector('#card-0 .shown')
-  await page.getByRole('button', { name: '多选' }).click()
-  await page.locator('#card-0 .img').click()
-  await page.getByText('整组 2 张').waitFor()
-  await page.getByText('已选 1 项 · 共 2 张').waitFor()
-  // The cover and selection count stay the same while the pending copy becomes stale.
-  const copy = page.getByRole('button', { name: '复制链接' })
-  await copy.click()
-  await page.waitForFunction(() => !!window.finishCopy)
-  assert.equal(await page.evaluate(() => window.copied), 'https://i.redd.it/red.png\nhttps://i.redd.it/lime.png')
+  const cover = await page.waitForSelector('#card-0 .shown')
+  const card = page.locator('#card-0 .img')
+  assert.equal(await card.getAttribute('aria-label'), 'Colors，共 2 张')
   gate.resolve([late, ...rows(1, 'moon')])
-  await page.getByText('整组 3 张').waitFor()
-  await page.evaluate(() => window.finishCopy())
-  await page.getByText('已复制 2 个链接').waitFor()
-  await page.getByText('整组 3 张').waitFor()
+  await page.waitForSelector('#card-0 [aria-label="Colors，共 3 张"]')
+  assert.equal(await page.locator('#card-0 .gallery-badge').textContent(), '3')
+  assert.ok(await cover.evaluate(node => node.isConnected && node.closest('#card-0') !== null))
   await page.getByText('已经到底了', { exact: false }).waitFor()
   assert.equal(await page.locator('.masonry .img').count(), 3)
   assert.equal(calls[2].searchParams.get('after'), 't3_moon0')
-  await copy.click()
-  await copy.waitFor({ state: 'detached' })
-  assert.equal(await page.evaluate(() => window.copied), 'https://i.redd.it/red.png\nhttps://i.redd.it/lime.png\nhttps://i.redd.it/blue.png')
   await page.locator('#card-0 .img').click()
   await page.getByText('图集 1/3').waitFor()
   await page.keyboard.press('ArrowRight')
@@ -3366,4 +3339,224 @@ test('missing measurement code leaves browsing available', async t => {
   assert.equal(await page.locator('.brief').count(), 0)
   await page.keyboard.press('ArrowDown')
   await page.waitForFunction(() => history.state.rmLightbox === 't3_sky1')
+})
+
+test('[A6] keyboard seeks keep the last play or pause intent until the target frame arrives', async t => {
+  const page = await tonePlayer(t, false)
+  const video = page.locator('.player video')
+  const rail = page.getByRole('slider', { name: '播放进度' })
+  await page.waitForFunction(() => document.querySelector('.player video')?.currentTime > 0.1)
+  await rail.focus()
+  async function keys(...keys) {
+    // Run in one turn to keep even a cached frame from arriving between keys.
+    const pending = await rail.evaluate(async (node, keys) => {
+      for (const key of keys) {
+        node.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+        await Promise.resolve()
+      }
+      return !!node.querySelector('.preview')
+    }, keys)
+    assert.ok(pending)
+    await rail.locator('.preview').waitFor({ state: 'detached' })
+    return video.evaluate(node => node.paused)
+  }
+  assert.equal(await keys('ArrowRight', ' '), true)
+  await page.getByRole('button', { name: '播放', exact: true }).waitFor()
+  assert.equal(await keys('ArrowRight', ' ', 'ArrowRight'), false)
+  assert.equal(await keys('ArrowLeft', ' ', ' '), false)
+  await page.keyboard.press('Space')
+  await page.waitForSelector('.paused-mark')
+  assert.equal(await keys('ArrowLeft'), true)
+})
+
+test('[A6] a missed playing event only restores predictions on buffered progress, ahead of audio', async t => {
+  const { page, open } = await fixture(t, () => [phoneClip('tone'), phoneClip('next'), ...rows(40)], true)
+  await page.route('**/tone.mp4', serveTone)
+  await page.route('**/next.mp4', () => {})
+  await page.addInitScript(() => {
+    localStorage.setItem('redditMatrix:sound', '1')
+    const proto = HTMLMediaElement.prototype
+    const buffered = Object.getOwnPropertyDescriptor(proto, 'buffered')
+    Object.defineProperty(proto, 'buffered', {
+      get() {
+        if (!this.src.endsWith('tone.mp4')) return buffered.get.call(this)
+        return { length: 1, start: () => 0, end: () => window.refilled ? this.duration : this.currentTime + 0.1 }
+      }
+    })
+    window.order = []
+    const load = proto.load
+    proto.load = function () {
+      if (this.src.endsWith('next.mp4')) {
+        window.order.push('video')
+        window.predicted = this
+      }
+      return load.call(this)
+    }
+    const fetch = window.fetch
+    window.fetch = (...args) => {
+      if (String(args[0]).endsWith('tone.mp4')) window.order.push('audio')
+      return fetch(...args)
+    }
+  })
+  await open()
+  await page.locator('#card-0 .img').tap()
+  await page.waitForFunction(() => document.querySelector('.player video')?.currentTime > 0.1)
+  const order = await page.locator('.player video').evaluate(async node => {
+    const tick = () => new Promise(resolve => { setTimeout(resolve, 0) })
+    let position = node.currentTime
+    Object.defineProperty(node, 'currentTime', { get: () => position })
+    node.dispatchEvent(new Event('waiting'))
+    window.refilled = true
+    node.dispatchEvent(new Event('timeupdate'))
+    await tick()
+    const stalled = window.order.slice()
+    position += 0.25
+    node.dispatchEvent(new Event('timeupdate'))
+    await tick()
+    const recovered = window.order.slice()
+    if (window.predicted) {
+      Object.defineProperty(window.predicted, 'readyState', { value: 4 })
+      node.dispatchEvent(new Event('progress'))
+      await tick()
+    }
+    return [stalled, recovered, window.order]
+  })
+  assert.deepEqual(order, [[], ['video'], safari ? ['video', 'audio'] : ['video']])
+})
+
+test('[A6] cancelling a drag restores playback and committing the loop tail holds the final frame', async t => {
+  const page = await tonePlayer(t, false)
+  const video = page.locator('.player video')
+  const rail = page.getByRole('slider', { name: '播放进度' })
+  await page.waitForFunction(() => document.querySelector('.player video')?.currentTime > 0.1)
+  const { x, y, width, height } = await rail.boundingBox()
+  const drag = async () => {
+    await page.mouse.move(x + width / 2, y + height / 2)
+    await page.mouse.down()
+    await page.mouse.move(x + width + 2, y + height / 2)
+    assert.ok(await video.evaluate(v => v.paused))
+  }
+  await drag()
+  await page.keyboard.press('Escape')
+  await page.mouse.up()
+  await page.waitForFunction(() => {
+    const v = document.querySelector('.player video')
+    return v && !v.paused && !v.seeking && v.currentTime < v.duration / 2
+  })
+  await drag()
+  await page.mouse.up()
+  await page.mouse.move(100, 100)
+  await rail.locator('.preview').waitFor({ state: 'detached' })
+  await page.waitForSelector('.paused-mark')
+  assert.ok(await video.evaluate(v => v.paused && !v.seeking && v.currentTime >= v.duration - 0.1))
+})
+
+for (const paused of [false, true]) {
+  test('[A6] cancelling a drag started in the loop tail restores the original intent, paused ' + paused, async t => {
+    const page = await tonePlayer(t, false)
+    const video = page.locator('.player video')
+    const rail = page.getByRole('slider', { name: '播放进度' })
+    await page.waitForFunction(() => document.querySelector('.player video')?.currentTime > 0.1)
+    if (paused) await page.getByRole('button', { name: '暂停', exact: true }).click()
+    const { x, y, width, height } = await rail.boundingBox()
+    await page.mouse.move(x + width / 2, y + height / 2)
+    // Set the real playback position in the same turn as the press so a slow
+    // runner cannot wrap to the next loop before the drag begins.
+    await video.evaluate(v => {
+      document.addEventListener('pointerdown', () => { v.currentTime = v.duration - 0.09 },
+        { capture: true, once: true })
+    })
+    assert.equal(await video.evaluate(v => v.paused), paused)
+    await page.mouse.down()
+    await page.mouse.move(x + width / 3, y + height / 2)
+    await page.waitForFunction(() => {
+      const v = document.querySelector('.player video')
+      return v.paused && !v.seeking && v.currentTime < v.duration * 0.8
+    })
+    await page.keyboard.press('Escape')
+    await page.mouse.up()
+    await page.mouse.move(100, 100)
+    await rail.locator('.preview').waitFor({ state: 'detached' })
+    assert.equal(await video.evaluate(v => v.paused), paused)
+    if (paused) assert.ok(await video.evaluate(v => v.currentTime >= v.duration - 0.1))
+  })
+}
+
+test('[A1 A3 A6 A7] short landscape keeps video controls and concurrent feedback separate', async t => {
+  const tone = phoneClip('tone')
+  Object.assign(tone.data, {
+    title: 'Moonrise above the mountain range just before sunset, as seen from the edge of the lake',
+    author: 'sky_observer', score: 34567, num_comments: 128, created_utc: Date.now() / 1000 - 2800
+  })
+  const { page, calls } = await fixture(t, n => n === 1 ? [rows(1)[0], tone] : 502, true)
+  await page.route('**/tone.mp4', serveTone)
+  await page.addInitScript(() => {
+    localStorage.setItem('CapacitorStorage.searches', JSON.stringify(['moon']))
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: async () => { throw Error('blocked') } } })
+  })
+  await page.setViewportSize({ width: 568, height: 320 })
+  await page.goto(homeUrl() + 'r/space?debug=1')
+  await page.waitForSelector('#card-0 .shown')
+  await page.evaluate(() => { document.documentElement.style.fontSize = '20px' })
+  await page.keyboard.press('/')
+  await page.getByRole('button', { name: '清除全部' }).tap()
+  await page.keyboard.press('Escape')
+  await page.locator('#card-0 .img').tap()
+  await page.waitForSelector('[data-photo].visible')
+  await page.keyboard.press('ArrowDown')
+  await page.waitForSelector('.hint.edge-notice')
+  await page.locator('.brief').tap()
+  await page.waitForSelector('.diagnostics .live')
+  await page.waitForSelector('.scrub[tabindex="0"]')
+  await page.keyboard.press('c')
+  await page.getByText('复制失败', { exact: false }).waitFor()
+  const active = ['.diagnostics section', '.hint.edge-notice', '.toast.viewer', '.story .info', '.details .playback-tools']
+  await assertSeparated(page, active)
+  await page.setViewportSize({ width: 320, height: 568 })
+  await assertSeparated(page, active)
+  await page.getByRole('button', { name: '撤销' }).tap()
+  await page.getByRole('button', { name: '查看报告' }).tap()
+  await page.getByRole('button', { name: '关闭报告' }).waitFor()
+  assert.equal(calls.length, 2)
+})
+
+test('[A6 A7] the paging ring paints over a held video cover and survives clean mode', async t => {
+  const pending = Promise.withResolvers()
+  const firstFrame = Promise.withResolvers()
+  t.after(() => { firstFrame.resolve(); pending.resolve([]) })
+  const { page, open, calls } = await fixture(t, n => n === 1 ? [phoneClip('tone')] : pending.promise, true)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.route('**/tone.mp4', async route => {
+    await firstFrame.promise
+    await serveTone(route)
+  })
+  await open()
+  await page.locator('#card-0 .img').tap()
+  await page.waitForSelector('.clip-spinner')
+  async function checkRing() {
+    const ring = page.locator('.edge-spinner .btn-spinner')
+    await ring.waitFor()
+    assert.equal(await ring.count(), 1)
+    const clip = await ring.boundingBox()
+    assert.ok(clip.y > 420 && clip.y + clip.height <= 844)
+    const shown = await page.screenshot({ clip })
+    await ring.evaluate(el => { el.style.visibility = 'hidden' })
+    const hidden = await page.screenshot({ clip })
+    await ring.evaluate(el => el.style.removeProperty('visibility'))
+    assert.ok(!shown.equals(hidden), 'the cover or clean toolbar hid the pagination feedback')
+  }
+  await checkRing()
+  await page.keyboard.press('f')
+  await page.waitForSelector('.overlay .dock[inert]', { state: 'attached' })
+  await checkRing()
+  firstFrame.resolve()
+  await page.waitForFunction(() => document.querySelector('.player video')?.currentTime > 0.2)
+  await page.waitForSelector('.clip-spinner', { state: 'detached' })
+  await checkRing()
+  await page.keyboard.press('f')
+  await page.waitForSelector('.dock:not([inert]) .edge-spinner')
+  await checkRing()
+  pending.resolve([])
+  await page.locator('.edge-spinner').waitFor({ state: 'detached' })
+  assert.equal(calls.length, 2)
 })

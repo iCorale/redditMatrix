@@ -10,6 +10,12 @@ interface TouchView extends PhotoView, PagerView {
   toggleChrome(): void
 }
 
+// Touch start and end must see the same target, even when the menu was
+// opened with a keyboard and there was no preceding touch on the button.
+export function isViewerControl(target: EventTarget | null) {
+  return target instanceof Element && !!target.closest('button, select, a, .scrub, .more-menu')
+}
+
 export function createViewerTouch(view: TouchView, zoom: ReturnType<typeof createPhotoZoom>) {
   const imgEl = $derived(view.image)
   const imgLoaded = $derived(view.loaded)
@@ -135,7 +141,9 @@ export function createViewerTouch(view: TouchView, zoom: ReturnType<typeof creat
 
   function swipeStart(event: TouchEvent) {
     if (pager.moving) interrupt()
-    if (event.touches.length === 2 && followable && imgLoaded) {
+    const target = event.target
+    const control = isViewerControl(target)
+    if (!control && event.touches.length === 2 && followable && imgLoaded) {
       startPinch(event)
       return
     }
@@ -145,12 +153,10 @@ export function createViewerTouch(view: TouchView, zoom: ReturnType<typeof creat
       return
     }
     const touch = event.touches[0]
-    const target = event.target
     swipeX = touch.clientX
     swipeY = touch.clientY
     swipeAt = event.timeStamp
     touchMoved = false
-    const control = target instanceof Element && !!target.closest('button, select, a, .scrub')
     swipeBlocked = isZoomed || control
     // The video gesture layer handles its own taps. Keep vertical swipes here.
     tapBlocked = control || (target instanceof Element && !!target.closest('.player, .video-gestures'))

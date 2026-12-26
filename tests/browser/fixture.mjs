@@ -55,14 +55,14 @@ export async function fixture(t, listing = () => rows(60), touch = false, direct
   })
   await page.context().route('**/*', async route => {
     const url = new URL(route.request().url())
+    if (url.href === homeUrl() + 'discover.json' && directory !== null) {
+      return route.fulfill({ json: { names: directory } })
+    }
     if (url.origin === origin) return route.continue()
     if (url.host === 'images.example') return route.fulfill({
       contentType: 'image/svg+xml',
       body: '<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="900"><rect width="1200" height="900" fill="blue"/></svg>'
     })
-    if (url.host === 'theporndude.com' && /^\/best-nsfw-reddit-sites\/?$/.test(url.pathname)) {
-      return route.fulfill({ json: { names: directory } })
-    }
     if (url.host !== 'www.reddit.com') return route.abort()
     if (url.pathname.endsWith('/related.json')) return route.fulfill({ json: { names: [] } })
     calls.push(url)
@@ -96,4 +96,22 @@ export async function searchFor(page, text) {
   await input.fill(text)
   await input.press('Enter')
   await page.waitForSelector('.query')
+}
+
+export async function assertSeparated(page, selectors) {
+  await afterPaint(page)
+  const boxes = await page.evaluate(list => list.map(selector => {
+    const el = document.querySelector(selector)
+    if (!el?.checkVisibility({ visibilityProperty: true, opacityProperty: true })) return null
+    const { left, top, right, bottom, width, height } = el.getBoundingClientRect()
+    if (!width || !height || top < -0.5 || left < -0.5 || right > innerWidth + 0.5 || bottom > innerHeight + 0.5) return null
+    return { selector, left, top, right, bottom }
+  }), selectors)
+  assert.ok(boxes.every(Boolean), JSON.stringify({ selectors, boxes }))
+  for (const [i, a] of boxes.entries()) {
+    for (const b of boxes.slice(i + 1)) {
+      assert.ok(a.right <= b.left + 0.5 || b.right <= a.left + 0.5 || a.bottom <= b.top + 0.5 ||
+        b.bottom <= a.top + 0.5, JSON.stringify({ a, b }))
+    }
+  }
 }

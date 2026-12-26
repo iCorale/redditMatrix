@@ -36,25 +36,29 @@ test('navigation preserves a failed first page until fresh input after Back', as
   assert.equal(calls.length, 3)
 })
 
-async function interruptRestore(page, key) {
-  // Hold the first restore frame so the second navigation always interrupts it.
-  await page.evaluate(async key => {
+async function interruptRestore(page, { key, scroll } = {}) {
+  // Hold the first restore frame so new input always interrupts it.
+  await page.evaluate(async ({ key, scroll }) => {
     const frame = window.requestAnimationFrame
     const pending = []
     window.requestAnimationFrame = callback => pending.push(callback)
     try {
-      for (const step of [-1, 1]) {
+      for (const step of scroll == null ? [-1, 1] : [-1]) {
         await new Promise(resolve => {
           window.addEventListener('popstate', () => setTimeout(resolve, 0), { once: true })
           history.go(step)
         })
         if (step === -1 && key) window.dispatchEvent(new KeyboardEvent('keydown', { key }))
       }
+      if (scroll != null) {
+        window.dispatchEvent(new WheelEvent('wheel', { deltaY: scroll }))
+        scrollTo(0, scroll)
+      }
     } finally {
       window.requestAnimationFrame = frame
       for (const callback of pending) requestAnimationFrame(callback)
     }
-  }, key)
+  }, { key, scroll })
 }
 
 test('[A8] rapid Back and Forward keep both scroll positions when restoration has not painted', async t => {
@@ -74,6 +78,46 @@ test('[A8] rapid Back and Forward keep both scroll positions when restoration ha
   assert.equal(calls.length, 2)
 })
 
+test('[A2 A8] a new wheel gesture takes over a history restore before it paints', async t => {
+  const { page, calls, open } = await fixture(t, (_, url) => rows(120, url.searchParams.get('q') || 'sky'))
+  await open()
+  await page.waitForSelector('#card-0 .shown')
+  await page.evaluate(() => scrollTo(0, 6000))
+  await page.waitForSelector('#card-36 .shown')
+  await searchFor(page, 'moon')
+  await page.waitForSelector('#card-0 img.shown[alt="moon0"]')
+  await interruptRestore(page, { scroll: 400 })
+  await afterPaint(page)
+  assert.equal(await page.evaluate(() => scrollY), 400)
+  await page.waitForSelector('#card-2 img.shown[alt="sky2"]')
+  assert.equal(calls.length, 2)
+})
+
+test('[A2 A8] a history restore keeps a tall anchor visible after it shrinks', async t => {
+  const { page, calls, open } = await fixture(t, (_, url) => {
+    if (url.searchParams.has('q')) return rows(60, 'moon')
+    const items = rows(60)
+    items[0].data.height = 3600
+    return items
+  })
+  await page.route('**/sky0.svg', route => route.fulfill({
+    contentType: 'image/svg+xml',
+    body: '<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="3600"><rect width="100%" height="100%" fill="blue"/></svg>'
+  }))
+  await page.setViewportSize({ width: 700, height: 650 })
+  await open()
+  await page.waitForSelector('#card-0 .shown')
+  await page.evaluate(() => scrollTo(0, 1200))
+  await searchFor(page, 'moon')
+  await page.waitForSelector('#card-0 img.shown[alt="moon0"]')
+  await page.setViewportSize({ width: 320, height: 650 })
+  await page.goBack()
+  await page.waitForSelector('#card-0 .shown')
+  const card = await page.locator('#card-0').boundingBox()
+  assert.ok(card.y <= 0 && card.y + card.height >= 650, JSON.stringify(card))
+  assert.equal(calls.length, 2)
+})
+
 test('[A3 A8] rapid Forward interrupts a viewer close without blanking the photo or retaining grid images', async t => {
   // Leave more than eight screens below the return target so normal paging
   // cannot race the assertion about requests during history traversal.
@@ -84,7 +128,7 @@ test('[A3 A8] rapid Forward interrupts a viewer close without blanking the photo
   for (let i = 0; i < 50; i++) await page.keyboard.press('ArrowDown')
   const photo = page.locator('[data-photo][alt="sky50"].visible')
   await photo.waitFor()
-  await interruptRestore(page, 'ArrowDown')
+  await interruptRestore(page, { key: 'ArrowDown' })
   await afterPaint(page)
   assert.equal(await page.evaluate(() => history.state.rmLightbox), 't3_sky50')
   assert.equal(await photo.count(), 1)
@@ -235,16 +279,20 @@ test('[A1] a late refresh preserves the focused search draft and its submission'
   assert.deepEqual(calls.map(url => url.searchParams.get('q')), [null, null, 'blue sky'])
 })
 
-test('[A1 A4] a late refresh with identical posts preserves selection and the next tap', async t => {
-  const { page, finish } = await pendingRefresh(t)
-  await page.getByRole('button', { name: '多选' }).tap()
-  await page.locator('#card-0 .img').tap()
-  await page.waitForSelector('#card-0 .check')
+test('[A1 A4] a late refresh with identical posts preserves the report switch and the next tap', async t => {
+  const { page, calls, finish } = await pendingRefresh(t)
+  await page.getByRole('button', { name: '换帖测量' }).tap()
+  const toggle = page.getByRole('switch')
+  await toggle.tap()
+  assert.equal(await toggle.getAttribute('aria-checked'), 'true')
   await finish(rows(45))
-  assert.equal(await page.locator('#card-0 .check').count(), 1)
+  assert.equal(await toggle.getAttribute('aria-checked'), 'true')
+  await toggle.tap()
+  assert.equal(await toggle.getAttribute('aria-checked'), 'false')
+  await page.getByRole('button', { name: '关闭报告' }).tap()
   await page.locator('#card-1 .img').tap()
-  assert.equal(await page.locator('.check').count(), 2)
-  await page.getByRole('button', { name: '取消选择' }).tap()
+  await page.waitForSelector('[data-photo].visible[alt="sky1"]')
+  assert.equal(calls.length, 2)
 })
 
 test('[A1 A3] a late refresh cannot replace an open viewer or its current post', async t => {
@@ -335,7 +383,7 @@ test('navigation loads the viewer on demand and discards a late open after chang
   assert.equal(calls.length, 2)
 })
 
-test('navigation keeps one pending related request across selection and a search', async t => {
+test('navigation keeps one pending related request across a viewer round trip and a search', async t => {
   const { page, open, calls } = await fixture(t, (_, url) =>
     rows(60, url.searchParams.has('q') ? 'moon' : 'sky'))
   let finish
@@ -349,9 +397,10 @@ test('navigation keeps one pending related request across selection and a search
   })
   await open()
   await page.waitForSelector('#card-0 img.shown[alt="sky0"]')
-  await page.getByRole('button', { name: '多选', exact: true }).click()
   await page.locator('#card-1 .img').click()
-  await page.getByRole('button', { name: '取消选择' }).click()
+  await page.waitForSelector('[data-photo].visible[alt="sky1"]')
+  await page.goBack()
+  await page.waitForSelector('#card-1 .img:focus')
   await page.keyboard.press('/')
   await page.locator('#searchbar').fill('moon')
   await page.locator('#searchbar').press('Enter')
@@ -512,14 +561,16 @@ test('navigation Forward gives the cached viewer exclusive keyboard focus', asyn
   await page.waitForSelector('[data-photo].visible[alt="sky1"]')
   await page.keyboard.press('Escape')
   await page.locator('.overlay').waitFor({ state: 'detached' })
-  await page.getByRole('button', { name: '多选', exact: true }).click()
-  await page.locator('#card-1 .img').click()
+  await page.getByRole('button', { name: '换帖测量' }).click()
+  await page.getByRole('switch').waitFor()
   await page.goForward()
   await page.waitForSelector('[data-photo].visible[alt="sky1"]')
-  assert.equal(await page.locator('[aria-label="取消选择"]').count(), 0)
+  assert.equal(await page.locator('dialog[open]').count(), 0)
+  assert.ok(await page.locator('.overlay').evaluate(el => el.contains(document.activeElement)))
   await page.goBack()
   await page.locator('.overlay').waitFor({ state: 'detached' })
-  assert.equal(await page.locator('.img[aria-pressed]').count(), 0)
+  await page.waitForSelector('#card-1 .img:focus')
+  assert.equal(await page.locator('dialog[open]').count(), 0)
   assert.equal(calls.length, 1)
 })
 
@@ -579,15 +630,18 @@ test('changing sort cancels a cold viewer restore even when the photo is in the 
   assert.equal(calls.length, 3)
 })
 
-test('navigation selection cancels a cold viewer restore and consumes only its history entry', async t => {
+test('navigation search cancels a cold viewer restore and consumes only its history entry', async t => {
   const { page, open, calls } = await fixture(t)
   const { viewer, visit } = await coldViewer(t, page, open)
-  await page.getByRole('button', { name: '多选', exact: true }).click()
+  await page.getByRole('button', { name: '在版块内搜索' }).click()
+  await page.locator('#searchbar').fill('draft')
   const loaded = page.waitForResponse(viewerChunk)
   viewer.finish()
   await loaded
   await page.waitForFunction(() => !history.state?.rmLightbox)
-  await page.getByRole('button', { name: '取消选择' }).click()
+  assert.equal(await page.locator('#searchbar:focus').inputValue(), 'draft')
+  await page.keyboard.press('Escape')
+  await page.locator('#searchbar').waitFor({ state: 'detached' })
   assert.equal(await page.evaluate(() => history.state.rmFeed), visit)
   assert.equal(await page.locator('.overlay').count(), 0)
   await page.goForward()
@@ -617,7 +671,7 @@ test('navigation discards an early draft when the visit changes before mount', a
   assert.deepEqual(calls.map(url => url.searchParams.get('q')), [null])
 })
 
-test('[A8] navigation Back closes search or selection before leaving the feed', async t => {
+test('[A8] navigation Back closes search or the report before leaving the feed', async t => {
   const { page, calls } = await fixture(t)
   await page.goto(homeUrl())
   await page.fill(homeInput, 'space')
@@ -628,24 +682,57 @@ test('[A8] navigation Back closes search or selection before leaving the feed', 
   await page.locator('#searchbar').fill('draft')
   await page.goBack()
   await page.locator('#searchbar').waitFor({ state: 'detached' })
-  // Closing the layer precedes the asynchronous history.forward() restore.
+  // Closing the layer precedes the asynchronous history restore.
   await page.waitForURL(/\/r\/space\/?$/)
   await page.waitForFunction(() => scrollY === 1200)
   await page.evaluate(() => window.scrollBy(0, -80))
   await page.waitForSelector('header:not(.hidden)')
-  await page.getByRole('button', { name: '多选', exact: true }).click()
-  await page.locator('#card-8 .img').click()
-  await page.locator('#card-9 .img').click()
   const cardTop = await page.locator('#card-8').evaluate(el => el.getBoundingClientRect().top)
+  await page.getByRole('button', { name: '换帖测量' }).click()
+  await page.getByRole('switch').waitFor()
   await page.goBack()
-  await page.getByRole('button', { name: '多选', exact: true }).waitFor()
+  await page.locator('dialog[open]').waitFor({ state: 'detached' })
   await page.waitForURL(/\/r\/space\/?$/)
-  assert.equal(await page.locator('.img[aria-pressed="true"]').count(), 0)
+  assert.equal(await page.locator('.overlay').count(), 0)
   assert.ok(Math.abs(await page.locator('#card-8').evaluate(el => el.getBoundingClientRect().top) - cardTop) < 80)
   await page.goBack()
   await page.waitForSelector(homeInput)
   assert.equal(calls.length, 1)
 })
+
+for (const layer of ['search', 'report']) {
+  test('[A1 A8] Forward to a different feed takes over an open ' + layer, async t => {
+    const { page, open, calls } = await fixture(t, (_, url) => rows(60, url.searchParams.get('q') || 'sky'), true)
+    await open()
+    await page.waitForSelector('#card-0 img.shown[alt="sky0"]')
+    await searchFor(page, 'moon')
+    await page.waitForSelector('#card-0 img.shown[alt="moon0"]')
+    const target = await page.evaluate(() => history.state.rmFeed)
+    await page.goBack()
+    await page.waitForSelector('#card-0 img.shown[alt="sky0"]')
+    if (layer === 'search') {
+      await page.keyboard.press('/')
+      await page.locator('#searchbar').fill('draft')
+    } else {
+      await page.getByRole('button', { name: '换帖测量' }).tap()
+      await page.getByRole('switch').waitFor()
+    }
+    await page.goForward()
+    await page.waitForSelector('dialog[open]', { state: 'detached' })
+    assert.equal(new URL(page.url()).searchParams.get('q'), 'moon')
+    assert.equal(await page.evaluate(() => history.state.rmFeed), target)
+    assert.deepEqual(await page.locator('.query span').allTextContents(), ['moon'])
+    await page.waitForSelector('#card-0 img.shown[alt="moon0"]')
+    await page.locator('#card-0 .img').tap()
+    await page.waitForSelector('[data-photo].visible[alt="moon0"]')
+    assert.equal(await page.evaluate(() => history.state.rmLightbox), 't3_moon0')
+    await page.goBack()
+    await page.waitForSelector('#card-0 .img:focus')
+    await page.goBack()
+    await page.waitForSelector('#card-0 img.shown[alt="sky0"]')
+    assert.equal(calls.length, 2)
+  })
+}
 
 test('navigation Back from search keeps a forward lightbox entry', async t => {
   const { page, calls } = await fixture(t)
@@ -788,3 +875,121 @@ test('a stale quick copy error cannot cover a newer report', async t => {
   await report.waitFor({ state: 'detached' })
   await page.waitForSelector('.overlay')
 })
+
+test('[A1 A8] Forward out of a search draft restores the target feed at its own reading depth', async t => {
+  const { page, open, calls } = await fixture(t, (_, url) => rows(160, url.searchParams.get('q') || 'sky'), true)
+  await open()
+  await page.waitForSelector('#card-0 .shown')
+  await page.evaluate(() => scrollTo(0, 6000))
+  await page.waitForSelector('#card-36 .shown[alt="sky36"]')
+  await searchFor(page, 'moon')
+  await page.waitForSelector('#card-0 .shown[alt="moon0"]')
+  await page.evaluate(() => scrollTo(0, 400))
+  await afterPaint(page)
+  await page.goBack()
+  await page.waitForSelector('#card-36 .shown[alt="sky36"]')
+  await page.waitForFunction(() => scrollY === 6000)
+  await page.keyboard.press('/')
+  await page.locator('#searchbar').fill('draft')
+  await page.goForward()
+  await page.waitForSelector('dialog[open]', { state: 'detached' })
+  await page.waitForSelector('.query')
+  await afterPaint(page)
+  await afterPaint(page)
+  assert.equal(await page.evaluate(() => scrollY), 400)
+  await page.waitForSelector('#card-4 .shown[alt="moon4"]')
+  assert.equal(calls.length, 2)
+})
+
+test('[A1 A2 A8] a new Home key overrides deferred search scroll correction', async t => {
+  const { page, open, calls } = await fixture(t, () => rows(160))
+  await open()
+  await page.waitForSelector('#card-0 .shown')
+  await page.evaluate(() => scrollTo(0, 6000))
+  await page.waitForSelector('#card-36 .shown')
+  await page.keyboard.press('/')
+  await page.locator('#searchbar').fill('draft')
+  await page.evaluate(() => {
+    const frame = window.requestAnimationFrame
+    const queued = []
+    window.requestAnimationFrame = callback => queued.push(callback)
+    window.resumeFrames = () => {
+      window.requestAnimationFrame = frame
+      for (const fn of queued) frame(fn)
+    }
+  })
+  await page.keyboard.press('Escape')
+  await page.waitForSelector('dialog[open]', { state: 'detached' })
+  await page.keyboard.press('Home')
+  await page.evaluate(() => {
+    // Simulate the completed navigation even on systems with smooth scrolling.
+    scrollTo({ top: 0, behavior: 'instant' })
+    window.resumeFrames()
+  })
+  await afterPaint(page)
+  await afterPaint(page)
+  assert.equal(await page.evaluate(() => scrollY), 0)
+  await page.waitForSelector('#card-0 .shown')
+  assert.equal(calls.length, 1)
+})
+
+for (const next of ['photo', 'link', 'report']) {
+  test('[A1 A3 A8] pending clipboard feedback yields to a newer ' + next, async t => {
+    const { page } = await fixture(t, undefined, true)
+    await page.addInitScript(() => {
+      window.pendingCopies = []
+      Object.defineProperty(navigator, 'clipboard', {
+        value: { writeText: () => new Promise((resolve, reject) => { window.pendingCopies.push({ resolve, reject }) }) }
+      })
+    })
+    await page.goto(homeUrl() + 'r/space?debug=1')
+    await page.locator('#card-0 .img').tap()
+    await page.waitForSelector('[data-photo].visible')
+    await page.locator('.brief').tap()
+    const quick = page.locator('.diagnostics').getByText('复制', { exact: true })
+    if (next === 'report') await page.keyboard.press('c')
+    else await quick.tap()
+    if (next === 'photo') {
+      await page.keyboard.press('ArrowDown')
+      await page.waitForSelector('[data-photo].visible[alt="sky1"]')
+    } else {
+      if (next === 'link') await page.keyboard.press('c')
+      else await quick.tap()
+      await page.evaluate(() => window.pendingCopies[1].resolve())
+      await page.getByText(next === 'link' ? '已复制链接' : '已复制测量结果').waitFor()
+    }
+    await page.evaluate(result => {
+      if (result === 'report') window.pendingCopies[0].resolve()
+      else window.pendingCopies[0].reject(new Error('late rejection'))
+    }, next)
+    await afterPaint(page)
+    assert.equal(await page.locator('dialog[open]').count(), 0)
+    assert.equal(await page.getByText('已复制链接').count(), Number(next === 'link'))
+    assert.equal(await page.getByText('已复制测量结果').count(), Number(next === 'report'))
+  })
+}
+
+for (const source of ['measurement', 'link']) {
+  test('[A3 A8] rapid Back and Forward never revives a pending copy from ' + source, async t => {
+    const { page } = await fixture(t, undefined, true)
+    await page.addInitScript(() => Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText: () => new Promise((_resolve, reject) => { window.rejectOld = reject }) }
+    }))
+    await page.goto(homeUrl() + 'r/space?debug=1')
+    await page.locator('#card-0 .img').tap()
+    await page.waitForSelector('[data-photo].visible')
+    if (source === 'link') await page.keyboard.press('c')
+    else {
+      await page.locator('.brief').tap()
+      await page.locator('.diagnostics').getByText('复制', { exact: true }).tap()
+    }
+    await interruptRestore(page)
+    await page.waitForSelector('[data-photo].visible')
+    await afterPaint(page)
+    await page.evaluate(() => window.rejectOld(new Error('obsolete')))
+    await afterPaint(page)
+    assert.equal(await page.locator('dialog[open], .toast').count(), 0)
+    await page.keyboard.press('ArrowDown')
+    await page.waitForSelector('[data-photo].visible[alt="sky1"]')
+  })
+}

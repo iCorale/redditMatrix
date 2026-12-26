@@ -600,10 +600,12 @@ test('a stale toast action or timeout cannot affect a replacement, including one
   const { showToast, currentToast, runToastAction, dismissToast } = await server.ssrLoadModule('/src/store/toast.svelte.ts')
   t.mock.timers.enable({ apis: ['setTimeout'] })
   t.after(dismissToast)
-  showToast('old', { label: 'old', run: () => assert.fail('stale action') }, 100)
+  const withdraw = showToast('old', { label: 'old', run: () => assert.fail('stale action') }, 100)
   const old = currentToast()
   showToast('new', { label: 'next', run: () => showToast('last', undefined, 20) }, 200)
   const next = currentToast()
+  withdraw()
+  assert.equal(currentToast(), next)
   runToastAction(old.id)
   t.mock.timers.tick(100)
   assert.equal(currentToast(), next)
@@ -612,6 +614,26 @@ test('a stale toast action or timeout cannot affect a replacement, including one
   assert.equal(currentToast().message, 'last')
   t.mock.timers.tick(20)
   assert.equal(currentToast(), null)
+})
+
+test('grid hints yield to results and undo actions and expire on leaving the grid', async t => {
+  const { showToast, currentToast, dismissToast, showGridGuide, endGridGuide, runToastAction } =
+    await server.ssrLoadModule('/src/store/toast.svelte.ts')
+  t.after(dismissToast)
+  assert.equal(showGridGuide('jump', 1000), true)
+  endGridGuide()
+  assert.equal(currentToast(), null)
+  let restored = false
+  showToast('removed', { label: 'undo', run: () => { restored = true } })
+  const undo = currentToast()
+  assert.equal(showGridGuide('jump', 1000), false)
+  endGridGuide()
+  assert.equal(currentToast(), undo)
+  runToastAction(undo.id)
+  assert.ok(restored)
+  showToast('failure')
+  assert.equal(showGridGuide('jump', 1000), false)
+  assert.equal(currentToast().message, 'failure')
 })
 
 test('early preference edits merge with persisted fields and leave unchanged snapshots alone', async t => {
@@ -895,4 +917,30 @@ test('a delayed collision is repaired once, even if the first verification read 
   await value.sync({ oldValue: writes[0], newValue: '["older"]' })
   assert.deepEqual(value.current, ['latest'])
   assert.equal(writes.length, 2)
+})
+
+test('a passive result cannot cancel an undo or extend its deadline', async t => {
+  const { showToast, currentToast, dismissToast, runToastAction, showGridGuide } =
+    await server.ssrLoadModule('/src/store/toast.svelte.ts')
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  t.after(dismissToast)
+  const undo = { label: 'undo', run: () => assert.fail('undo expired') }
+  showToast('cleared', undo, 4000)
+  const id = currentToast().id
+  t.mock.timers.tick(3000)
+  const stale = showToast('copied', undefined, 1500)
+  assert.equal(currentToast().action, undo)
+  assert.equal(currentToast().result, 'copied')
+  showToast('failed', undefined, 2000)
+  stale()
+  assert.equal(currentToast().result, 'failed')
+  assert.equal(showGridGuide('jump', 500), false)
+  t.mock.timers.tick(999)
+  assert.equal(currentToast().id, id)
+  t.mock.timers.tick(1)
+  runToastAction(id)
+  assert.equal(currentToast().message, 'failed')
+  assert.equal(currentToast().action, undefined)
+  t.mock.timers.tick(1000)
+  assert.equal(currentToast(), null)
 })

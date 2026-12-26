@@ -10,11 +10,10 @@
   let { children }: { children: Snippet } = $props()
   const feed = provideFeedControls()
   const navigation = useNavigation()
-  const searching = $derived(feed.mode === 'search')
   // The toolbar is interactive even before the first page module arrives.
   navigation.beforeNavigate(feed.dismiss)
   navigation.holdLayerBack(() => {
-    if (!feed.modal && feed.mode !== 'selection') return false
+    if (!feed.modal) return false
     feed.dismiss()
     return true
   })
@@ -23,6 +22,6 @@
 <GlassLens />
 <Navbar {children} />
 <ScrollButton />
-{#if !searching}
+{#if feed.mode !== 'search' && feed.mode !== 'viewer'}
   <Toast />
 {/if}

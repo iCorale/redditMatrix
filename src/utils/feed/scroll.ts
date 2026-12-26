@@ -2,31 +2,22 @@ function easeInOutCubic(t: number) {
   return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2
 }
 
-const TAKEOVER_EVENTS = ['wheel', 'touchstart', 'pointerdown', 'keydown', 'popstate']
-
-/** Stops as soon as the user scrolls, touches, or presses a key. */
-export function smoothScrollTo(targetY: number, duration = 450, onComplete?: () => void) {
-  const startY = window.scrollY
-  const diff = targetY - startY
-  const t0 = performance.now()
-  let stopped = false
-  const detach = () => TAKEOVER_EVENTS.forEach((type) => window.removeEventListener(type, stop))
-  const stop = () => {
-    stopped = true
-    detach()
-  }
-  TAKEOVER_EVENTS.forEach((type) => window.addEventListener(type, stop, { passive: true }))
-  const step = (now: number) => {
-    if (stopped) return
-    const progress = Math.min((now - t0) / duration, 1)
-    window.scrollTo(0, startY + diff * easeInOutCubic(progress))
-    if (progress < 1) requestAnimationFrame(step)
-    else {
-      detach()
-      onComplete?.()
+// Grid input invalidates the same session before and during the animation.
+// In particular, the closing swipe's absorbed momentum is not new input.
+export function smoothScrollTo(targetY: number, current: () => boolean, duration = 450) {
+  return new Promise<void>(resolve => {
+    const startY = window.scrollY
+    const diff = targetY - startY
+    const t0 = performance.now()
+    function step(now: number) {
+      if (!current()) return resolve()
+      const progress = Math.max(0, Math.min((now - t0) / duration, 1))
+      window.scrollTo(0, startY + diff * easeInOutCubic(progress))
+      if (progress < 1) requestAnimationFrame(step)
+      else resolve()
     }
-  }
-  requestAnimationFrame(step)
+    requestAnimationFrame(step)
+  })
 }
 
 /**

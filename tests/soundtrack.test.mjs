@@ -491,3 +491,51 @@ for (const event of ['pause', 'waiting']) test('deadline cannot start audio duri
   t.mock.timers.tick(0)
   assert.equal(requests.length, 1)
 })
+
+test('a pause, seek or buffer gap cannot provide the progress used to recover from waiting', t => {
+  const { video, requests } = setup(t, { video: { src: 'https://images.example/tone.mp4', readyState: 2 } })
+  let level
+  t.after(watchPlayback(video, value => { level = value }))
+  const update = () => {
+    video.emit('timeupdate')
+    t.mock.timers.tick(0)
+    return [level, requests.length]
+  }
+  video.emit('waiting')
+  video.readyState = 4
+  for (const state of ['paused', 'seeking']) {
+    video[state] = true
+    video.currentTime++
+    assert.deepEqual(update(), ['blocked', 0])
+    video[state] = false
+    assert.deepEqual(update(), ['blocked', 0])
+  }
+  video.buffered.start = () => 5
+  video.currentTime++
+  assert.deepEqual(update(), ['blocked', 0])
+  video.buffered.start = () => 0
+  assert.deepEqual(update(), ['blocked', 0])
+  video.currentTime += 0.25
+  assert.deepEqual(update(), ['healthy', 1])
+})
+
+test('waiting survives a seek that sends timeupdate after clearing seeking but before seeked', t => {
+  const { video, requests } = setup(t, { video: { src: 'https://images.example/tone.mp4', readyState: 2 } })
+  let level
+  t.after(watchPlayback(video, value => { level = value }))
+  video.emit('waiting')
+  video.seeking = true
+  video.emit('seeking')
+  video.currentTime = 4
+  video.readyState = 4
+  video.seeking = false
+  for (const type of ['timeupdate', 'seeked', 'timeupdate']) {
+    video.emit(type)
+    t.mock.timers.tick(0)
+    assert.deepEqual([level, requests.length], ['blocked', 0], type)
+  }
+  video.currentTime += 0.2
+  video.emit('timeupdate')
+  t.mock.timers.tick(0)
+  assert.deepEqual([level, requests.length], ['healthy', 1])
+})

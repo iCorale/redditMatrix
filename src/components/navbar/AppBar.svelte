@@ -12,7 +12,7 @@
   }
 
   let { mode = 'auto', lead, title, actions, below }: Props = $props()
-  const { jump } = feedControls()
+  const feed = feedControls()
   const TRAVEL = 12
 
   let height = $state(0)
@@ -21,8 +21,10 @@
   let travel = 0
 
   function onScroll() {
+    // A desktop viewer pins the body and temporarily reports zero.
+    if (feed.mode === 'viewer') return
     const y = window.scrollY
-    // Switching between selection and sorting changes the spacer height.
+    // Showing the time range changes the spacer height.
     // Browser scroll anchoring compensates for it without moving the feed.
     const contentY = y - height
     const delta = contentY - lastContentY
@@ -32,7 +34,12 @@
       travel = 0
       return
     }
-    if (jump.status === 'leaping') return
+    // A return after rotation can move up thousands of pixels. Only the
+    // reader's next scroll should reveal the bar over the restored card.
+    if (feed.jump.status === 'leaping' || feed.returning) {
+      travel = 0
+      return
+    }
     if (Math.sign(delta) !== Math.sign(travel)) travel = 0
     travel += delta
     if (travel > TRAVEL) hidden = true
@@ -68,7 +75,7 @@
     top: 0;
     left: env(safe-area-inset-left);
     right: env(safe-area-inset-right);
-    z-index: 600;
+    z-index: var(--layer-header);
     padding-top: env(safe-area-inset-top);
     padding-bottom: 4px;
     &:not(:has(:global(.sorts))) {
@@ -103,13 +110,6 @@
     max-width: 80rem;
     margin: 0 auto;
     box-sizing: border-box;
-  }
-  @media (max-width: 22.5rem) {
-    /* Leave the four 44px buttons intact when the feed gains multi-select. */
-    .row:has(:global([data-select-posts])) {
-      gap: 0;
-      padding-inline: 0;
-    }
   }
   .lead,
   .actions {

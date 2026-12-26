@@ -2,8 +2,13 @@
   import { attention, describeSample, KIND_LABEL, resultLabel } from '@utils/viewer/diagnostics'
   import { records, KEEP, type ViewerDiagnostics } from './measurement.svelte'
   import ReportDialog from './ReportDialog.svelte'
+  import type { ClipboardSession } from './clipboard'
 
-  let { diagnostics, hidden }: { diagnostics: ViewerDiagnostics; hidden: boolean } = $props()
+  let { diagnostics, clipboard, hidden }: {
+    diagnostics: ViewerDiagnostics
+    clipboard: ClipboardSession
+    hidden: boolean
+  } = $props()
   let expanded = $state(false)
   let report = $state(false)
   const live = $derived(diagnostics.live)
@@ -41,14 +46,14 @@
         <p>上下换帖后开始计时</p>
       {/if}
       <footer>
-        <button class="rm-pill" type="button" onclick={() => report = true}>查看报告</button>
+        <button class="rm-pill" type="button" onclick={() => { clipboard.cancel(); report = true }}>查看报告</button>
         <!-- Opening the report invalidates any pending quick-copy result. -->
-        {#if !report}
+        {#if !report && !hidden}
           <!-- Load before the gesture so Safari can copy synchronously. -->
           {#await import('./CopyReport.svelte')}
             <button class="rm-pill" type="button" disabled>准备复制…</button>
           {:then copy}
-            <copy.default {live} />
+            <copy.default {live} {clipboard} />
           {:catch}
             <button class="rm-pill" type="button" disabled>复制不可用</button>
           {/await}
@@ -64,18 +69,27 @@
 
 <style>
   .diagnostics {
-    position: fixed;
-    top: var(--lb-top);
-    left: calc(12px + env(safe-area-inset-left));
-    z-index: 11;
+    position: absolute;
+    top: 0;
+    left: 0;
     font: 13px/1.6 var(--font-sans);
     font-variant-numeric: tabular-nums;
     color: var(--foreground-color);
-    pointer-events: none;
   }
-  /* The speed notice uses the same row, and an open panel would cover it too. */
-  .hidden, :global(.overlay:has(.speed-feedback)) .diagnostics { visibility: hidden; }
-  button { color: inherit; font: inherit; border: 0; min-height: 44px; cursor: pointer; pointer-events: auto; padding: 0; }
+  /* Keep the brief in the toolbar. Only its open panel reserves space
+     next to a notice, so a lone notice stays centred. */
+  .diagnostics:has(section) {
+    position: static;
+    margin-top: calc(-1 * var(--status-offset));
+  }
+  /* Stay out of flow while hidden. WebKit still needs a styled box for
+     glass changes made in another tab while the menu is open. */
+  .diagnostics.hidden, :global(.overlay:has(.speed-feedback)) .diagnostics {
+    visibility: hidden;
+    position: absolute;
+    margin-top: 0;
+  }
+  button { color: inherit; font: inherit; border: 0; min-height: var(--tap); cursor: pointer; pointer-events: auto; padding: 0; }
   .brief { background: none; display: grid; place-items: center; width: 136px; }
   .brief span {
     display: flex;
@@ -89,7 +103,10 @@
     border-radius: 30px;
     white-space: nowrap;
   }
-  .brief:active span { --glass-floor: 80%; }
+  @media (hover: hover) and (pointer: fine) {
+    .brief:hover span { outline: 1px solid var(--glass-line); outline-offset: -1px; }
+  }
+  .brief:active span { --glass-floor: 80%; scale: 0.96; }
   span::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: var(--muted-color); }
   .ready::before { background: var(--status-good); }
   .warn::before { background: var(--status-warn); }
@@ -109,5 +126,21 @@
   @media (max-width: 350px) {
     .brief { font-size: 12px; }
     .brief span { gap: 4px; }
+  }
+  @media (orientation: landscape) and (max-height: 420px) {
+    /* Move the actions beside the readings so they keep full-height taps
+       without covering the title and timeline of a short screen. */
+    section {
+      width: 232px;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 62px;
+    }
+    .live { padding: 5px 8px; line-height: 1.28; }
+    footer {
+      grid-template-columns: 1fr;
+      grid-template-rows: 1fr 1fr;
+      border-top: 0;
+      border-left: 1px solid var(--line-color);
+    }
   }
 </style>
