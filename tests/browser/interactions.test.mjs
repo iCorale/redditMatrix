@@ -71,7 +71,7 @@ test('UX returning from a related community restores the visible card and loaded
   assert.equal(calls.length, 3)
 })
 
-test('UX refresh keeps the old feed until a successful response', async t => {
+test('[A1] UX refresh keeps the old feed until a successful response', async t => {
   let resolve
   const pending = new Promise(done => { resolve = done })
   const { page, calls, open } = await fixture(t, n => n === 1 ? rows(60) : n === 2 ? pending : rows(60, 'new'))
@@ -208,7 +208,7 @@ test('UX multiple selection copies every original, preserving selection when per
   await page.waitForSelector('.check', { state: 'detached' })
 })
 
-test('UX a swipe to a full-screen clip restores controls and the timeline owns the arrow keys', async t => {
+test('[A6] UX a swipe to a full-screen clip restores controls and the timeline owns the arrow keys', async t => {
   const { page, open } = await fixture(t, () => [...rows(1), clip('sample'), ...rows(60, 'moon')], true)
   await page.setViewportSize({ width: 360, height: 640 })
   // Keep the media request pending and supply deterministic metadata without a codec dependency.
@@ -238,7 +238,7 @@ test('UX a swipe to a full-screen clip restores controls and the timeline owns t
   await page.waitForSelector('.overlay', { state: 'detached' })
 })
 
-test('UX rotation preserves the centre and replaces old zoom margins in both directions', async t => {
+test('[A5] UX rotation preserves the centre and replaces old zoom margins in both directions', async t => {
   const { page, open } = await fixture(t)
   const session = await page.context().newCDPSession(page)
   const resize = (width, height) => session.send('Emulation.setDeviceMetricsOverride',
@@ -390,7 +390,7 @@ test('UX reload restores a matching ID even if the photo moved', async t => {
   assert.equal(calls.length, 2)
 })
 
-test('UX returning to a failed page preserves retry gating and the listing cursor', async t => {
+test('[A7 A8] UX returning to a failed page preserves retry gating and the listing cursor', async t => {
   const { page, calls, open } = await fixture(t, n => [rows(2), 502, rows(60, 'moon'), []][n - 1])
   await open()
   await page.locator('.foot').getByText(/加载失败/).waitFor()
@@ -428,7 +428,7 @@ test('a transient storage read failure does not overwrite older visits', async t
 })
 
 for (const interrupted of [false, true]) {
-  test('the viewer can request the next page at the edge after ' + (interrupted ? 'interrupting a refresh' : 'a failed refresh'), async t => {
+  test('[A1 A7] the viewer can request the next page at the edge after ' + (interrupted ? 'interrupting a refresh' : 'a failed refresh'), async t => {
     let finish
     const pending = new Promise(resolve => { finish = resolve })
     const { page, open, calls } = await fixture(t, n => n === 1 ? rows(40) : n === 2 ? pending : [])
@@ -604,7 +604,7 @@ test('UX a cancelled touch on a sort button does not commit or block the next ta
   await page.waitForSelector('[role="tab"]:nth-child(2)[aria-selected=true]')
 })
 
-test('UX landscape keeps every page control clear of the notch and the home indicator', async t => {
+test('[A1] UX landscape keeps every page control clear of the notch and the home indicator', async t => {
   const { page } = await fixture(t, () => rows(40), true)
   const width = 852, height = 393, notch = 59, home = 21
   await page.setViewportSize({ width, height })

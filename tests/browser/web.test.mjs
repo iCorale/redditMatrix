@@ -88,7 +88,7 @@ test('a blocked initial settings read recovers on focus without saving the fallb
   assert.equal(await page.evaluate(() => window.themeWrites), 0)
 })
 
-test('concurrent edits to different fields merge even when both tabs started with the same theme', async t => {
+test('[A8] concurrent edits to different fields merge even when both tabs started with the same theme', async t => {
   const { page } = await fixture(t)
   const other = await page.context().newPage()
   other.setDefaultTimeout(5000)
@@ -119,7 +119,7 @@ test('concurrent edits to different fields merge even when both tabs started wit
     { scheme: 'light', accent: 'sky', customAccent: '' })
 })
 
-test('a repeated retry failure remains actionable and recovery merges a second tab’s accent', async t => {
+test('[A8] a repeated retry failure remains actionable and recovery merges a second tab’s accent', async t => {
   const { page } = await fixture(t)
   const other = await page.context().newPage()
   other.setDefaultTimeout(5000)
@@ -273,7 +273,7 @@ test('full browser storage retains the latest edit and retries it on focus witho
   await page.waitForSelector('html[data-scheme="dark"]')
 })
 
-test('a timed out next page stops the viewer spinner and waits for user input', async t => {
+test('[A7] a timed out next page stops the viewer spinner and waits for user input', async t => {
   const { page, calls, open } = await fixture(t, n => n === 1 ? rows(2) : [])
   await page.addInitScript(() => {
     const schedule = window.setTimeout
@@ -408,7 +408,7 @@ test('keyboard deletion keeps focus on remaining history controls then returns t
   assert.equal(await page.locator('#searchbar:focus').count(), 1)
 })
 
-test('search can clear the field, submit from the button, and undo a full history wipe', async t => {
+test('[A1] search can clear the field, submit from the button, and undo a full history wipe', async t => {
   const { page, open, calls } = await fixture(t, (_, url) => rows(60, url.searchParams.get('q') || 'sky'))
   await page.addInitScript(() => {
     localStorage.setItem('CapacitorStorage.searches', JSON.stringify(['moon', 'stars']))

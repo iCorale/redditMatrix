@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { afterPaint, fixture, homeUrl, rows } from './fixture.mjs'
 
-test('control hit boxes stay fixed during an edge press and slide out', async t => {
+test('[A1] control hit boxes stay fixed during an edge press and slide out', async t => {
   const { page, open, calls } = await fixture(t)
   await page.setViewportSize({ width: 320, height: 680 })
   await open()
@@ -24,7 +24,7 @@ test('control hit boxes stay fixed during an edge press and slide out', async t 
   await page.waitForSelector('[role="tab"]:nth-child(2)[aria-selected=true]')
 })
 
-test('glass indicator follows the last keyboard selection even when motion reverses', async t => {
+test('[A1] glass indicator follows the last keyboard selection even when motion reverses', async t => {
   const { page } = await fixture(t, undefined, true, [], 2)
   await page.setViewportSize({ width: 390, height: 844 })
   await page.emulateMedia({ reducedMotion: 'no-preference' })
@@ -54,7 +54,7 @@ test('glass indicator follows the last keyboard selection even when motion rever
   await aligned(2)
 })
 
-test('higher contrast replaces translucent toolbar and dock with solid surfaces', async t => {
+test('[A1] higher contrast replaces translucent toolbar and dock with solid surfaces', async t => {
   const { page, open } = await fixture(t)
   await open()
   await page.waitForSelector('.refresh-seg')
@@ -177,7 +177,7 @@ test('accent action text remains legible at both ends of each preset gradient', 
   }
 })
 
-test('scrubbing keeps video tools and the time preview in the selected theme', async t => {
+test('[A6] scrubbing keeps video tools and the time preview in the selected theme', async t => {
   const clip = { data: { name: 't3_clock', title: 'Clock', width: 1280, height: 720, url: 'https://images.example/clock.mp4' } }
   const { page, open } = await fixture(t, () => [clip, ...rows(40)], true)
   await page.setViewportSize({ width: 390, height: 844 })
@@ -525,7 +525,7 @@ test('clear glass softens busy navigation more than floating icons in both theme
   }
 })
 
-test('WebKit copies stay blurred but stop bending edges while the feed scrolls', async t => {
+test('[A2] WebKit copies stay blurred but stop bending edges while the feed scrolls', async t => {
   const { page, open } = await fixture(t, undefined, true)
   await page.setViewportSize({ width: 390, height: 844 })
   await open()
@@ -959,7 +959,7 @@ async function smallTaps(page, root) {
   }))
 }
 
-test('phone controls keep 44px taps while floating viewer glass stays at 36px', async t => {
+test('[A5 A6] phone controls keep 44px taps while floating viewer glass stays at 36px', async t => {
   const clip = { data: { name: 't3_size', title: 'Size', width: 1280, height: 720, url: 'https://images.example/size.mp4' } }
   const { page } = await fixture(t, () => [rows(1)[0], clip, ...rows(40, 2)], true)
   await page.setViewportSize({ width: 390, height: 844 })

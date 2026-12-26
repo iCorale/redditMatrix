@@ -22,6 +22,10 @@
     "lint": "eslint --max-warnings=0 src scripts tests vite.config.ts eslint.config.mjs",
     "format:check": "prettier --check package.json tsconfig.json .prettierrc .github/workflows/tests.yml eslint.config.mjs",
     "test:coverage": "c8 --all --include=\"src/**/*.ts\" --reporter=text --reporter=html --reporter=lcovonly --reporter=json-summary pnpm test && node scripts/report-coverage.mjs",
+    "check:scene": "node scripts/check-scenes.mjs",
+    "check:changed": "node scripts/check-scenes.mjs --changed",
+    "check:index": "node --test tests/index.test.mjs tests/scenes.test.mjs",
+    "check:standards": "node scripts/check-standards.mjs",
     "review": "node scripts/review.mjs",
     "report:paths": "MATRIX_BROWSER=chromium node --test tests/browser/paths.mjs",
     "report:ux": "MATRIX_BROWSER=chromium node --test tests/browser/experience.mjs"

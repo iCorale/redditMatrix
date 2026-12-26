@@ -13,7 +13,7 @@ async function setHidden(page, hidden) {
   await afterPaint(page)
 }
 
-test('offline feed waits for a new gesture and a slow retry owns the only request', async t => {
+test('[A7] offline feed waits for a new gesture and a slow retry owns the only request', async t => {
   const { page, open } = await fixture(t)
   const gate = Promise.withResolvers()
   t.after(() => gate.resolve())
@@ -70,7 +70,7 @@ test('hiding releases grid images and restoring keeps the same scroll position',
   assert.equal(calls.length, 1)
 })
 
-test('a touch viewer keeps the original photo centred through rotation and returns to the grid', async t => {
+test('[A3 A5] a touch viewer keeps the original photo centred through rotation and returns to the grid', async t => {
   const { page, open } = await fixture(t, () => rows(60), true)
   await page.setViewportSize({ width: 390, height: 844 })
   await open()
@@ -130,7 +130,7 @@ test('overlapping prefetch windows only retry a refused file when it becomes vis
   assert.equal(await page.evaluate(() => window.refused), 2)
 })
 
-test('a late page at the viewer edge cannot trigger another page while hidden', async t => {
+test('[A7] a late page at the viewer edge cannot trigger another page while hidden', async t => {
   const gate = Promise.withResolvers()
   const { page, open, calls } = await fixture(t, n => {
     if (n === 1) return rows(1)
@@ -153,7 +153,7 @@ test('a late page at the viewer edge cannot trigger another page while hidden', 
   assert.equal(calls[2].searchParams.get('after'), 't3_moon0')
 })
 
-test('a 182 MP touch photo uses a bounded pinch preview and releases detail on zoom out', async t => {
+test('[A5] a 182 MP touch photo uses a bounded pinch preview and releases detail on zoom out', async t => {
   const url = 'https://images.example/huge.jpg'
   const width = 14000, height = 13000
   const { page, open } = await fixture(t, () => [
@@ -215,7 +215,7 @@ function stripedProgressive(width, height, extraScans = false) {
   ]), Buffer.alloc(Math.ceil(blocks / 8)), ...ac, Buffer.from([255, 217])])
 }
 
-test('a diagonal pan without a JPEG row index scans once even with diagnostics off', async t => {
+test('[A5] a diagonal pan without a JPEG row index scans once even with diagnostics off', async t => {
   // 5000 rows × 10 scans exceed the 2 MiB checkpoint budget.
   const width = 1536, height = 40000
   const url = 'https://images.example/tall.jpg'
@@ -324,7 +324,7 @@ test('a 182 MP progressive JPEG resolves its second scan at 1:1 on touch', async
   assert.equal(await page.evaluate(() => window.decodes.released), 1)
 })
 
-test('reversing a diagonal 1:1 pan matches a fresh crop at every pixel', async t => {
+test('[A5] reversing a diagonal 1:1 pan matches a fresh crop at every pixel', async t => {
   const width = 8000, height = 6000
   const url = 'https://images.example/pattern.jpg'
   const { page, open } = await fixture(t, () => [
@@ -360,7 +360,7 @@ test('reversing a diagonal 1:1 pan matches a fresh crop at every pixel', async t
   }
 })
 
-test('EXIF rotation survives JPEG pans with region-only messages', async t => {
+test('[A5] EXIF rotation survives JPEG pans with region-only messages', async t => {
   const url = 'https://images.example/rotated.jpg'
   const { page, open } = await fixture(t, () => [
     { data: { name: 't3_rotated', title: 'rotated', url, width: 6000, height: 8000 } }, ...rows(60)
@@ -439,7 +439,7 @@ test('browser-only touch photos automatically refine in place and reuse the sour
   assert.equal(page.context().pages().length, 1)
 })
 
-test('1:1 on a large PNG resolves single-pixel stripes from the original without a native detail image', async t => {
+test('[A5] 1:1 on a large PNG resolves single-pixel stripes from the original without a native detail image', async t => {
   const width = 8100, height = 4000
   const url = 'https://images.example/striped.png'
   const { page, open } = await fixture(t, () => [

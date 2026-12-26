@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { afterPaint, fixture, rows, searchFor } from './fixture.mjs'
 
-test('virtual cards unmount and keep the selected originals across a long scroll', async t => {
+test('[A2] virtual cards unmount and keep the selected originals across a long scroll', async t => {
   const { page, open } = await fixture(t, n => n === 1 ? rows(400) : [])
   await page.addInitScript(() => {
     Object.defineProperty(navigator, 'clipboard', { value: { async writeText(text) { window.copied = text } } })
@@ -81,7 +81,7 @@ function mockPicture(route, width, height) {
   })
 }
 
-test('virtual jump stays local when learned sizes shrink the page and clamp scrollY', async t => {
+test('[A2 A7] virtual jump stays local when learned sizes shrink the page and clamp scrollY', async t => {
   const { page, calls, open } = await fixture(t, n => n === 1 ? unsizedRows(36) : [])
   await page.route('https://images.example/**', route => mockPicture(route, 1200, 600))
   await open()
@@ -132,7 +132,7 @@ test('virtual resize keeps the same focused card through changes in column count
   }
 })
 
-test('virtual viewer return keeps an unsized target in view after surrounding images load', async t => {
+test('[A3] virtual viewer return keeps an unsized target in view after surrounding images load', async t => {
   const { page, open } = await fixture(t, n => n === 1 ? unsizedRows(120) : [])
   await page.route('https://images.example/**', route => mockPicture(route, 1200, 600))
   await open()
@@ -180,7 +180,7 @@ test('virtual resize keeps a focused card in view midway through a long feed', a
 })
 
 for (const userScroll of [false, true]) {
-  test('virtual late portrait measurements ' + (userScroll ? 'respect a new wheel gesture' : 'keep the return target centred'), async t => {
+  test('[A2] virtual late portrait measurements ' + (userScroll ? 'respect a new wheel gesture' : 'keep the return target centred'), async t => {
     const list = rows(120)
     for (const i of [42, 43]) {
       delete list[i].data.width

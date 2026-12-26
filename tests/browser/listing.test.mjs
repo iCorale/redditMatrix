@@ -71,7 +71,7 @@ test('the top button switches back to a local downward jump', async t => {
   assert.equal(calls.length, 1)
 })
 
-test('community sorts follow Reddit and only Top has a time filter', async t => {
+test('[A1] community sorts follow Reddit and only Top has a time filter', async t => {
   const { page, calls, open } = await fixture(t, () => [])
   await open()
   const empty = page.getByText('这里没有可以显示的图片')
@@ -194,7 +194,7 @@ test('blocked storage does not cause a blank page or prevent changing sort', asy
   assert.equal(calls.at(-1).pathname, '/r/space/new.json')
 })
 
-test('invalid saved preferences recover, IME confirmation does not submit twice', async t => {
+test('[A1] invalid saved preferences recover, IME confirmation does not submit twice', async t => {
   const { page, calls, open } = await fixture(t, (_, url) =>
     rows(60, url.searchParams.has('q') ? 'result' : 'sky'))
   await page.addInitScript(() => {
@@ -257,7 +257,7 @@ test('history matches are local and clearing the query restores all terms', asyn
   assert.equal(await page.locator('dialog .pick').innerText(), 'stars')
 })
 
-test('home opens only complete subreddit links and preserves the filter after a visit', async t => {
+test('[A1] home opens only complete subreddit links and preserves the filter after a visit', async t => {
   const { page, calls } = await fixture(t)
   await page.goto(homeUrl())
   await page.waitForSelector(homeInput)
@@ -334,7 +334,7 @@ test('recent covers use the first post picture and stay when history is removed'
   assert.deepEqual(await recent(page), ['space', 'cats'])
 })
 
-test('a failed first page can reload from the retry button without treating failure as the end', async t => {
+test('[A1 A7] a failed first page can reload from the retry button without treating failure as the end', async t => {
   const { page, open, calls } = await fixture(t, n => n === 1 ? 502 : rows(60))
   await open()
   await page.getByText('没有读到列表').waitFor()

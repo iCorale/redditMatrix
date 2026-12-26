@@ -54,7 +54,18 @@ try {
   mkdirSync(site)
   writeFileSync(details, '')
   // Independent checks still provide evidence when an earlier check fails.
-  if (only !== 'webkit') for (const script of ['validate', 'lint', 'format:check', 'test:coverage', 'test:scale']) run(script)
+  if (only !== 'webkit') {
+    // On GitHub the checkout is clean. Use the PR base or the previous push tip.
+    const base = process.env.MATRIX_BASE
+    if (process.env.GITHUB_ACTIONS && (!base || /^0+$/.test(base))) {
+      results.push(['check:standards', '跳过（无可比较的提交）', '—'])
+    } else if (process.env.GITHUB_ACTIONS && /^[0-9a-f]{40}$/.test(base) &&
+      spawnSync('git', ['cat-file', '-e', base + '^{commit}']).status !== 0) {
+      // A force push can remove the only ref to the previous tip.
+      results.push(['check:standards', '跳过（找不到基准提交）', '—'])
+    } else run('check:standards', { args: base ? ['--base', base] : [] })
+    for (const script of ['validate', 'lint', 'format:check', 'test:coverage', 'test:scale']) run(script)
+  }
   built = run('build', { args: [site] })
   if (only !== 'webkit') {
     run('report:size', { args: [site], needsSite: true })

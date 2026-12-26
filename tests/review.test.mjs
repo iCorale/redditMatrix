@@ -21,7 +21,11 @@ test('review reports failures, runs independent checks and never reuses an old s
     'commit', '--allow-empty', '-qm', 'fixture'], { cwd, env })
   writeFileSync(join(cwd, 'pnpm'), `#!/bin/sh
 set -eu
-echo "$2 $MATRIX_BROWSER $MATRIX_TEST_BUILD" >> steps
+if [ "$2" = check:standards ]; then
+  echo "$2 $MATRIX_BROWSER $MATRIX_TEST_BUILD $3 $4" >> steps
+else
+  echo "$2 $MATRIX_BROWSER $MATRIX_TEST_BUILD" >> steps
+fi
 if [ "$2" = "$FAIL" ]; then
   if [ "$2" = test:chromium ]; then node --test broken.mjs; fi
   exit 1
@@ -35,10 +39,10 @@ fi
 test('passes', () => {})
 test('closing the viewer', () => { throw Error('2 !== 1') })
 `)
-  function review(fail, only) {
+  function review(fail, only, base = 'HEAD') {
     writeFileSync(summary, '')
     writeFileSync(join(cwd, 'steps'), '')
-    const result = spawnSync(process.execPath, [resolve('scripts/review.mjs')], { cwd, env: { ...env, FAIL: fail, ...only && { MATRIX_REVIEW: only } } })
+    const result = spawnSync(process.execPath, [resolve('scripts/review.mjs')], { cwd, env: { ...env, FAIL: fail, MATRIX_BASE: base, ...only && { MATRIX_REVIEW: only } } })
     assert.equal(result.status, fail ? 1 : 0, result.stderr.toString())
     const report = readFileSync(join(cwd, 'reports/review.md'), 'utf8')
     assert.equal(readFileSync(summary, 'utf8'), report)
@@ -56,6 +60,12 @@ test('closing the viewer', () => { throw Error('2 !== 1') })
   assert.match(partial.output, /^::error title=test:chromium::.*- closing the viewer · `2 !== 1`/m)
   assert.match(failed.output, /^::error title=build::/m)
   const { steps, report } = review('')
+  assert.match(steps, /check:standards .* --base HEAD/)
+  assert.match(review('', 'chromium', '0'.repeat(40)).report, /跳过（无可比较的提交）/)
+  const unavailable = review('', 'chromium', 'f'.repeat(40))
+  assert.match(unavailable.report, /跳过（找不到基准提交）/)
+  assert.doesNotMatch(unavailable.steps, /check:standards/)
+  assert.match(unavailable.steps, /test:chromium/)
   assert.match(report, /measured the fresh build/)
   assert.doesNotMatch(report, /失败的用例/)
   const site = steps.match(/test:portable webkit (.+)/)[1]

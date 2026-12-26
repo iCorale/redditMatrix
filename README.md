@@ -70,6 +70,18 @@ pnpm dev:start
 
 ### 检查与测试
 
+日常开发先从[任务索引](docs/ACCEPTANCE.md#任务索引)找用户动作、决策和代码入口。场景命令用于快速回归，交付范围看[验证流程](docs/ACCEPTANCE.md#运行测试)。
+
+```sh
+pnpm run check:changed                 # 根据工作区改动推荐检查，只列建议
+pnpm run check:scene A7                # 翻页与弱网
+pnpm run check:scene A4 A7 --list      # 预览合并后的用例和内核，去掉 --list 运行
+pnpm run check:index                   # 检查本地文档链接和场景、决策、用例索引
+pnpm run check:standards --base HEAD~1 # 复核上次提交和本地改动中的验收标准变化
+```
+
+场景命令使用与下方跨浏览器回归相同的 Playwright 内核，按所选用例决定需要哪些内核。`check:standards` 与 `check:changed` 省略 `--base` 时从 HEAD 比较。完整审查含索引检查和变更提示，本地可用 `MATRIX_BASE` 指定基准。GitHub 在 Chromium 任务中对比拉取请求的目标提交或推送前的分支头，无基准时明确标为跳过。实际改变验收标准需[独立复核](docs/ACCEPTANCE.md#代码审查)。
+
 ```sh
 pnpm validate
 pnpm run lint

@@ -57,7 +57,7 @@ async function interruptRestore(page, key) {
   }, key)
 }
 
-test('rapid Back and Forward keep both scroll positions when restoration has not painted', async t => {
+test('[A8] rapid Back and Forward keep both scroll positions when restoration has not painted', async t => {
   const { page, calls, open } = await fixture(t, (_, url) =>
     rows(60, url.searchParams.has('q') ? 'moon' : 'sky'))
   await open()
@@ -74,7 +74,7 @@ test('rapid Back and Forward keep both scroll positions when restoration has not
   assert.equal(calls.length, 2)
 })
 
-test('rapid Forward interrupts a viewer close without blanking the photo or retaining grid images', async t => {
+test('[A3 A8] rapid Forward interrupts a viewer close without blanking the photo or retaining grid images', async t => {
   // Leave more than eight screens below the return target so normal paging
   // cannot race the assertion about requests during history traversal.
   const { page, calls, open } = await fixture(t, () => rows(120))
@@ -222,7 +222,7 @@ async function pendingRefresh(t) {
   return { page, calls, finish }
 }
 
-test('a late refresh preserves the focused search draft and its submission', async t => {
+test('[A1] a late refresh preserves the focused search draft and its submission', async t => {
   const { page, calls, finish } = await pendingRefresh(t)
   await page.getByRole('button', { name: '在版块内搜索' }).tap()
   const field = page.locator('#searchbar')
@@ -235,7 +235,7 @@ test('a late refresh preserves the focused search draft and its submission', asy
   assert.deepEqual(calls.map(url => url.searchParams.get('q')), [null, null, 'blue sky'])
 })
 
-test('a late refresh with identical posts preserves selection and the next tap', async t => {
+test('[A1 A4] a late refresh with identical posts preserves selection and the next tap', async t => {
   const { page, finish } = await pendingRefresh(t)
   await page.getByRole('button', { name: '多选' }).tap()
   await page.locator('#card-0 .img').tap()
@@ -247,7 +247,7 @@ test('a late refresh with identical posts preserves selection and the next tap',
   await page.getByRole('button', { name: '取消选择' }).tap()
 })
 
-test('a late refresh cannot replace an open viewer or its current post', async t => {
+test('[A1 A3] a late refresh cannot replace an open viewer or its current post', async t => {
   const { page, calls, finish } = await pendingRefresh(t)
   await page.locator('#card-0 .img').tap()
   await page.waitForSelector('[data-photo].visible[alt="sky0"]')
@@ -363,7 +363,7 @@ test('navigation keeps one pending related request across selection and a search
   assert.deepEqual(calls.map(url => url.searchParams.get('q')), [null, 'moon'])
 })
 
-test('navigation cancels a pending viewer with Escape without leaving a history entry', async t => {
+test('[A3] navigation cancels a pending viewer with Escape without leaving a history entry', async t => {
   const { page, open, calls } = await fixture(t)
   const { finish } = await delayChunk(t, page)
   await open()
@@ -617,7 +617,7 @@ test('navigation discards an early draft when the visit changes before mount', a
   assert.deepEqual(calls.map(url => url.searchParams.get('q')), [null])
 })
 
-test('navigation Back closes search or selection before leaving the feed', async t => {
+test('[A8] navigation Back closes search or selection before leaving the feed', async t => {
   const { page, calls } = await fixture(t)
   await page.goto(homeUrl())
   await page.fill(homeInput, 'space')

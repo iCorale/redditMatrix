@@ -73,7 +73,7 @@ test('touch navigation preserves expanded discovery and a new filter resets it',
   await page.waitForSelector('.more[aria-expanded="false"]')
 })
 
-test('home shows a discover placeholder until the directory arrives or fails', async t => {
+test('[A1] home shows a discover placeholder until the directory arrives or fails', async t => {
   const { page } = await fixture(t)
   let release
   const held = new Promise(resolve => { release = resolve })
@@ -95,7 +95,7 @@ test('home shows a discover placeholder until the directory arrives or fails', a
   await page.waitForFunction(() => document.querySelectorAll('#discover .chip').length === 3)
 })
 
-test('a failed discover directory replaces the placeholder with an error', async t => {
+test('[A1] a failed discover directory replaces the placeholder with an error', async t => {
   const { page } = await fixture(t)
   await page.route(url => url.host === 'theporndude.com', route => route.fulfill({ status: 502 }))
   await page.goto(homeUrl())

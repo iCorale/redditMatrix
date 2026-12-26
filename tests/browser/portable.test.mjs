@@ -6,7 +6,7 @@ import { png } from '../support/png.mjs'
 import { greyJpeg } from '../support/jpeg.mjs'
 import { afterPaint, fixture, homeInput, homeUrl, rows } from './fixture.mjs'
 
-test('failure and repeated pages wait for a gesture, only an empty page ends the feed', async t => {
+test('[A7] failure and repeated pages wait for a gesture, only an empty page ends the feed', async t => {
   const results = [rows(2), 502, rows(2).reverse(), []]
   const { page, calls, open } = await fixture(t, n => results[n - 1])
   await open()
@@ -34,7 +34,7 @@ test('failure and repeated pages wait for a gesture, only an empty page ends the
   assert.equal(calls.length, 4)
 })
 
-test('a pending page shows the lightbox spinner only at the edge, then stops on failure', async t => {
+test('[A7] a pending page shows the lightbox spinner only at the edge, then stops on failure', async t => {
   let finish
   const pending = new Promise(resolve => { finish = resolve })
   const { page, calls, open } = await fixture(t, n => n === 1 ? rows(2) : pending)
@@ -53,7 +53,7 @@ test('a pending page shows the lightbox spinner only at the edge, then stops on 
   assert.equal(calls.length, 2)
 })
 
-test('returning immediately after a tap restores the full card and permits another press', async t => {
+test('[A3] returning immediately after a tap restores the full card and permits another press', async t => {
   const { page, open } = await fixture(t, () => rows(40), true)
   await page.setViewportSize({ width: 390, height: 844 })
   await open()
@@ -92,7 +92,7 @@ test('the keyboard can open, zoom and close a picture without navigating away', 
   assert.equal(await page.evaluate(() => !!history.state?.rmLightbox), false)
 })
 
-test('a jump with insufficient local cards never requests or moves on later arrival', async t => {
+test('[A2 A7] a jump with insufficient local cards never requests or moves on later arrival', async t => {
   let finish
   const pending = new Promise(resolve => { finish = resolve })
   const { page, calls, open } = await fixture(t, n => n === 1 ? rows(1) : pending)
@@ -108,7 +108,7 @@ test('a jump with insufficient local cards never requests or moves on later arri
   assert.equal(calls.length, 2)
 })
 
-test('a late clipboard response never clears a newer selection of the same size', async t => {
+test('[A4] a late clipboard response never clears a newer selection of the same size', async t => {
   const { page, open } = await fixture(t)
   await page.addInitScript(() => {
     Object.defineProperty(navigator, 'clipboard', { value: {
@@ -167,7 +167,7 @@ function colorsAlbum(ids = ['red', 'lime']) {
 }
 
 for (const width of [390, 900]) {
-  test('expanded gallery paints originals in the grid and viewer at ' + width + 'px', async t => {
+  test('[A2 A4] expanded gallery paints originals in the grid and viewer at ' + width + 'px', async t => {
     const album = colorsAlbum()
     const ids = Object.keys(album.data.media_metadata)
     const { page, open } = await fixture(t, () => [album, ...rows(40)], width === 390)
@@ -252,7 +252,7 @@ for (const width of [390, 900]) {
   })
 }
 
-test('repeated long scrolls keep the grid and live image URLs bounded', async t => {
+test('[A2] repeated long scrolls keep the grid and live image URLs bounded', async t => {
   const { page, open, calls } = await fixture(t, n => n === 1 ? rows(2000) : [])
   const context = page.context()
   const cdp = context.browser().browserType().name() === 'chromium' ? await context.newCDPSession(page) : null
@@ -315,7 +315,7 @@ test('repeated long scrolls keep the grid and live image URLs bounded', async t 
   assert.equal(await page.locator('#card-1920').count(), 0)
 })
 
-test('switching sort while preparing a jump leaves the new grid in control', async t => {
+test('[A2] switching sort while preparing a jump leaves the new grid in control', async t => {
   const { page, calls, open } = await fixture(t, (_, url) =>
     rows(80, url.pathname.endsWith('/new.json') ? 'new' : 'sky'))
   await open()
@@ -394,7 +394,7 @@ test('virtual selection changes one card and ignores an earlier copy after resel
   assert.equal(await page.locator('#card-2 .img').getAttribute('aria-pressed'), 'true')
 })
 
-test('swiping through clips keeps sound and speed, including after a rejected autoplay', async t => {
+test('[A6] swiping through clips keeps sound and speed, including after a rejected autoplay', async t => {
   const clips = rows(5).map(({ data }) => ({ data: { ...data, url: data.url.replace('.svg', '.mp4') } }))
   const { page, open } = await fixture(t, () => [...clips, ...rows(60, 'moon')], true)
   await page.setViewportSize({ width: 360, height: 640 })
@@ -533,7 +533,7 @@ test('clean mode hides all video tools without changing playback or the frame', 
   await clean.waitFor()
 })
 
-test('touch holds work beyond a landscape clip and a locked speed survives navigation', async t => {
+test('[A6] touch holds work beyond a landscape clip and a locked speed survives navigation', async t => {
   const clips = rows(3).map(({ data }) => ({ data: { ...data, width: 1920, height: 1080, url: data.url.replace('.svg', '.mp4') } }))
   const { page, open } = await fixture(t, () => [clips[0], clips[1], ...rows(1, 'photo'), clips[2], ...rows(60, 'moon')], true)
   await page.setViewportSize({ width: 360, height: 640 })
@@ -730,7 +730,7 @@ const safari = process.env.MATRIX_BROWSER === 'webkit' && !linux
 
 const audioReady = (page, count = 1) => page.waitForFunction(n => window.readyAudio >= n, count)
 
-for (const sound of [false, true]) test('speed changes never rewind or stall a playing clip, sound=' + sound, async t => {
+for (const sound of [false, true]) test('[A6] speed changes never rewind or stall a playing clip, sound=' + sound, async t => {
   const page = await tonePlayer(t, sound)
   const video = page.locator('video')
   const reach = time => page.waitForFunction(time => document.querySelector('video')?.currentTime > time, time)
@@ -780,7 +780,7 @@ for (const sound of [false, true]) test('speed changes never rewind or stall a p
   assert.equal(await page.evaluate(() => window.audibleWrites), 0, 'Safari changes speed with the audio track off')
 })
 
-test('Safari keeps the soundtrack through pause, a scrub and a loop, and resets it on mute and a locked swipe',
+test('[A6] Safari keeps the soundtrack through pause, a scrub and a loop, and resets it on mute and a locked swipe',
   { skip: !safari }, async t => {
     const page = await tonePlayer(t, true, undefined, true)
     const video = page.locator('video')
@@ -848,7 +848,7 @@ test('Safari keeps the soundtrack through pause, a scrub and a loop, and resets 
     await page.waitForFunction(() => window.contexts[0].state === 'closed')
   })
 
-test('on a slow network every swipe finds the next clips requested before the soundtrack',
+test('[A6] on a slow network every swipe finds the next clips requested before the soundtrack',
   { skip: !safari }, async t => {
     const clips = Array.from({ length: 6 }, (_, i) => ({ data: { name: 't3_slow' + i, title: 'Slow ' + i, width: 160, height: 90, url: `https://images.example/slow${i}.mp4` } }))
     const { page, open } = await fixture(t, () => [...clips, ...rows(40)], true)
@@ -1039,7 +1039,7 @@ async function dragViewer(page, ...points) {
 }
 
 for (const cancel of [false, true]) {
-  test('one-thumb zoom ' + (cancel ? 'releases the next swipe after cancellation' : 'stays on the same post on release'), async t => {
+  test('[A5] one-thumb zoom ' + (cancel ? 'releases the next swipe after cancellation' : 'stays on the same post on release'), async t => {
     const { page, open, calls } = await fixture(t, () => rows(60), true)
     await page.setViewportSize({ width: 390, height: 844 })
     await open()
@@ -1069,7 +1069,7 @@ for (const cancel of [false, true]) {
   })
 }
 
-test('touch journey keeps the home filter, gallery position and feed across Back and Forward', async t => {
+test('[A1 A8] touch journey keeps the home filter, gallery position and feed across Back and Forward', async t => {
   const { page, calls } = await albumFixture(t, true)
   await page.setViewportSize({ width: 390, height: 844 })
   await page.goto(homeUrl())
@@ -1098,7 +1098,7 @@ test('touch journey keeps the home filter, gallery position and feed across Back
   assert.equal(calls.length, 1)
 })
 
-test('collapsed gallery loads one cover, remembers both directions and restores the exact media ID', async t => {
+test('[A4] collapsed gallery loads one cover, remembers both directions and restores the exact media ID', async t => {
   const { page, open, requested, calls } = await albumFixture(t, false,
     () => [...rows(1, 'moon'), colorsAlbum(), ...rows(40)])
   await open()
@@ -1165,7 +1165,7 @@ test('gallery settings persist and multi-select copies the group or a single ori
   assert.equal(await select(1), 'https://i.redd.it/lime.png')
 })
 
-test('touch gallery never retries a failed page horizontally and keeps its cover on close', async t => {
+test('[A4 A7] touch gallery never retries a failed page horizontally and keeps its cover on close', async t => {
   const { page, open, calls } = await albumFixture(t, true, n => n === 1 ? [colorsAlbum()] : n === 2 ? 502 : [])
   await page.setViewportSize({ width: 390, height: 844 })
   await open()
@@ -1185,7 +1185,7 @@ test('touch gallery never retries a failed page horizontally and keeps its cover
   await page.waitForSelector('#card-0 .img:focus')
 })
 
-test('rapid animated swipes commit once each and a slight initial diagonal does not dismiss', async t => {
+test('[A4] rapid animated swipes commit once each and a slight initial diagonal does not dismiss', async t => {
   const { page, open } = await fixture(t, undefined, true)
   await page.setViewportSize({ width: 390, height: 844 })
   await open()
@@ -1274,7 +1274,7 @@ for (const touch of [false, true]) {
   })
 }
 
-test('a late gallery member joins the original card and an existing selection across intervening posts', async t => {
+test('[A4] a late gallery member joins the original card and an existing selection across intervening posts', async t => {
   const late = colorsAlbum()
   late.data.gallery_data.items.push({ media_id: 'blue' })
   late.data.media_metadata.blue = { ...late.data.media_metadata.red,
@@ -1326,7 +1326,7 @@ test('a late gallery member joins the original card and an existing selection ac
 })
 
 for (const expanded of [false, true]) {
-  test('return highlights the ' + (expanded ? 'actual expanded image' : 'collapsed gallery cover') + ' after switching images', async t => {
+  test('[A3 A4] return highlights the ' + (expanded ? 'actual expanded image' : 'collapsed gallery cover') + ' after switching images', async t => {
     const { page, open } = await albumFixture(t)
     if (expanded) await page.addInitScript(() => localStorage.setItem('redditMatrix:gallery-mode', 'expanded'))
     await open()
@@ -1377,7 +1377,7 @@ test('a vertical swipe with an initial sideways movement cannot dismiss the ligh
   await page.waitForSelector('#card-0[data-returned]')
 })
 
-test('a touch viewer keeps the page scrolled, so Safari has no reason to reopen its address bar', async t => {
+test('[A3] a touch viewer keeps the page scrolled, so Safari has no reason to reopen its address bar', async t => {
   const { page, open } = await fixture(t, undefined, true)
   await page.setViewportSize({ width: 390, height: 700 })
   await open()
@@ -1467,7 +1467,7 @@ test('a video without dimensions displays the poster before metadata', async t =
   await checkPixels(page, [{ x: 370, y: 260, rgb: [0, 0, 255] }])
 })
 
-test('after pointer seeking and idle playback arrows return to the viewer', async t => {
+test('[A6] after pointer seeking and idle playback arrows return to the viewer', async t => {
   const clip = { data: { name: 't3_clip', title: 'clip', url: 'https://images.example/clip.mp4' } }
   const { page, open } = await fixture(t, () => [clip, ...rows(40)])
   await page.route('**/clip.mp4', () => {})
@@ -1509,7 +1509,7 @@ test('Escape after mouse zoom leaves the fitted gallery image free of a keyboard
   await page.waitForSelector('#card-0[data-returned]')
 })
 
-test('touch gallery downloads five ahead, decodes two and reverses without duplicate transfers', async t => {
+test('[A4] touch gallery downloads five ahead, decodes two and reverses without duplicate transfers', async t => {
   const ids = ['red', 'lime', 'blue', 'gold', 'orange', 'purple', 'pink', 'cyan', 'navy']
   const { page, open, calls } = await fixture(t, () => [colorsAlbum(ids), ...rows(50)], true)
   await page.setViewportSize({ width: 390, height: 844 })
@@ -1556,7 +1556,7 @@ test('touch gallery downloads five ahead, decodes two and reverses without dupli
   assert.equal(calls.length, 1)
 })
 
-test('the next warmed JPEG reaches 1:1 without a reread under gallery cache pressure', async t => {
+test('[A5] the next warmed JPEG reaches 1:1 without a reread under gallery cache pressure', async t => {
   const ids = ['cover', 'next', 'second', 'third', 'fourth', 'fifth']
   const album = colorsAlbum(ids)
   for (const id of ids) {
@@ -1600,7 +1600,7 @@ test('the next warmed JPEG reaches 1:1 without a reread under gallery cache pres
   assert.equal(next, 1)
 })
 
-test('a promoted gallery neighbour retains its original across consecutive swipes', async t => {
+test('[A4] a promoted gallery neighbour retains its original across consecutive swipes', async t => {
   // Three warmed originals no longer fit in 24 MiB. D starts second in
   // line, then becomes the next photo while B and E compete for space.
   const ids = ['a', 'b', 'c', 'd', 'e']
@@ -1758,7 +1758,7 @@ test('touch viewer starts the next clip while a gallery original is stalled', as
   await page.waitForSelector('video[src$="next.mp4"]')
 })
 
-test('touch video follows the finger, survives cancellation and leaves with its own frame', async t => {
+test('[A6] touch video follows the finger, survives cancellation and leaves with its own frame', async t => {
   const { page, open } = await fixture(t, () => [phoneClip('white'), ...rows(40)], true)
   await page.setViewportSize({ width: 390, height: 844 })
   await page.route('**/white.mp4', route => route.fulfill({ path: 'tests/browser/white.mp4', contentType: 'video/mp4' }))
@@ -1785,7 +1785,7 @@ test('touch video follows the finger, survives cancellation and leaves with its 
   assert.equal(await page.evaluate(() => window.leavingVideo.hasAttribute('src')), false)
 })
 
-test('right drag returns directly from release without parking at the right edge', async t => {
+test('[A3] right drag returns directly from release without parking at the right edge', async t => {
   const { page, open } = await fixture(t, undefined, true)
   await page.setViewportSize({ width: 390, height: 844 })
   await open()
@@ -1846,7 +1846,7 @@ function redgifsClip(slug) {
     url: 'https://www.redgifs.com/watch/' + slug, thumbnail: 'https://images.example/still.svg' } }
 }
 
-test('video taps pause and resume once without hiding the toolbar or the play button', async t => {
+test('[A6] video taps pause and resume once without hiding the toolbar or the play button', async t => {
   const { page, open } = await fixture(t, () => [phoneClip('first'), ...rows(40)], true)
   await page.setViewportSize({ width: 390, height: 844 })
   await page.route('**/*.mp4', route => route.fulfill({ path: 'tests/browser/white.mp4', contentType: 'video/mp4' }))
@@ -1931,7 +1931,7 @@ test('a Redgifs swipe preloads the next resolved file and promotes it without a 
   await page.waitForFunction(() => document.querySelector('.player video')?.src.endsWith('firstgif.mp4'))
 })
 
-test('a failed Redgifs lookup retries quietly, offers a reload and never embeds the swipe-blocking page', async t => {
+test('[A6] a failed Redgifs lookup retries quietly, offers a reload and never embeds the swipe-blocking page', async t => {
   const { page, open } = await fixture(t, () => [redgifsClip('failgif'), redgifsClip('nextgif'), redgifsClip('gonegif'), ...rows(40)], true)
   await page.setViewportSize({ width: 390, height: 844 })
   let failing = true
@@ -2020,7 +2020,7 @@ test('a released photo moves towards its card without browser view transitions',
   await page.waitForSelector('#card-0[data-returned] .img:focus')
 })
 
-test('Forward during a right drag return cancels the old animation and keeps the new viewer', async t => {
+test('[A3 A8] Forward during a right drag return cancels the old animation and keeps the new viewer', async t => {
   const { page, open, calls } = await fixture(t, undefined, true)
   await page.setViewportSize({ width: 390, height: 844 })
   await page.addInitScript(() => Object.defineProperty(document, 'startViewTransition', { value: undefined }))
@@ -2216,7 +2216,7 @@ test('advancing playback with no reported ranges prepares one playable neighbour
   assert.equal(requests.filter(name => name === 'two.mp4').length, 1)
 })
 
-test('a starved current video defers predictions until playback recovers', async t => {
+test('[A6] a starved current video defers predictions until playback recovers', async t => {
   const { page, requests } = await clipSequence(t, () => {
     const original = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'buffered')
     Object.defineProperty(HTMLMediaElement.prototype, 'buffered', {
@@ -2262,7 +2262,7 @@ test('a waiting event releases an unfinished prediction and a late response cann
   assert.ok(!requests.includes('three.mp4'))
 })
 
-test('a mixed album and video round trip preserves the selected image and the returning clip frame', async t => {
+test('[A4 A6] a mixed album and video round trip preserves the selected image and the returning clip frame', async t => {
   const { page, open, calls } = await albumFixture(t, true, () => [colorsAlbum(), phoneClip('white'), ...rows(40)])
   await page.setViewportSize({ width: 390, height: 844 })
   let loads = 0
@@ -2369,7 +2369,7 @@ test('a failed neighbour retries while viewing and is ready before release', asy
   assert.equal(successfulRequests, before)
 })
 
-test('a second swipe takes over a pending prediction even when the middle clip hangs', async t => {
+test('[A6] a second swipe takes over a pending prediction even when the middle clip hangs', async t => {
   const clips = ['one', 'two', 'three'].map(phoneClip)
   const { page, open } = await fixture(t, () => [...clips, ...rows(40)], true)
   await page.setViewportSize({ width: 390, height: 844 })
@@ -2403,7 +2403,7 @@ test('a second swipe takes over a pending prediction even when the middle clip h
   assert.equal(third, 1)
 })
 
-test('an animated video swipe counts visible waiting only after settling and drops stale feedback', async t => {
+test('[A6] an animated video swipe counts visible waiting only after settling and drops stale feedback', async t => {
   const { page, open } = await fixture(t, () => [phoneClip('one'), phoneClip('two'), phoneClip('three'), ...rows(40)], true)
   await page.setViewportSize({ width: 390, height: 844 })
   const gate = Promise.withResolvers()
@@ -2452,7 +2452,7 @@ test('an animated video swipe counts visible waiting only after settling and dro
   assert.equal(await page.locator('.clip-spinner').count(), 0)
 })
 
-test('cancelling a reverse drag preserves the prepared forward player and its request', async t => {
+test('[A4 A6] cancelling a reverse drag preserves the prepared forward player and its request', async t => {
   const { page, requests, playing } = await clipSequence(t, () => {
     const load = HTMLMediaElement.prototype.load
     HTMLMediaElement.prototype.load = function () {
@@ -2504,7 +2504,7 @@ test('photo surfaces survive preview, promotion and a cancelled return', async t
   assert.ok(await preview.evaluate(node => node === document.querySelector('[data-photo]')))
 })
 
-test('mixed feed prepares a video across two photos and promotes it without a second request', async t => {
+test('[A4 A6] mixed feed prepares a video across two photos and promotes it without a second request', async t => {
   const { page, open, calls } = await fixture(t, () => [phoneClip('start'), ...rows(2), phoneClip('target'), ...rows(40, 'end')], true)
   const requests = []
   await page.addInitScript(() => {
@@ -2533,7 +2533,7 @@ test('mixed feed prepares a video across two photos and promotes it without a se
   assert.equal(calls.length, 1)
 })
 
-test('a delayed video cover survives release and stays above decoded data until presentation', async t => {
+test('[A6] a delayed video cover survives release and stays above decoded data until presentation', async t => {
   const next = phoneClip('next')
   next.data.thumbnail = 'https://images.example/delayed.svg'
   const { page, open } = await fixture(t, () => [phoneClip('first'), next, ...rows(40)], true)
@@ -2589,7 +2589,7 @@ test('a delayed video cover survives release and stays above decoded data until 
   await checkPixels(page, [{ x: 80, y: 422, rgb: [255, 255, 255] }])
 })
 
-test('late frames cannot clear a newer cover or block a healthy prediction', async t => {
+test('[A6] late frames cannot clear a newer cover or block a healthy prediction', async t => {
   const clips = [phoneClip('first'), phoneClip('next'), ...rows(40)]
   const { page, open } = await fixture(t, () => clips, true)
   await page.addInitScript(() => {
@@ -2718,7 +2718,7 @@ test('?debug=1 measures a video switch for the tab without media identifiers', a
   assert.equal(await page.locator('.diagnostics').count(), 0)
 })
 
-test('the feed controls measurement for the current tab across navigation and reload', async t => {
+test('[A1] the feed controls measurement for the current tab across navigation and reload', async t => {
   const { page, open } = await fixture(t, () => [phoneClip('first'), phoneClip('next'), ...rows(40)], true)
   await page.route('**/*.mp4', route => route.fulfill({ path: 'tests/browser/white.mp4', contentType: 'video/mp4' }))
   const launch = page.getByRole('button', { name: '换帖测量' })
@@ -3188,7 +3188,7 @@ test('photo and video lightboxes keep the same post information layout', async t
   assert.equal(await page.locator('.caption .counter').innerText(), photoInfo.counter)
 })
 
-test('measurement stays compact, isolates report input and survives closing the viewer', async t => {
+test('[A1] measurement stays compact, isolates report input and survives closing the viewer', async t => {
   const { page, calls, open } = await fixture(t, () => rows(60), true)
   await page.setViewportSize({ width: 320, height: 568 })
   await open()
@@ -3307,7 +3307,7 @@ test('measurement records a video file error before the first frame without fail
   assert.match(await report.locator('summary').last().innerText(), /失败/)
 })
 
-test('ordinary lightbox skips measurement code and the first measured switch precedes report loading', async t => {
+test('[A1] ordinary lightbox skips measurement code and the first measured switch precedes report loading', async t => {
   const { page, open } = await fixture(t, undefined, true)
   const scripts = []
   page.on('request', request => {

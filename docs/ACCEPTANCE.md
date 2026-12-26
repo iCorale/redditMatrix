@@ -1,6 +1,21 @@
 # 验收与审查
 
-日常改动从场景表选受影响的行，走通主路径，再试右边的中断情况。能自动测的以测试为准，这里只写入口和需要人看的部分。行为规定见[交互约定](UX.md)。
+日常改动先按用户动作选场景，走通主路径，再试中断或反向操作。跨场景时合并验证。行为规定见[交互约定](UX.md)。
+
+## 任务索引
+
+点击场景看用户预期，按编号在[决策记录](DECISIONS.md)查依据。代码链接给出排查起点，实际影响可能跨模块。执行 `pnpm run check:scene A4 A7 --list` 查看对应测试和内核，去掉 `--list` 运行。检查与发布通看 D20、D25，控件另看[设计规范](DESIGN.md)。
+
+| 场景 | 相关决策 | 主要代码入口 |
+| --- | --- | --- |
+| [A1 首页与搜索](UX.md#a1-首页排序搜索和刷新) | D08、D11、D15、D17、D18、D21、D22、D23、D30 | [首页](../src/pages/index.svelte)、[版块与刷新](../src/pages/r/%5Bsubreddit%5D.svelte)、[搜索](../src/utils/search.ts)、[外观](../src/pages/settings.svelte)、[测量](../src/store/diagnostics.svelte.ts) |
+| [A2 滚动与跳跃](UX.md#a2-滚动与跳跃) | D01、D04、D09、D12、D16、D21、D22、D30 | [网格](../src/components/Grid.svelte)、[布局](../src/utils/photo/window.ts)、[滚动](../src/utils/feed/scroll.ts)、[跳跃](../src/store/jump.svelte.ts) |
+| [A3 灯箱进出](UX.md#a3-打开与关闭灯箱) | D05、D06、D13、D14、D29、D30 | [会话](../src/components/lightbox/session.svelte.ts)、[灯箱](../src/components/Lightbox.svelte)、[返回](../src/utils/feed/return.ts) |
+| [A4 图集与换帖](UX.md#a4-图集与换帖) | D05、D09、D12、D13、D14、D16、D26、D30 | [换帖](../src/utils/viewer/pager.svelte.ts)、[手势](../src/utils/viewer/touch.svelte.ts)、[帖子](../src/utils/viewer/posts.ts)、[多选](../src/store/selection.ts) |
+| [A5 原图与缩放](UX.md#a5-原图与缩放) | D01、D02、D12、D14、D24、D30 | [缩放](../src/utils/viewer/photoZoom.svelte.ts)、[绘制](../src/components/PhotoDetail.svelte)、[解码](../src/utils/photo/decode.ts) |
+| [A6 视频与输入焦点](UX.md#a6-视频与输入焦点) | D07、D12、D13、D21、D22、D24、D26、D27、D28、D30、D31 | [播放](../src/components/VideoPlayer.svelte)、[进度](../src/components/VideoTimeline.svelte)、[调度](../src/utils/viewer/mediaScheduler.ts)、[声音](../src/utils/viewer/soundtrack.ts) |
+| [A7 翻页与弱网](UX.md#a7-翻页与弱网) | D03、D04、D15、D18 | [请求](../src/store/listing.svelte.ts)、[翻页](../src/utils/feed/paging.ts)、[重试](../src/utils/feed/retry.ts) |
+| [A8 返回与恢复](UX.md#a8-前进后退与恢复) | D06、D08、D09、D10、D17、D19 | [历史](../src/utils/history.ts)、[访问](../src/store/visits.ts)、[存储](../src/store/persistence.ts) |
 
 ## 场景表
 
@@ -21,21 +36,31 @@
 
 | 时机 | 跑什么 |
 | --- | --- |
-| 平时改动 | 单元测试，加场景表里相关的 WebKit 用例 |
+| 开发中 | 复现用例和 `pnpm run check:scene A7` 等相关场景 |
+| 日常交付 | `pnpm validate`、`pnpm run lint`、`pnpm run format:check`、`pnpm test`，补跑受影响的浏览器用例并看 `pnpm run check:standards` |
 | 部署 | `pnpm run deploy` 自带检查，每个浏览器用例跑一次，不用先跑审查 |
 | 推送到 GitHub | Linux 跑 Chromium，macOS 跑 WebKit |
-| 每周或较大改动 | `pnpm run review`，两个浏览器全跑，长滚动 10 轮 |
+| 每周、较大或高风险改动 | `pnpm run review`，两个内核按现有分组运行，长滚动 10 轮。较大或高风险改动另做[独立复核](#代码审查) |
 
 先记录改前的表现，修复后用同一操作重跑，同时核对请求次数和资源等副作用。延迟用模拟响应控制，少用固定等待。
 
 ```sh
-# 只跑相关用例，默认使用临时构建
+# 从当前改动获得建议，也可用 --base HEAD~1 计入上次提交
+pnpm run check:changed
+
+# 图集末帖翻页失败后横滑再上滑，跨两个场景
+pnpm run check:scene A4 A7
+
+# 精确复现时仍可按名称单跑
 MATRIX_BROWSER=webkit node --test --test-name-pattern='touch journey|touch gallery' tests/browser/portable.test.mjs
 
 # 完整自动检查
 pnpm run review
 ```
 
+- 场景命令跑相关单元测试文件和带标签的浏览器用例，共用一次新构建。跨场景取并集。按发布分组，`test:portable` 用 WebKit，依赖 Chrome 调试协议等 `test:rest` 文件用 Chromium。用 `--list` 预览，参数化测试列公共前缀。未指定场景、未知编号、某个场景没有匹配或没有通过的浏览器用例都会失败。
+- 场景是快速抽查。对照实际改动补跑未带标签的测试和真机路径。把值得常跑的回归用例加入快速检查时，在浏览器用例名前加 `[A7] ` 或 `[A4 A7] `。单元文件和路径推荐在[场景配置](../scripts/scenes.mjs)维护。全量检查和发布仍包括未带标签的用例。
+- `check:changed` 按路径推荐场景，另列改过的测试文件和适用内核。它和 `check:standards` 默认以 HEAD 为基准，也可指定 `--base REF`。两者都包含暂存、未暂存及未忽略的新文件。已暂存的文件又被修改时，另查暂存版本。实际测试始终运行工作区版本。
 - 沿用已有构建时，确认 `MATRIX_TEST_BUILD` 指向本次源码的产物。
 - 用例只在 GitHub Actions 或发布时失败，本机却通过，多半是机器慢。先看摘要里的“失败的用例”，再加 `MATRIX_JANK=30` 重跑它，让每帧多占 30 毫秒。单纯占满 CPU 重现不了。
 - 断言不要依赖机器快慢：等确定的状态，不要趁动画或延时没结束去检查。
@@ -105,12 +130,17 @@ pnpm run review
 
 ## 代码审查
 
-较大的改动在提交前另做一次，自动检查通过不等于审查过代码。
+较大改动、跨模块高风险改动（如媒体调度、手势接管、存储迁移、发布流程）和验收标准变化在交付前独立复核。自动检查通过不等于审查过代码。
 
-- **独立审查。** 让没参与实现的人或 Agent 看完整改动，只给范围和预期，不透露已有结论。
-- **先复现再修。** 在 Chromium 和 WebKit 上逐条验证，并对照改前的构建，分清新问题和旧问题。
-- **新测试要先失败。** 失败原因必须就是要修的问题。
-- **故意改坏一行。** 确认测试能发现。检查截图像素或实际位置，不只看样式计算值。
-- **交替测性能。** 新旧构建在同一台机器上轮流跑。WebKit 不支持 `longtask`，结果为 0 不代表流畅，改看帧间隔。
+- **独立审查。** 让没参与实现的人或 Agent 看完整改动，包括新文件。只给范围和预期，不透露已有结论。先独立核对行为和回归风险，再对照变更提示。按影响列出位置、复现条件、缺少的证据，修复后复测。没有独立审查条件时如实标明。
+- **验收标准。** `pnpm run check:standards` 提示测试删除或改名、标签移除、断言和浏览器验证条件变化、新增跳过或限定运行、预算与基线、约定和检查流程变动。浏览器检查包括像素采样和常用的状态等待。自定义封装、数值含义和等待的用途仍要看差异。命中只提示，脚本执行错误会失败。
+- **按影响复核。** 实际改变产品约定或验收标准时，核对依据、授权和替代验证。纯文字校对、等价的选择器更新、正常新增测试本身无需额外审批。
+- **先复现再修。** 可复现缺陷的回归测试要在改前因该问题失败、改后通过。浏览器交互在支持的内核上逐条验证，跨内核路径对照 Chromium 和 WebKit。文档与工具用相应的索引检查、命令和反例验证。
+- **验证关键断言。** 对新增或重写的关键保护，在临时样例里故意引入对应错误，确认测试能发现。涉及画面时检查截图像素或实际位置，不只看样式计算值。
+- **比较性能时**在同一台机器上轮流跑新旧构建。WebKit 不支持 `longtask`，结果为 0 不代表流畅，改看帧间隔。
 
-结论写进对应文档和测试，这里只留方法。
+## 经验归档
+
+在原位置更新一次，避免复制同一条规则。可复现缺陷留回归测试，只能在真机判断的现象留在[人工检查](#需要人看的部分)。用户选择写入 [UX](UX.md) 和行为测试，值得保留的取舍、失败依据和重评条件写入[原决策](DECISIONS.md#如何更新)。模块职责变化更新[架构](ARCHITECTURE.md)，可重复测量的方法更新[基线](BASELINE.md)。普通重构用提交说明，局部原因用注释，反复出现的工程错误优先补自动检查。
+
+改动索引、文档标题或测试名称后跑 `pnpm run check:index`。它检查本地 Markdown 链接和标题、场景与决策编号的双向关联、[推荐用例](#运行测试)前缀以及场景选测入口。新增决策时，把编号填到每个相关场景里。覆盖全部场景的决定可只在任务索引表前写一次。
