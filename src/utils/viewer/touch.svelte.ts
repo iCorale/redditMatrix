@@ -139,7 +139,7 @@ export function createViewerTouch(view: TouchView, zoom: ReturnType<typeof creat
     }, 320)
   }
 
-  function swipeStart(event: TouchEvent) {
+  function swipeStart(event: TouchEvent, dismissingMenu = false) {
     if (pager.moving) interrupt()
     const target = event.target
     const control = isViewerControl(target)
@@ -159,7 +159,7 @@ export function createViewerTouch(view: TouchView, zoom: ReturnType<typeof creat
     touchMoved = false
     swipeBlocked = isZoomed || control
     // The video gesture layer handles its own taps. Keep vertical swipes here.
-    tapBlocked = control || (target instanceof Element && !!target.closest('.player, .video-gestures'))
+    tapBlocked = dismissingMenu || control || (target instanceof Element && !!target.closest('.player, .video-gestures'))
     const secondTap =
       followable && imgLoaded && !tapBlocked &&
       isDoubleTap(lastTap, touch.clientX, touch.clientY, event.timeStamp)

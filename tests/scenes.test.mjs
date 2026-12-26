@@ -63,3 +63,14 @@ test('the CLI lists matched names without starting browsers and rejects empty or
     assert.equal(cli(...args).status, 1)
   }
 })
+
+test('lightbox modules recommend their interaction and lifecycle scenarios', () => {
+  for (const [file, expected] of [
+    ['ViewerToolbar.svelte', ['A1', 'A3', 'A4', 'A5', 'A6', 'A7']],
+    ['openingInput.ts', ['A2', 'A3', 'A8']],
+    ['videoStage.svelte.ts', ['A3', 'A4', 'A6']],
+    ['videoLookup.svelte.ts', ['A3', 'A4', 'A6', 'A8']],
+    ['diagnosticTools.ts', ['A1', 'A3', 'A4', 'A5', 'A6']],
+    ['photoStage.svelte.ts', ['A3', 'A4', 'A5', 'A8']]
+  ]) assert.deepEqual(recommend(['src/components/lightbox/' + file]).ids, expected, file)
+})

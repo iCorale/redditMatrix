@@ -104,7 +104,9 @@
 
   async function toggleRelated(event: MouseEvent) {
     open = !open
-    if (!open || event.detail !== 0) return
+    if (!open) return
+    feed.cancelPendingViewer()
+    if (event.detail !== 0) return
     await tick()
     if (open) row?.querySelector('button')?.focus({ preventScroll: true })
   }

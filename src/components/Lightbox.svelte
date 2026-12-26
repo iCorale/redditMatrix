@@ -1,31 +1,17 @@
 <script lang="ts">
-  import { lens } from '@components/GlassLens.svelte'
-  import { onDestroy, onMount, untrack } from 'svelte'
+  import { onDestroy, onMount } from 'svelte'
   import { on } from 'svelte/events'
-  import { SvelteMap } from 'svelte/reactivity'
 
-  import Close from '~icons/mdi/close'
-  import ChevronLeft from '~icons/mdi/chevron-left'
-  import Reddit from '~icons/mdi/reddit'
-  import ShareVariant from '~icons/mdi/share-variant-outline'
-  import LinkVariant from '~icons/mdi/link-variant'
-  import MagnifyPlus from '~icons/mdi/magnify-plus-outline'
-  import MagnifyMinus from '~icons/mdi/magnify-minus-outline'
   import Lock from '~icons/mdi/lock'
-  import VolumeOff from '~icons/mdi/volume-off'
-  import VolumeHigh from '~icons/mdi/volume-high'
-  import DotsHorizontal from '~icons/mdi/dots-horizontal'
+  import ViewerToolbar, { playbackActions } from './lightbox/ViewerToolbar.svelte'
   import Caption from './lightbox/Caption.svelte'
   import Navigation from './lightbox/Navigation.svelte'
   import { createViewerHints } from './lightbox/hints.svelte'
   import { SOUND_KEY, type AudioSession } from '@utils/viewer/audioSession'
   import { safari } from '@utils/viewer/playbackRate'
-  import type { SampleKind } from '@utils/viewer/diagnostics'
-  import type { Post } from '@utils/feed/model'
   import { createMediaScheduler } from '@utils/viewer/mediaScheduler'
-  import { clipFrame, type ClipFrame } from '@utils/viewer/preload'
-
-  import { getRedgifsMedia, peekRedgifsMedia, redgifsLookupTimes, redgifsSlug, sharpCover } from '@utils/api'
+  import { createVideoStage } from './lightbox/videoStage.svelte'
+  import { createVideoLookup } from './lightbox/videoLookup.svelte'
   import { advance, mediaWindow, type Travel } from '@utils/viewer/window'
   import { guardMediaTouch, releaseImage } from '@utils/actions'
   import { readPreference, writePreference } from '@utils/preferences'
@@ -40,11 +26,10 @@
   import { lockViewer } from '@utils/viewer/modal'
   import { createPhotoZoom } from '@utils/viewer/photoZoom.svelte'
   import { fittedPhoto } from '@utils/viewer/zoom'
-  import { videoSource } from '@utils/videoSource'
-  import { drawOverview, type PhotoSurface } from '@utils/photo/browser'
-  import { displaySurface, type ImagePhoto } from '@utils/photo/surface'
+  import { drawOverview } from '@utils/photo/browser'
+  import { createPhotoStage } from './lightbox/photoStage.svelte'
   import { PHOTO_PRIORITY } from '@utils/photo/grid'
-  import { watchPhoto, retryPhoto, photoDisplayError, photoTrace, restrictFullDecode, type Photo } from '@utils/photo/photos'
+  import { watchPhoto, retryPhoto, photoDisplayError, restrictFullDecode, type Photo } from '@utils/photo/photos'
   import PhotoDetail from './PhotoDetail.svelte'
   import type { ClipboardSession } from './lightbox/clipboard'
 
@@ -64,7 +49,7 @@
   }
 
   let {
-    clipboard, audio, tools: providedTools, catalog, opened, offset, currentIndex, onindexchange,
+    clipboard, audio, tools, catalog, opened, offset, currentIndex, onindexchange,
     phase, busy, onedge, onclose
   }: Props = $props()
 
@@ -86,10 +71,9 @@
   const videoError = $derived(player?.status.failed ?? false)
   const url = $derived(current?.fullUrl ?? current?.url ?? '')
   const title = $derived(current?.title ?? '')
-  // Appending posts during a drag must not reset the active video.
   const embedUrl = $derived(current?.embedUrl ?? '')
-  const videoPostId = $derived(embedUrl ? current?.id : null)
-  const directVideo = $derived(videoPostId ? videoSource(embedUrl) : null)
+  const lookup = createVideoLookup(() => current)
+  const { playback, failed: lookupFailed, videoUrl, posterUrl } = $derived(lookup)
   const photoStore = $derived(watchPhoto(embedUrl ? '' : url, PHOTO_PRIORITY.lightbox))
   const photo = $derived($photoStore)
   const large = $derived(photo?.kind === 'large' || photo?.kind === 'browser' ? photo : undefined)
@@ -97,20 +81,14 @@
   let detailView = $state.raw<ReturnType<typeof PhotoDetail>>()
   let detailFailed = $state(false)
   let pageVisible = $state(!document.hidden)
-  const boxes = new SvelteMap<string, HTMLDivElement>()
-  const surfaces = new SvelteMap<string, { node: PhotoSurface; loaded: boolean }>()
-  const photoBox = $derived(boxes.get(current?.id))
-  const surface = $derived(surfaces.get(current?.id))
+  const photos = createPhotoStage(photoDisplayError)
+  const { trackBox, trackImage, mountImage } = photos
+  const photoBox = $derived(photos.box(current?.id))
+  const surface = $derived(photos.surface(current?.id))
   const imgEl = $derived(surface?.node)
   const imgLoaded = $derived(!!surface?.loaded)
   const shareUrl = $derived(embedUrl ? embedUrl.replace('/ifr/', '/watch/') : url)
   const postUrl = $derived(current ? `https://www.reddit.com${current.permalink || `/comments/${current.postName.replace(/^t3_/, '')}/`}` : '')
-  // Only an explicit deletion is final. A poster-only response can be retried.
-  let playback = $state<'loading' | 'video' | 'failed' | 'unavailable' | 'gone'>('loading')
-  const lookupFailed = $derived(playback === 'failed' || playback === 'unavailable' || playback === 'gone')
-  let playbackSlug = ''
-  let videoUrl = $state('')
-  let posterUrl = $state('')
   const KEYS_HINT_KEY = 'redditMatrix:hint:lightbox-keys-v2'
   const TOUCH_HINT_KEY = 'redditMatrix:hint:lightbox-touch-v2'
   const VIDEO_KEYS_HINT_KEY = 'redditMatrix:hint:lightbox-video-keys'
@@ -170,40 +148,6 @@
     if (!done) onedge()
   }
 
-  // A failed lookup is retried once without feedback. The embedded Redgifs
-  // page is never used: it takes every touch and swiping stops working.
-  let lookupRun = 0
-  let lookupTimer: ReturnType<typeof setTimeout> | undefined
-  onDestroy(() => clearTimeout(lookupTimer))
-  function stopLookup() {
-    lookupRun++
-    clearTimeout(lookupTimer)
-  }
-  function syncPlayback(slug: string, retried = false) {
-    stopLookup()
-    const run = lookupRun
-    const known = peekRedgifsMedia(slug)
-    posterUrl = known?.poster || sharpCover(url)
-    videoUrl = known?.video ?? ''
-    if (known?.video || known?.gone) {
-      playback = known.video ? 'video' : 'gone'
-      return
-    }
-    playback = 'loading'
-    getRedgifsMedia(slug, true).then((result) => {
-      if (run !== lookupRun || redgifsSlug(posts[currentIndex]?.embedUrl || '') !== slug) return
-      if (result && result.poster) posterUrl = result.poster
-      if (result && (result.video || result.gone)) {
-        videoUrl = result.video
-        playback = result.video ? 'video' : 'gone'
-      } else if (!retried) {
-        lookupTimer = setTimeout(() => { if (run === lookupRun) syncPlayback(slug, true) }, 1000)
-      } else {
-        playback = result ? 'unavailable' : 'failed'
-      }
-    })
-  }
-
   let ignoreClickUntil = 0
   let viewW = $state(0)
   let viewH = $state(0)
@@ -217,64 +161,50 @@
     ignoreClickUntil = performance.now() + 400
   }
 
+  // A pointer press may last longer than the gesture click guard. A new
+  // press always starts fresh, including a second tap on the same pixel.
+  let dismissedMenu = false
+  function pointerDown(event: PointerEvent) {
+    ignoreClickUntil = 0
+    dismissedMenu = event.pointerType !== 'touch' && controls.press(event.target)
+    if (dismissedMenu) event.stopPropagation()
+  }
+
+  function touchDown(event: TouchEvent) {
+    dismissedMenu = controls.press(event.target)
+    if (!dismissedMenu) return
+    // Intercept before the video's hold/tap recognizer. Let move and end
+    // reach the pager so dragging from the same spot can still change posts.
+    if (event.cancelable) event.preventDefault()
+    event.stopPropagation()
+    swipeStart(event, true)
+  }
+
   function swallowClick(event: MouseEvent) {
-    if (performance.now() >= ignoreClickUntil || event.detail === 0) return
+    if (event.detail === 0 || (!dismissedMenu && performance.now() >= ignoreClickUntil)) return
+    dismissedMenu = false
     ignoreClickUntil = 0
     event.preventDefault()
     event.stopPropagation()
   }
 
-  $effect.pre(() => {
-    const slug = embedUrl && !directVideo ? redgifsSlug(embedUrl) : ''
-    if (directVideo) {
-      stopLookup()
-      playbackSlug = ''
-      posterUrl = url
-      videoUrl = directVideo
-      playback = 'video'
-    } else if (!embedUrl) {
-      stopLookup()
-      playbackSlug = ''
-      playback = 'loading'
-    } else if (slug !== playbackSlug) {
-      playbackSlug = slug
-      syncPlayback(slug)
-    }
-  })
-
   function go(index: number, animateVideo: boolean) {
     const previous = currentIndex
     const previousPost = postIndex
-    const wasReady = player?.status.ready
+    const wasReady = !!player?.status.ready
     // A closing session can reject a move. Its keyed image then stays
     // mounted and will never fire another load event.
     if (!onindexchange(index)) return false
     if (catalog.postOf[index] !== previousPost) hints.leavePost()
     const leaving = posts[previous]
     const target = posts[index]
-    const transfer = scheduler.take(target.id, !!player && soundOn && !wasReady && !promoted)
+    const transfer = stage.switchTo(leaving, target, animateVideo, wasReady, scheduler.take)
     const video = !!target.embedUrl
-    const prepared = video ? !!transfer && transfer.readyState >= 2 : !!surfaces.get(target.id)?.loaded
+    const prepared = video ? !!transfer && transfer.readyState >= 2 : !!photos.surface(target.id)?.loaded
     if (import.meta.env.DEV || diagnostics) handoff = { id: target.id, at: performance.now(), prepared, video }
-    // Keep the previously authorized element available for Safari. Its
-    // source is released by VideoPlayer as soon as we promote the new one.
-    if (!transfer || !soundOn) soundFallback = undefined
-    else if (!soundFallback || wasReady) soundFallback = player?.surface()
-    const animate = leaving.embedUrl && animateVideo
-    const keepSurface = animate && !soundFallback && player && player.surface().readyState >= 2 && (!target.embedUrl || transfer)
-    departing = keepSurface ? player?.releaseSurface() : undefined
-    if (departing) activeSlot = 1 - activeSlot
-    outgoing = animate && !departing ? clipFrame(leaving.id, player?.surface()) ?? incoming : undefined
-    // Capture before changing promoted, which also changes player.surface().
-    const previousFrame = returning
-    returning = leaving.embedUrl ? outgoing ?? clipFrame(leaving.id, player?.surface()) : undefined
-    if (transfer || !player || !soundOn || !target.embedUrl) promoted = transfer
-    incoming = warmed?.id === target.id ? warmed : previousFrame?.id === target.id ? previousFrame : undefined
-    diagnostics?.begin(target.id, {
-      kind: sampleKind(target), prepared, node: transfer, ...videoHandover(target),
-      visible: video ? !!incoming || paintedPoster(target.id) : prepared,
-      photo: video ? undefined : photoTrace(target.fullUrl ?? target.url)
-    })
+    if (tools && diagnostics) diagnostics.begin(target.id, tools.handover(target, {
+      prepared, node: transfer, visible: video ? !!incoming || paintedPoster(target.id) : prepared
+    }))
     travel = advance(travel, previous, index, catalog.postOf[index] - previousPost)
     controls.changed(video)
     zoomOut()
@@ -341,51 +271,35 @@
     zoomIn, zoomOut, toggleZoom, photoKeydown, resizeMedia,
     panStart, panMove, panEnd, onPanScroll
   } = zoom
-  const {
-    isZoomed, originalSize, zoomReturnsToFit, canStepZoom, zoomTitle
-  } = $derived(zoom.levels)
+  const isZoomed = $derived(zoom.levels.isZoomed)
 
   const touch = createViewerTouch(view, zoom)
   const { pager, swipeStart, swipeMove, swipeEnd, cancelTouch } = touch
 
-  let departing = $state.raw<HTMLVideoElement>()
   const exitOffset = $derived(-travel.posts * viewH)
-  // Keep the outgoing video in its original host. Reattaching a visible
-  // paused video during the slide can restart its download in WebKit.
   const hosts: HTMLDivElement[] = []
-  let activeSlot = $state(0)
   const nativeVideo = $derived(!!embedUrl && !lookupFailed)
+  const waitingVideo = $derived(nativeVideo && !videoError && !player?.status.ready)
+  const stage = createVideoStage({
+    get id() { return current.id },
+    get player() { return player },
+    get sound() { return soundOn },
+    get entering() { return pager.entering },
+    get waiting() { return waitingVideo },
+    get failed() { return videoError },
+    revealed(id) { diagnostics?.mark(id, 'revealed') }
+  })
+  const { slot: activeSlot, departing, promoted, incoming, veiled } = $derived(stage)
+  const scheduler = createMediaScheduler(stage.warm, () => { knownClips++ })
+  onDestroy(scheduler.clear)
   $effect(() => {
     if (!nativeVideo || !audible || videoError) audio.suspend()
   })
-  $effect(() => {
-    const node = departing
-    if (!node) return
-    return () => {
-      node.remove()
-      node.removeAttribute('src')
-      node.load()
-    }
-  })
-  let returning = $state.raw<ClipFrame>()
-  const scheduler = createMediaScheduler(frame => { warmed = frame }, () => { knownClips++ })
-  onDestroy(scheduler.clear)
-  let promoted = $state.raw<HTMLVideoElement>()
-  let soundFallback: HTMLVideoElement | undefined
-  function restoreSoundPlayer(node: HTMLVideoElement) {
-    if (!soundFallback || promoted !== node || !soundOn) return false
-    incoming = clipFrame(current.id, node) ?? incoming
-    promoted = soundFallback
-    soundFallback = undefined
-    return true
-  }
-  let warmed = $state.raw<ClipFrame>()
-  let outgoing = $state.raw<ClipFrame>()
-  let incoming = $state.raw<ClipFrame>()
   const swipeTarget = $derived(pager.verticalTarget == null ? undefined : posts[pager.verticalTarget])
   const draggingPost = $derived(pager.draggingPost)
   const settled = $derived(!pager.moving || (pager.entering && !!travel.intent))
-  const viewerActive = $derived(pageVisible && !isZoomed && !pager.dismissing)
+  let ended = $state(false)
+  const viewerActive = $derived(!ended && pageVisible && !isZoomed && !pager.dismissing)
   $effect(() => {
     scheduler.sync({
       window: windowMedia, active: viewerActive, settled, dragging: draggingPost, swipe: swipeTarget,
@@ -394,13 +308,6 @@
       ready: embedUrl ? !!player?.status.decoded : imgLoaded,
       player: embedUrl && player?.status.decoded ? player.surface() : undefined
     })
-  })
-  $effect(() => {
-    if (!pager.entering) {
-      departing = undefined
-      outgoing = undefined
-    }
-    if ((player?.status.ready && unveiling !== current?.id) || videoError) incoming = undefined
   })
   const side = $derived(pager.side == null ? undefined : posts[pager.side])
   const sideId = $derived(side?.id)
@@ -414,38 +321,8 @@
     if (side && !side.embedUrl && side !== current) items.push(side)
     return items
   })
-  const sideFrame = $derived(sideId && (outgoing?.id === sideId ? outgoing : warmed?.id === sideId ? warmed : returning?.id === sideId ? returning : undefined))
-  const waitingVideo = $derived(nativeVideo && !videoError && !player?.status.ready)
-  // A frame presented under the cover can still be missing from the first
-  // composite after the player is lifted. The preview stays beneath the
-  // player until it presents again on top, or for two frames while paused.
-  let unveiling = $state<string>()
-  $effect.pre(() => {
-    if (waitingVideo && current) unveiling = current.id
-  })
-  $effect(() => {
-    const id = unveiling
-    if (!id || id !== current?.id || waitingVideo || videoError || !player) return
-    const node = player.surface()
-    let frame = 0
-    let tick = requestAnimationFrame(() => { tick = requestAnimationFrame(done) })
-    function done() {
-      if (unveiling !== id) return
-      unveiling = undefined
-      diagnostics?.mark(id, 'revealed')
-    }
-    if (!node.paused && node.requestVideoFrameCallback) {
-      cancelAnimationFrame(tick)
-      frame = node.requestVideoFrameCallback(done)
-    }
-    return () => {
-      cancelAnimationFrame(tick)
-      if (frame) node.cancelVideoFrameCallback(frame)
-    }
-  })
-  const veiled = $derived(waitingVideo || (unveiling === current?.id && !videoError))
-  const showFrame = $derived(incoming && incoming.id === current?.id && !videoError
-    && (!player?.status.ready || unveiling === current.id))
+  const sideFrame = $derived(sideId && stage.preview(sideId))
+  const showFrame = $derived(veiled && incoming?.id === current?.id)
   const concealVideo = $derived(pager.moving && pager.verticalOffset === null && !waitingVideo)
   // Keep the keyed preview in the track when it becomes the active poster.
   // Recreating an img can leave a gap even with a cached response.
@@ -476,27 +353,12 @@
   })
 
   // Local diagnostics only. Never log media identifiers, addresses or titles.
-  const tools = untrack(() => providedTools)
-  const diagnostics = tools?.createViewerDiagnostics()
+  // A late recorder starts empty. Only go() can begin a complete sample.
+  const diagnostics = $derived(tools?.createViewerDiagnostics())
+  $effect(() => diagnostics?.finish)
   // A keyed preview that already loaded during the drag won't fire load again.
   function paintedPoster(id: string) {
     return scrollContainer?.querySelector<HTMLImageElement>('[data-preview-id].painted')?.dataset.previewId === id
-  }
-  function sampleKind(item: Post): SampleKind {
-    if (!item.embedUrl) return 'image'
-    if (videoSource(item.embedUrl)) return 'direct'
-    return redgifsSlug(item.embedUrl) ? 'redgifs' : 'embed'
-  }
-  function videoHandover(item: Post) {
-    if (!item.embedUrl) return {}
-    const still = item.fullUrl ?? item.url
-    if (videoSource(item.embedUrl)) return { cover: !!still }
-    const slug = redgifsSlug(item.embedUrl)
-    const known = peekRedgifsMedia(slug)
-    return {
-      cover: !!(sharpCover(still) || known?.poster), known: !!known?.video,
-      ...known?.video ? {} : tools?.lookupHandover(redgifsLookupTimes(slug), performance.now())
-    }
   }
   $effect(() => {
     const node = diagnostics && player?.surface()
@@ -504,63 +366,81 @@
     if (node && id) return on(node, 'waiting', () => diagnostics?.mark(id, 'stall'))
   })
   let handoff = $state.raw<{ id: string; at: number; prepared: boolean; video: boolean }>()
-  if (import.meta.env.DEV || diagnostics) {
-    $effect(() => {
-      const sample = handoff
-      if (!sample || sample.id !== current?.id) return
-      const report = (event: string, outcome?: 'failed' | 'unavailable') => {
-        if (sample !== handoff) return
-        if (import.meta.env.DEV)
-          console.debug('[viewer]', { event, preparedAtRelease: sample.prepared, elapsedMs: Math.round(performance.now() - sample.at) })
-        if (sample.video && playbackSlug && tools) diagnostics?.note(sample.id, tools.lookupOutcome(redgifsLookupTimes(playbackSlug)))
-        diagnostics?.mark(sample.id, outcome ?? 'frame')
-        if (sample.video && player && !outcome) diagnostics?.watch(sample.id, player.surface())
-        handoff = undefined
-      }
-      if (!sample.video) {
-        const failed = photo?.kind === 'error'
-        if (!imgLoaded && !failed) return
-        if (tools) diagnostics?.note(sample.id, tools.photoOutcome(photoTrace(url)))
-        if (failed) return report('image-failed', 'failed')
-        return report('image-ready')
-      }
-      if (lookupFailed) return report('lookup-' + playback, playback === 'failed' ? 'failed' : 'unavailable')
-      if (!player || !videoUrl) return
-      if (videoError) return report('video-failed', 'failed')
-      const node = player.surface()
-      if (!node.requestVideoFrameCallback) {
-        if (player.status.ready) report('video-ready')
-        return
-      }
-      const frame = node.requestVideoFrameCallback(() => report('video-frame'))
-      return () => node.cancelVideoFrameCallback(frame)
-    })
-  }
+  $effect(() => {
+    const sample = handoff
+    if (!sample || sample.id !== current?.id) return
+    const report = (event: string, outcome?: 'failed' | 'unavailable') => {
+      if (sample !== handoff) return
+      if (import.meta.env.DEV)
+        console.debug('[viewer]', { event, preparedAtRelease: sample.prepared, elapsedMs: Math.round(performance.now() - sample.at) })
+      if (sample.video && lookup.slug && tools) diagnostics?.note(sample.id, tools.lookupResult(lookup.slug))
+      diagnostics?.mark(sample.id, outcome ?? 'frame')
+      if (sample.video && player && !outcome) diagnostics?.watch(sample.id, player.surface())
+      handoff = undefined
+    }
+    if (!sample.video) {
+      const failed = photo?.kind === 'error'
+      if (!imgLoaded && !failed) return
+      if (tools) diagnostics?.note(sample.id, tools.photoResult(url))
+      if (failed) return report('image-failed', 'failed')
+      return report('image-ready')
+    }
+    if (lookupFailed) return report('lookup-' + playback, playback === 'failed' ? 'failed' : 'unavailable')
+    if (!player || !videoUrl) return
+    if (videoError) return report('video-failed', 'failed')
+    const node = player.surface()
+    const frames = typeof node.requestVideoFrameCallback === 'function'
+    if (tools && frames) {
+      return tools.observeFirstFrame(node, () => {
+        if (player?.surface() === node) report('video-frame')
+      })
+    }
+    // Development without measurement can use the player's own frame signal.
+    if (player.status.ready) report(frames ? 'video-frame' : 'video-ready')
+  })
 
   export function isRevealingGrid() {
     return pager.revealing
   }
 
-  function close(gesture?: 'wheel' | 'drag') {
+  // Browser Back and explicit close share this boundary. A drag still
+  // needs its release geometry until the grid takes the surface back.
+  export function endSession() {
+    ended = true
+    overlayEl.inert = true
+    lookup.stop()
     if (!pager.dismissing) touch.interrupt()
-    player?.pause()
+    else touch.resetTap()
+    player?.endSession()
+    rateLocked = false
+    rate = 1
+    controls.stopIdle()
+    wheel.destroy()
+    handoff = undefined
+    diagnostics?.finish()
+  }
+
+  function close(gesture?: 'wheel' | 'drag') {
     onclose({ gesture })
   }
 
   const finePointer =
     typeof window !== 'undefined' && window.matchMedia('(hover: hover) and (pointer: fine)').matches
   const canShare = !finePointer && typeof navigator !== 'undefined' && typeof navigator.share === 'function'
+  const dockControls = $derived(!finePointer || viewW < 720)
   const controls = createViewerControls({
     finePointer,
+    get docked() { return dockControls },
+    get mediaId() { return current.id },
     get root() { return overlayEl },
     get draggingTimeline() { return draggingTimeline },
     get videoError() { return videoError },
     get obscured() { return pager.revealing || (boosting && lockProgress > 0) },
     resetTap: touch.resetTap
   })
-  const { wake, reveal, toggleClean, toggleMore, closeMore } = controls
+  const { wake, reveal, toggleClean } = controls
   const { clean, menu: moreOpen, hidden: chromeOff } = $derived(controls)
-  const dockControls = $derived(!finePointer || viewW < 720)
+  const toolbarHidden = $derived(chromeOff || draggingTimeline)
   const hints = createViewerHints(() => isZoomed ? undefined : edge)
   const showCaption = $derived(!!current && !embedUrl)
   // A covered player or a clean screen cannot paint timeline children.
@@ -568,66 +448,17 @@
 
   let overlayEl: HTMLDivElement
 
-  // During an animated swap the two nodes can mount, load and leave in any
-  // order. Read readiness from the selected surface, never from its neighbour.
-  function trackBox(node: HTMLDivElement, id: string) {
-    boxes.set(id, node)
-    return { destroy() { if (boxes.get(id) === node) boxes.delete(id) } }
-  }
-
-  function trackImage(node: PhotoSurface, id: string) {
-    const loaded = node instanceof HTMLImageElement && node.complete && !!node.naturalWidth
-    surfaces.set(id, { node, loaded })
-    const off = on(node, 'load', () => {
-      if (surfaces.get(id)?.node !== node) return
-      if (node instanceof HTMLImageElement) node.classList.add('visible')
-      surfaces.set(id, { node, loaded: true })
-    })
-    return { destroy() {
-      off()
-      if (surfaces.get(id)?.node === node) surfaces.delete(id)
-    } }
-  }
-
-  type ImageSlide = {
-    id: string; source: string; photo: ImagePhoto; title: string
-    active: boolean; fit: boolean
-  }
-
-  function mountImage(host: HTMLSpanElement, slide: ImageSlide) {
-    const { node, release } = displaySurface(slide.photo)
-    const track = trackImage(node, slide.id)
-    const failed = () => photoDisplayError(slide.source, slide.photo.src)
-    const off = on(node, 'error', failed)
-    function update({ active, fit, title }: ImageSlide) {
-      const visible = node.complete && node.naturalWidth > 0
-      node.alt = title
-      node.className = ['viewer-photo', fit && 'fit', visible && 'visible'].filter(Boolean).join(' ')
-      node.toggleAttribute('data-photo', active)
-      node.toggleAttribute('data-region-photo', active && slide.photo.kind === 'large')
-    }
-    update(slide)
-    host.append(node)
-    if (node.complete && !node.naturalWidth) queueMicrotask(() => {
-      if (node.parentNode === host) failed()
-    })
-    return { update, destroy() {
-      off()
-      track.destroy()
-      release()
-    } }
-  }
-
   onMount(() => {
     const activation = new AbortController()
     if (safari) {
       for (const event of ['touchend', 'click', 'pointerup', 'keydown'])
         window.addEventListener(event, e => {
-          if (e.isTrusted && nativeVideo && audible && !videoError) audio.activate()
+          if (!ended && e.isTrusted && nativeVideo && audible && !videoError) audio.activate()
         }, { signal: activation.signal })
     }
     const unlock = lockViewer(overlayEl, !finePointer)
     // These gestures must be able to cancel the browser's default scroll.
+    const offStart = on(overlayEl, 'touchstart', touchDown, { capture: true, passive: false })
     const offMove = on(overlayEl, 'touchmove', swipeMove, { passive: false })
     const offWheel = on(overlayEl, 'wheel', e => {
       if (moreOpen && !e.ctrlKey) e.preventDefault()
@@ -651,6 +482,7 @@
     }
     return () => {
       activation.abort()
+      offStart()
       offMove()
       offWheel()
       unlock()
@@ -660,6 +492,7 @@
   onDestroy(wheel.destroy)
 
   function handleKeydown(event: KeyboardEvent) {
+    if (ended) return
     // A button removed by a dialog action can leave the key target on body.
     if (diagnostics && document.querySelector('dialog:modal')) return
     const action = controls.shortcut(event, { isZoomed, photo: !embedUrl, video: playback === 'video' })
@@ -698,10 +531,10 @@
 {#snippet playbackControls()}
   <div class="speed" class:locked={rateLocked}>
     {#if rateLocked}
-      <button type="button" onclick={() => rateLocked = false}
+      <button type="button" data-playback-action="unlock" onclick={() => rateLocked = false}
         title="解锁倍速，恢复 {rate}×" aria-label="解锁倍速，恢复 {rate}×"><Lock aria-hidden="true" />2×</button>
     {:else}
-      <select class:pointer-focus={speedPointer}
+      <select data-playback-action="speed" class:pointer-focus={speedPointer}
         onpointerdown={() => speedPointer = true} onblur={() => speedPointer = false}
         onkeydown={() => speedPointer = false}
         aria-label="播放速度" title="播放速度 · 长按 2×，下滑锁定"
@@ -713,14 +546,7 @@
       <span aria-hidden="true">{boosting ? 2 : rate}×</span>
     {/if}
   </div>
-  <button class="icon-btn rm-press" onclick={() => player?.toggleSound()} title={audible ? '静音 (M)' : '打开声音 (M)'} aria-label={audible ? '静音' : '打开声音'}>
-    {#if audible}<VolumeHigh />{:else}<VolumeOff />{/if}
-  </button>
-  <button type="button" class="icon-btn rm-press" onclick={toggleClean} title="清屏 (F) · 轻点画面恢复" aria-label="清屏">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" aria-hidden="true">
-      <path d="M13 11l8-8m-7 0h7v7M11 13l-8 8m0-7v7h7" />
-    </svg>
-  </button>
+  {@render playbackActions(audible, () => player?.toggleSound(), toggleClean)}
 {/snippet}
 
 {#snippet pageProgress()}
@@ -735,7 +561,7 @@
   class="overlay media-surface rm-toolbar"
   use:guardMediaTouch
   class:has-timeline={playback === 'video' && !videoError}
-  class:chrome-off={chromeOff || draggingTimeline}
+  class:chrome-off={toolbarHidden}
   class:idle={controls.idle}
   role="dialog"
   aria-modal="true"
@@ -744,14 +570,8 @@
   bind:this={overlayEl}
   style={pager.fade < 1 ? `background: rgb(0 0 0 / ${pager.fade})` : ''}
   onclickcapture={swallowClick}
-  onpointerdowncapture={event => {
-    ignoreClickUntil = 0
-    controls.press(event.target)
-  }}
-  ontouchstart={event => {
-    controls.press(event.target)
-    swipeStart(event)
-  }}
+  onpointerdowncapture={pointerDown}
+  ontouchstart={event => swipeStart(event)}
   ontouchend={swipeEnd}
   ontouchcancel={cancelTouch}
   onmousemove={wake}
@@ -772,66 +592,10 @@
     />
   {/if}
 
-  <div {@attach lens} class="top-actions chrome rm-glass-before" class:photo-actions={!embedUrl} inert={clean}>
-    {#if playback === 'video'}
-      {#if !dockControls}{@render playbackControls()}{/if}
-    {:else if !embedUrl}
-      <button class="icon-btn original-size" class:active={originalSize}
-        disabled={!imgLoaded || (!isZoomed && originalSize)} aria-label="1:1 原始大小" aria-pressed={originalSize}
-        title={originalSize ? isZoomed ? '返回适屏大小' : '适屏已是 1:1' : '1:1 原始大小'} onclick={() => toggleZoom(true)}>1:1</button>
-      <button
-        class="icon-btn zoom-btn rm-press"
-        class:active={isZoomed && !originalSize}
-        disabled={!canStepZoom}
-        onclick={() => toggleZoom()}
-        title={zoomTitle}
-        aria-label={zoomReturnsToFit ? '返回适屏大小' : '放大'}
-      >
-        {#if zoomReturnsToFit}<MagnifyMinus />{:else}<MagnifyPlus />{/if}
-      </button>
-    {/if}
-    <button
-      type="button"
-      class="icon-btn more-btn rm-press"
-      class:active={moreOpen}
-      aria-label="更多"
-      aria-expanded={moreOpen}
-      aria-haspopup="menu"
-      title="更多"
-      onclick={toggleMore}
-    >
-      <DotsHorizontal />
-    </button>
-  </div>
-  {#if moreOpen}
-    <div
-      {@attach lens} class="more-menu chrome rm-glass-before rm-menu"
-      {@attach controls.menuMounted}
-      role="menu"
-      tabindex="-1"
-      aria-label="更多操作"
-    >
-      {#if canShare}
-        <button class="rm-glass-action" type="button" role="menuitem" tabindex="-1" onclick={() => { closeMore(); void copyLink(true) }}>
-          <ShareVariant />
-          分享
-        </button>
-      {:else}
-        <button class="rm-glass-action" type="button" role="menuitem" tabindex="-1" onclick={() => { closeMore(); void copyLink() }}>
-          <LinkVariant />
-          复制链接
-        </button>
-      {/if}
-      <a class="rm-glass-action" href={postUrl} target="_blank" rel="noopener noreferrer" role="menuitem" tabindex="-1" onclick={closeMore}>
-        <Reddit />
-        在 Reddit 打开原帖
-      </a>
-    </div>
-  {/if}
-  <button {@attach lens} class="icon-btn close-btn chrome rm-press rm-glass-before" inert={clean} onclick={() => close()}
-    title={finePointer ? '关闭 (Esc)' : '返回'} aria-label={finePointer ? '关闭' : '返回'}>
-    {#if finePointer}<Close />{:else}<ChevronLeft />{/if}
-  </button>
+  <ViewerToolbar mediaId={current.id} {controls} {finePointer} hidden={toolbarHidden}
+    photo={embedUrl ? undefined : zoom.levels} {imgLoaded} onzoom={toggleZoom}
+    playback={playback === 'video' && !dockControls ? playbackControls : undefined}
+    {postUrl} {canShare} oncopy={copyLink} onclose={close} />
 
   {#if isZoomed && !touch.previewing && detailFailed}
     <div class="detail-error rm-glass" role="status">原图细节加载失败
@@ -907,7 +671,7 @@
             <canvas class="overview" data-photo={active ? true : undefined} data-region-photo={active ? true : undefined}
               aria-label={item.title || '图片'} use:drawOverview={picture.overview} use:trackImage={item.id}
               class:visible={!active || imgLoaded} class:fit={!active || !isZoomed}
-              onerror={() => photoDisplayError(source, picture.src)}>{item.title}</canvas>
+              onerror={event => photos.reportError(item.id, event.currentTarget, source, picture.src)}>{item.title}</canvas>
           {:else}
             {#key picture.src}
               <span class="image-host" use:mountImage={{
@@ -919,7 +683,7 @@
           {#if active && large && imgLoaded && imgEl && scrollContainer && pageVisible && (isZoomed || large.width * large.height <= 32_000_000)}
             <PhotoDetail bind:this={detailView} photo={large} image={imgEl} viewport={scrollContainer}
               fit={!isZoomed} suspended={touch.previewing} onFailure={() => detailFailed = true}
-              onDrawn={diagnostics && (sample => diagnostics.detail(item.id, sample))} />
+              onDrawn={diagnostics && (sample => diagnostics?.detail(item.id, sample))} />
           {/if}
         </div>
       {/if}
@@ -940,7 +704,7 @@
       style:top={(pager.verticalOffset ?? 0) + 'px'}
       style:bottom={-(pager.verticalOffset ?? 0) + 'px'}>
       <VideoPlayer {audio} pageProgress={progressOnTimeline ? pageProgress : undefined}
-        nextVideo={scheduler.nextVideo} measure={diagnostics?.sound} host={hosts[activeSlot]} bind:this={player} ondenied={restoreSoundPlayer} {promoted} {soundOn} {rateLocked} rate={rateLocked ? 2 : rate}
+        nextVideo={scheduler.nextVideo} measure={diagnostics?.sound} host={hosts[activeSlot]} bind:this={player} ondenied={stage.restoreSoundPlayer} {promoted} {soundOn} {rateLocked} rate={rateLocked ? 2 : rate}
         {videoUrl} {current} currentIndex={offset + postIndex} count={offset + catalog.count} {done}
         aspectWidth={current?.width ?? 0}
         aspectHeight={current?.height ?? 0}
@@ -960,7 +724,7 @@
     <div class="detail-error rm-glass" role="alert">
       {playback === 'failed' ? '视频加载失败' : '视频不可用，可能已被删除'}
       {#if playback !== 'gone'}
-        <button type="button" onclick={() => syncPlayback(playbackSlug, true)}>重新加载</button>
+        <button type="button" onclick={lookup.retry}>重新加载</button>
       {/if}
       {#if playback !== 'failed'}
         <a href={shareUrl} target="_blank" rel="noopener noreferrer">在 Redgifs 打开</a>
@@ -986,9 +750,9 @@
       {/if}
     </div>
   {/if}
-  <div class="feedback">
+  <div class="feedback" class:menu-open={moreOpen}>
     {#if diagnostics && tools}
-      <tools.Panel {diagnostics} {clipboard} hidden={chromeOff || draggingTimeline || moreOpen} />
+      <tools.Panel {diagnostics} {clipboard} hidden={toolbarHidden || moreOpen} />
     {/if}
     <div class="notices">
       {#if isZoomed && huge && !touch.previewing && detailView?.status.loading}
@@ -1231,102 +995,9 @@
     }
   }
 
-  .more-menu ~ .feedback .notices,
+  .feedback.menu-open .notices,
   .feedback:has(:global(.diagnostics section)) .hint:not(.edge-notice, .refining),
   .has-timeline.chrome-off .hint:not(.edge-notice) { display: none; }
-
-  .top-actions, .close-btn {
-    position: fixed;
-    top: var(--lb-top);
-    z-index: 10;
-    border-radius: 999px;
-    animation: enter 0.18s ease;
-    &::before { inset: var(--face-inset); }
-  }
-
-  .top-actions {
-    right: calc(var(--lb-right) + var(--lb-btn) + 8px);
-    display: flex;
-    transition: opacity 0.25s;
-    .original-size { font: 600 13px/1 var(--font-sans); font-variant-numeric: tabular-nums; }
-  }
-  .photo-actions {
-    .zoom-btn {
-      position: relative;
-      margin-right: 8px;
-      &::after {
-        content: '';
-        position: absolute;
-        right: -4px;
-        height: 16px;
-        width: 1px;
-        background: var(--glass-line);
-      }
-    }
-  }
-  .close-btn { right: var(--lb-right); }
-  .more-menu {
-    position: fixed;
-    top: calc(var(--lb-top) + var(--lb-btn) - var(--face-inset) + 8px);
-    right: calc(var(--lb-right) + var(--lb-btn) + 8px);
-    z-index: 12;
-    display: flex;
-    flex-direction: column;
-    min-width: 12.5rem;
-    padding: 0.3rem;
-    border-radius: 14px;
-    color: var(--foreground-color);
-    button, a {
-      display: flex;
-      align-items: center;
-      gap: 0.65rem;
-      padding: 0 0.8rem;
-      border-radius: 10px;
-      font: 600 0.9rem/1.2 var(--font-sans);
-      text-decoration: none;
-      :global(svg) { width: 1.15rem; height: 1.15rem; }
-    }
-  }
-  @media (pointer: coarse) {
-    .top-actions { right: var(--lb-right); }
-    .close-btn { right: auto; left: calc(12px + env(safe-area-inset-left)); }
-    .more-menu { right: calc(var(--lb-right) + var(--face-inset)); }
-  }
-
-  .icon-btn {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    width: var(--lb-btn);
-    height: var(--lb-btn);
-    box-sizing: border-box;
-    // Feedback stays inside the visible glass, not the larger tap area.
-    padding: var(--face-inset);
-    border: 0;
-    border-radius: 50%;
-    background: content-box transparent;
-    color: var(--foreground-color);
-    cursor: pointer;
-    transition: opacity 0.15s, background-color 0.15s;
-    text-decoration: none;
-    :global(svg) { width: var(--icon); height: var(--icon); }
-    @media (pointer: coarse) {
-      &.close-btn :global(svg) { width: 24px; height: 24px; }
-    }
-    &:disabled { opacity: 0.48; cursor: default; }
-    &:enabled:active:not(.active) { background-color: var(--glass-pressed); }
-    &:focus-visible { outline-color: currentColor; outline-offset: -5px; }
-    &.active {
-      background: var(--control-face);
-      background-clip: content-box;
-      padding: calc(var(--face-inset) + 2px);
-      &:disabled { opacity: 0.8; }
-      @media (forced-colors: active) { outline: 2px solid Highlight; }
-    }
-    @media (hover: hover) and (pointer: fine) {
-      &:hover:not(:disabled, .active, :active) { background-color: var(--glass-line); }
-    }
-  }
 
   // Keep the native picker and the unlock button on the same transparent footprint.
   .speed {
@@ -1371,11 +1042,6 @@
     .speed, .speed button { padding-left: var(--face-inset); }
     // Pin the lock, so wider digits in another font cannot push it into that end.
     .speed button { justify-content: flex-start; padding-left: calc(var(--face-inset) + 6px); }
-    .icon-btn {
-      width: var(--tap);
-      height: var(--tap);
-      :global(svg) { width: var(--icon-small); height: var(--icon-small); }
-    }
   }
 
   .overlay.idle,
@@ -1437,12 +1103,6 @@
 
   @keyframes hintIn {
     from { opacity: 0; transform: translateY(-6px); }
-  }
-
-  /* Tap (touch) or a resting mouse (desktop) hides everything but the picture. */
-  .overlay.chrome-off .chrome {
-    opacity: 0;
-    pointer-events: none;
   }
 
   @keyframes enter {

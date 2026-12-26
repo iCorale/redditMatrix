@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { afterPaint, fixture, rows, searchFor } from './fixture.mjs'
+import { afterPaint, delayChunk, fixture, rows, searchFor, viewerChunk } from './fixture.mjs'
 
 test('[A2] virtual cards unmount and reopen the correct originals across a long scroll', async t => {
   const { page, open } = await fixture(t, n => n === 1 ? rows(400) : [])
@@ -224,3 +224,77 @@ for (const userScroll of [false, true]) {
     }
   })
 }
+
+for (const direction of ['vertical', 'diagonal']) {
+  test('[A2 A3] touch scroll abandons the pending card before another tap: ' + direction, async t => {
+    const { page, open, calls } = await fixture(t, () => rows(180), true)
+    await page.setViewportSize({ width: 390, height: 844 })
+    const { finish } = await delayChunk(t, page)
+    await open()
+    await page.locator('#card-0 .img').tap()
+    await page.waitForSelector('.opening')
+    const cdp = await page.context().newCDPSession(page)
+    const send = (type, y, x = 120) => cdp.send('Input.dispatchTouchEvent', {
+      type, touchPoints: y ? [{ x, y, id: 3 }] : []
+    })
+    if (direction === 'diagonal') {
+      // Horizontal displacement dominates, but the browser still scrolls.
+      await send('touchStart', 685, 28)
+      for (let i = 1; i <= 5; i++) await send('touchMove', 685 - 60 * i, 28 + 68 * i)
+    } else {
+      await send('touchStart', 690)
+      for (const y of [540, 380, 220, 90]) {
+        await send('touchMove', y)
+        await afterPaint(page)
+      }
+      await page.waitForTimeout(130)
+    }
+    await send('touchEnd')
+    await page.waitForFunction(() => scrollY > 450)
+    await afterPaint(page)
+    assert.equal(await page.locator('.opening').count(), 0)
+    assert.equal(await page.evaluate(() => !!history.state?.rmLightbox), false)
+    // Stop any remaining fling before choosing another card.
+    await page.touchscreen.tap(1, 400)
+    await page.locator('#card-7 .img').tap()
+    await page.waitForSelector('.opening')
+    finish()
+    await page.waitForSelector('[data-photo].visible[alt="sky7"]')
+    assert.equal(await page.evaluate(() => history.state.rmLightbox), 't3_sky7')
+    assert.equal(calls.length, 1)
+  })
+}
+
+test('[A2 A3] touch scrolling owns the grid when the viewer becomes ready mid-drag', async t => {
+  const { page, open, calls } = await fixture(t, () => rows(180), true)
+  await page.setViewportSize({ width: 390, height: 844 })
+  const { finish } = await delayChunk(t, page)
+  await open()
+  await page.locator('#card-0 .img').tap()
+  await page.waitForSelector('.opening')
+  const cdp = await page.context().newCDPSession(page)
+  const send = (type, y) => cdp.send('Input.dispatchTouchEvent', {
+    type, touchPoints: y ? [{ x: 150, y, id: 3 }] : []
+  })
+  await send('touchStart', 620)
+  await page.evaluate(() => {
+    addEventListener('pointercancel', () => { window.panStarted = true }, { once: true })
+  })
+  await send('touchMove', 545)
+  await page.waitForFunction(() => window.panStarted)
+  const loaded = page.waitForResponse(viewerChunk)
+  finish()
+  await (await loaded).finished()
+  await afterPaint(page)
+  assert.equal(await page.locator('.overlay').count(), 0)
+  for (const y of [430, 320, 200, 80]) {
+    await send('touchMove', y)
+    await afterPaint(page)
+  }
+  await send('touchEnd')
+  await page.waitForFunction(() => scrollY > 450)
+  await page.locator('.opening').waitFor({ state: 'detached' })
+  assert.equal(await page.locator('.overlay').count(), 0)
+  assert.equal(await page.evaluate(() => !!history.state.rmLightbox), false)
+  assert.equal(calls.length, 1)
+})

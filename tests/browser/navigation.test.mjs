@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { afterPaint, fixture, homeInput, homeUrl, origin, rows, searchFor } from './fixture.mjs'
+import { afterPaint, delayChunk, fixture, homeInput, homeUrl, interruptRestore, origin, rows, searchFor, viewerChunk } from './fixture.mjs'
 
 test('navigation replaces an earlier snapshot when a new sort returns no posts', async t => {
   const { page, calls, open } = await fixture(t, (_, url) =>
@@ -35,31 +35,6 @@ test('navigation preserves a failed first page until fresh input after Back', as
   await page.waitForSelector('#card-0 img.shown[alt="sky0"]')
   assert.equal(calls.length, 3)
 })
-
-async function interruptRestore(page, { key, scroll } = {}) {
-  // Hold the first restore frame so new input always interrupts it.
-  await page.evaluate(async ({ key, scroll }) => {
-    const frame = window.requestAnimationFrame
-    const pending = []
-    window.requestAnimationFrame = callback => pending.push(callback)
-    try {
-      for (const step of scroll == null ? [-1, 1] : [-1]) {
-        await new Promise(resolve => {
-          window.addEventListener('popstate', () => setTimeout(resolve, 0), { once: true })
-          history.go(step)
-        })
-        if (step === -1 && key) window.dispatchEvent(new KeyboardEvent('keydown', { key }))
-      }
-      if (scroll != null) {
-        window.dispatchEvent(new WheelEvent('wheel', { deltaY: scroll }))
-        scrollTo(0, scroll)
-      }
-    } finally {
-      window.requestAnimationFrame = frame
-      for (const callback of pending) requestAnimationFrame(callback)
-    }
-  }, { key, scroll })
-}
 
 test('[A8] rapid Back and Forward keep both scroll positions when restoration has not painted', async t => {
   const { page, calls, open } = await fixture(t, (_, url) =>
@@ -223,21 +198,7 @@ test('navigation separates the viewer entry from search and restores each withou
   assert.deepEqual(calls.map(url => url.searchParams.get('q')), [null, query])
 })
 
-const viewerChunk = /\/assets\/Lightbox-[^/]+\.js$/
 const feedChunk = /\/assets\/_subreddit_-[^/]+\.js$/
-
-async function delayChunk(t, page, chunk = viewerChunk) {
-  let finish
-  const pending = new Promise(resolve => { finish = resolve })
-  t.after(() => finish())
-  let requests = 0
-  await page.route(chunk, async route => {
-    requests++
-    await pending
-    await route.continue()
-  })
-  return { finish, get requests() { return requests } }
-}
 
 async function pendingRefresh(t) {
   const pending = Promise.withResolvers()
@@ -991,5 +952,36 @@ for (const source of ['measurement', 'link']) {
     assert.equal(await page.locator('dialog[open], .toast').count(), 0)
     await page.keyboard.press('ArrowDown')
     await page.waitForSelector('[data-photo].visible[alt="sky1"]')
+  })
+}
+
+for (const restore of [false, true]) {
+  test('[A1 A2 A3 A8] opening related communities cancels a pending viewer ' + (restore ? 'restore' : 'tap'), async t => {
+    const { page, open, calls } = await fixture(t, () => rows(60), true)
+    await page.route('**/related.json*', route => route.fulfill({ json: { names: ['moon'] } }))
+    const viewer = restore ? (await coldViewer(t, page, open)).viewer : await delayChunk(t, page)
+    if (!restore) {
+      await open()
+      await page.locator('#card-0 .img').tap()
+    }
+    await page.waitForSelector('.opening')
+    const length = await page.evaluate(() => history.length)
+    const button = page.getByRole('button', { name: '相关版块' })
+    if (restore) await button.press('Enter')
+    else await button.tap()
+    await page.waitForSelector('.related-row')
+    const loaded = page.waitForResponse(viewerChunk)
+    viewer.finish()
+    await (await loaded).finished()
+    await page.locator('.masonry[aria-busy=false]').waitFor()
+    await afterPaint(page)
+    assert.equal(await page.locator('.overlay').count(), 0)
+    assert.equal(await page.evaluate(() => history.length), length)
+    assert.equal(await page.evaluate(() => !!history.state?.rmLightbox), false)
+    assert.equal(await page.locator('.related-row button').count(), 1)
+    if (restore) assert.equal(await page.locator('.related-row button:focus').count(), 1)
+    await page.keyboard.press('Escape')
+    await page.waitForSelector('.related-seg:focus')
+    assert.equal(calls.length, restore ? 2 : 1)
   })
 }

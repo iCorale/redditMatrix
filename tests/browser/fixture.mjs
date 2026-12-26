@@ -115,3 +115,43 @@ export async function assertSeparated(page, selectors) {
     }
   }
 }
+
+export async function interruptRestore(page, { key, scroll } = {}) {
+  // Hold the first restore frame so new input always interrupts it.
+  await page.evaluate(async ({ key, scroll }) => {
+    const frame = window.requestAnimationFrame
+    const pending = []
+    window.requestAnimationFrame = callback => pending.push(callback)
+    try {
+      for (const step of scroll == null ? [-1, 1] : [-1]) {
+        await new Promise(resolve => {
+          window.addEventListener('popstate', () => setTimeout(resolve, 0), { once: true })
+          history.go(step)
+        })
+        if (step === -1 && key) window.dispatchEvent(new KeyboardEvent('keydown', { key }))
+      }
+      if (scroll != null) {
+        window.dispatchEvent(new WheelEvent('wheel', { deltaY: scroll }))
+        scrollTo(0, scroll)
+      }
+    } finally {
+      window.requestAnimationFrame = frame
+      for (const callback of pending) requestAnimationFrame(callback)
+    }
+  }, { key, scroll })
+}
+
+export const viewerChunk = /\/assets\/Lightbox-[^/]+\.js$/
+
+export async function delayChunk(t, page, chunk = viewerChunk) {
+  let finish
+  const pending = new Promise(resolve => { finish = resolve })
+  t.after(() => finish())
+  let requests = 0
+  await page.route(chunk, async route => {
+    requests++
+    await pending
+    await route.continue()
+  })
+  return { finish, get requests() { return requests } }
+}

@@ -93,6 +93,7 @@
     opened,
     get phase() { return phase },
     get top() { return -masonry.getBoundingClientRect().top },
+    endSession() { lightbox?.endSession() },
     layout: currentLayout,
     refresh: refreshActive,
     schedule: scheduleMaintain,
@@ -141,7 +142,11 @@
   })
 
   function onWheelGesture(event: WheelEvent) {
-    if (event.ctrlKey || Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return
+    if (event.ctrlKey || !event.deltaY) return
+    // A diagonal gesture can move the viewport even when it doesn't
+    // qualify as a vertical paging retry.
+    viewer.openingInput?.beginScroll()
+    if (Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return
     retries.wheel(event.timeStamp)
     releaseRetry()
   }
@@ -153,13 +158,18 @@
     viewer.releaseReturn()
     const finger = event.touches?.length === 1 ? event.touches[0] : undefined
     touchOrigin = finger && { x: finger.clientX, y: finger.clientY }
-    if (finger) retries.touch()
+    if (finger) {
+      viewer.openingInput?.hold(event)
+      retries.touch()
+    }
   }
 
   function onTouchMove(event: TouchEvent) {
     if (!touchOrigin || event.touches?.length !== 1) return
     const finger = event.touches[0]
-    if (Math.abs(finger.clientY - touchOrigin.y) > Math.abs(finger.clientX - touchOrigin.x)) releaseRetry()
+    const dy = Math.abs(finger.clientY - touchOrigin.y)
+    if (dy) viewer.openingInput?.beginScroll()
+    if (dy > Math.abs(finger.clientX - touchOrigin.x)) releaseRetry()
   }
 
   // A layout change can clamp scrollY after a jump. Only input from the
@@ -179,18 +189,29 @@
 
   function onNavigationKey(event: KeyboardEvent) {
     viewer.releaseReturn()
-    if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return
+    if (event.defaultPrevented) return
     if (event.target instanceof Element && event.target.closest('input, textarea, [contenteditable]')) return
+    if (event.key === ' ' && event.target instanceof Element && event.target.closest('button, [role="button"]')) {
+      if (!event.repeat && event.target instanceof HTMLButtonElement) viewer.openingInput?.hold(event)
+      return
+    }
+    const scrollKey = ['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)
+      || (event.key === 'Tab' && event.target instanceof Element && masonry.contains(event.target))
+    if (scrollKey) viewer.openingInput?.beginScroll()
+    if (event.metaKey || event.ctrlKey || event.altKey) return
     if (event.key === 'Escape') viewer.cancelPending()
-    if (event.key === ' ' && event.target instanceof Element && event.target.closest('button, [role="button"]')) return
-    if (event.key === 'Tab' && event.target instanceof Element && masonry.contains(event.target)) resumeOnInput()
-    if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) resumeOnInput()
+    if (scrollKey) resumeOnInput()
   }
 
   function onPointerDown(event: PointerEvent) {
     viewer.releaseReturn()
     // A scrollbar drag or middle-button autoscroll is also explicit input.
-    if (event.button === 1 || event.clientX >= document.documentElement.clientWidth) resumeOnInput()
+    const scrollPointer = event.button === 1 || event.clientX >= document.documentElement.clientWidth
+    if (event.isPrimary && (event.button === 0 || scrollPointer)) viewer.openingInput?.hold(event, scrollPointer)
+    if (scrollPointer) {
+      viewer.openingInput?.beginScroll()
+      resumeOnInput()
+    }
   }
 
   function releaseRetry() {
@@ -217,6 +238,7 @@
 
   function onScroll() {
     if (destroyed || pendingPosition || jump.moving || document.hidden || lightboxIndex !== null) return
+    viewer.openingInput?.checkScroll()
     noteGridMotion()
     scheduler.scroll(window.scrollY, performance.now(), innerHeight)
   }
@@ -464,7 +486,7 @@
   ontouchmove={onTouchMove}
 />
 
-<div class="masonry media-surface" use:guardMediaTouch aria-busy={viewer.opening} bind:this={masonry} onfocusin={() => refreshActive()} style:height={gridHeight + 'px'}>
+<div class="masonry media-surface" use:guardMediaTouch aria-busy={!!viewer.openingInput} bind:this={masonry} onfocusin={() => refreshActive()} style:height={gridHeight + 'px'}>
   {#each mounted as cell (cell.index)}
     {@const i = cell.index}
     {@const post = posts[i]}
@@ -492,7 +514,10 @@
 </div>
 
 {#if viewer.openingMessage}
-  <div class="opening rm-notice rm-glass" role="status">{viewer.openingMessage}</div>
+  <div class="opening rm-notice rm-glass">
+    <span role="status">{viewer.openingMessage}</span>
+    <button type="button" class="rm-glass-action" aria-label="取消打开" onclick={viewer.cancelPending}>取消</button>
+  </div>
 {/if}
 
 {#if Lightbox && lightboxIndex !== null}
@@ -520,8 +545,13 @@
     top: 50%;
     left: 50%;
     transform: translate(-50%, -50%);
+    width: max-content;
+    max-width: 95vw;
+    box-sizing: border-box;
+    padding: 0 0.35rem 0 1rem;
     pointer-events: none;
   }
+  .opening button { pointer-events: auto; flex: none; border-radius: 999px; }
   .masonry { position: relative; overflow-anchor: none; }
   /* Clamp stale positions during resize. Clipping the whole grid makes
      Chromium lose pointer hits near the end of very tall feeds. */

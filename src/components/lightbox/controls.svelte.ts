@@ -1,4 +1,4 @@
-import { onDestroy } from 'svelte'
+import { onDestroy, tick } from 'svelte'
 import { viewerShortcut, type ShortcutContext } from '@utils/viewer/keyboard'
 import { isViewerControl } from '@utils/viewer/touch.svelte'
 
@@ -7,6 +7,8 @@ type Mode = 'visible' | 'hidden' | 'clean' | 'menu'
 interface Viewer {
   readonly root: HTMLElement
   readonly finePointer: boolean
+  readonly docked: boolean
+  readonly mediaId: string
   readonly draggingTimeline: boolean
   readonly videoError: boolean
   readonly obscured: boolean
@@ -32,7 +34,7 @@ export function createViewerControls(view: Viewer) {
     idleTimer = setTimeout(() => {
       if (mode !== 'visible') return
       const focus = document.activeElement
-      if (focus?.matches(':focus-visible') && focus.closest('.chrome, .diagnostics')) return
+      if (focus?.matches(':focus-visible') && focus.closest('.chrome, .diagnostics, .playback-tools')) return
       mode = 'hidden'
     }, 2800)
   }
@@ -61,6 +63,26 @@ export function createViewerControls(view: Viewer) {
     view.root.querySelector<HTMLElement>(selector)?.focus({ preventScroll: true })
   }
 
+  // The same playback snippet moves between the timeline and the toolbar.
+  // Capture before the old element disappears, then restore only lost focus.
+  let placement: { mediaId: string; docked: boolean } | undefined
+  $effect.pre(() => {
+    const { mediaId, docked } = view
+    const moving = placement?.mediaId === mediaId && placement.docked !== docked
+    placement = { mediaId, docked }
+    if (!moving) return
+    const previous = document.activeElement
+    if (!(previous instanceof HTMLElement) || !previous.dataset.playbackAction) return
+    const root = view.root
+    if (!root?.contains(previous)) return
+    const action = previous.dataset.playbackAction
+    void tick().then(() => {
+      if (!root.isConnected || root.inert || previous.isConnected || document.activeElement !== document.body) return
+      if (view.docked !== docked || view.mediaId !== mediaId || mode !== 'visible' || view.draggingTimeline) return
+      focus(`[data-playback-action="${action}"]`)
+    })
+  })
+
   function closeMore() {
     if (mode !== 'menu') return
     reveal()
@@ -79,11 +101,15 @@ export function createViewerControls(view: Viewer) {
     node.querySelector<HTMLElement>('[role=menuitem]')?.focus({ preventScroll: true })
   }
 
+  // A named control is an explicit choice. The first press on the
+  // underlying media only dismisses the menu, but can still start a swipe.
   function press(target: EventTarget | null) {
-    if (!(target instanceof Element)) return
-    if (isViewerControl(target)) view.resetTap()
-    // Let an outside press choose its own focus destination.
-    if (mode === 'menu' && !target.closest('.more-menu, .more-btn')) reveal()
+    if (!(target instanceof Element)) return false
+    const control = isViewerControl(target)
+    if (control) view.resetTap()
+    if (mode !== 'menu' || target.closest('.more-menu, .more-btn')) return false
+    reveal()
+    return !control
   }
 
   function menuKey(event: KeyboardEvent) {

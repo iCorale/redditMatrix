@@ -1,5 +1,5 @@
 import type { SoundEvent } from '@utils/viewer/soundtrack'
-import { onDestroy, untrack } from 'svelte'
+import { untrack } from 'svelte'
 import { LONG_FRAME_MS, photoHandover, type DetailSample, type PhotoStages, type Sample } from '@utils/viewer/diagnostics'
 
 type Mark = 'content' | 'frame' | 'revealed' | 'spinner' | 'stall' | 'failed' | 'unavailable'
@@ -150,8 +150,6 @@ export function createViewerDiagnostics() {
   function detail(target: string, sample: DetailSample) {
     if (live && target === id) update({ details: [...live.details ?? [], sample] })
   }
-
-  onDestroy(finish)
 
   return {
     get live() { return live },

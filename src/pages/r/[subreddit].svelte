@@ -123,7 +123,8 @@
     get returning() { return grid?.isReturning() ?? false },
     get refreshing() { return busy === 'refresh' },
     refresh: () => void loadPage('refresh'),
-    cancelRefresh: listing.cancelRefresh
+    cancelRefresh: listing.cancelRefresh,
+    cancelPendingViewer: () => grid?.cancelPendingViewer()
   }))
 
   onDestroy(() => {

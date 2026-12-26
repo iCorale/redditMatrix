@@ -782,8 +782,10 @@ for (const state of ['photo failed', 'photo loading', 'page loading', 'landscape
     await page.evaluate(() => { document.documentElement.style.fontSize = '20px' })
     await page.locator('#card-0 .img').tap()
     await page.waitForSelector('[data-photo].visible')
+    await page.getByText('等待换帖', { exact: true }).waitFor()
     await page.keyboard.press('ArrowDown')
     await page.locator('.brief').tap()
+    await page.locator('.diagnostics .live').waitFor()
     const elements = ['.diagnostics section', '.overlay .caption .title',
       state === 'page loading' ? '.edge-spinner' : '.hint.edge-notice']
     if (state === 'photo loading') elements.push('.overlay .spinner')
@@ -810,8 +812,10 @@ test('[A3 A5 A7] short landscape keeps the caption onscreen through a photo erro
   await page.goto(homeUrl() + 'r/space?debug=1')
   await page.locator('#card-0 .img').tap()
   await page.waitForSelector('[data-photo].visible')
+  await page.getByText('等待换帖', { exact: true }).waitFor()
   await page.keyboard.press('ArrowDown')
   await page.locator('.brief').tap()
+  await page.locator('.diagnostics .live').waitFor()
   await page.waitForSelector('.photo-error button')
   const items = ['.diagnostics section', '.photo-error', '.overlay .caption .info']
   for (const size of [16, 20]) {

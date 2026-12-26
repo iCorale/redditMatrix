@@ -20,13 +20,18 @@
 | `src/components/Grid.svelte`、`Card.svelte` | 挂载附近卡片，按原图地址加载图片，报告真实尺寸和用户操作 |
 | `src/utils/photo/file.ts`、`scheduler.ts`、`cache.ts`、`photos.ts` | 分别处理原文件读取、下载与解码排队、缓存预算与资源释放、图片准备与订阅 |
 | [diagnostics.svelte.ts](../src/store/diagnostics.svelte.ts) | 应用挂载前从地址或标签页存储初始化换帖测量开关。版块测量面板和灯箱共用这份状态 |
-| [measurement.svelte.ts](../src/components/lightbox/measurement.svelte.ts)、[diagnostics.ts](../src/utils/viewer/diagnostics.ts) | 开启测量后，打开灯箱时才加载采样和简报。展开详情时准备[复制](../src/components/lightbox/CopyReport.svelte)，首次查看时加载[报告界面](../src/components/lightbox/MeasurementReport.svelte)。统计和文本格式见 [report.ts](../src/utils/viewer/report.ts) |
-| `src/components/lightbox/session.svelte.ts` | 每个网格有独立的灯箱会话，负责按需加载、操作取消、换图、焦点和进出动画 |
-| [controls.svelte.ts](../src/components/lightbox/controls.svelte.ts) | 每次打开灯箱独立管理工具栏、清屏、菜单、焦点及空闲计时。键盘和触屏共用控件边界 |
+| [diagnosticTools.ts](../src/components/lightbox/diagnosticTools.ts)、[measurement.svelte.ts](../src/components/lightbox/measurement.svelte.ts)、[diagnostics.ts](../src/utils/viewer/diagnostics.ts) | 开启测量后，采样和简报与灯箱并行加载。仅当前会话接入测量，从下一次完整切换开始记录。提交时同步读取准备情况，播放器换节点时撤销旧帧监听。展开详情时准备[复制](../src/components/lightbox/CopyReport.svelte)，首次查看时加载[报告界面](../src/components/lightbox/MeasurementReport.svelte)。统计和文本格式见 [report.ts](../src/utils/viewer/report.ts) |
+| `src/components/lightbox/session.svelte.ts` | 每个网格管理待打开目标、历史、焦点和进出动画。关闭时先停止输入和播放，保留退场画面。前进打断退场时先解除旧滚动锁，再挂载新灯箱 |
+| [openingInput.ts](../src/components/lightbox/openingInput.ts) | 首次导入期间跟踪未结束的按压与主动滚动。触屏交给浏览器滚动时，指针取消不代表已抬手。点击仍由原控件处理，会话在确认操作版本有效后才打开 |
+| [ViewerToolbar.svelte](../src/components/lightbox/ViewerToolbar.svelte) | 顶部工具、更多菜单和关闭按钮。顶栏与时间轴共用播放控件，音量和清屏按钮共用局部样式，操作回调由灯箱提供。两处播放控件均按媒体 ID 更新，阻止按压和焦点跨帖 |
+| [controls.svelte.ts](../src/components/lightbox/controls.svelte.ts) | 每次打开灯箱独立管理工具栏、清屏、菜单、焦点及空闲计时。键盘和触屏共用控件边界。播放控件移位时只恢复同一媒体丢失的焦点 |
 | [clipboard.ts](../src/components/lightbox/clipboard.ts) | 同一灯箱的分享、链接和测量快捷复制使用一个请求序号。换帖、离开、切到完整报告或新复制使旧反馈失效 |
 | `src/components/Lightbox.svelte`、`lightbox/Caption.svelte`、`lightbox/PostInfo.svelte`、`Navigation.svelte`、`hints.svelte.ts` | 灯箱界面、图片与视频共用的帖子信息、翻页控件和按时消失的提示 |
 | `src/utils/viewer/posts.ts`、`pager.svelte.ts`、`touch.svelte.ts`、`photoZoom.svelte.ts` | 帖子和图片索引、翻页动画、触摸手势、缩放与平移 |
 | [window.ts](../src/utils/viewer/window.ts) | 根据当前媒体、图集记忆和浏览方向计算相邻位置与预取候选 |
+| [photoStage.svelte.ts](../src/components/lightbox/photoStage.svelte.ts) | 每次打开独立登记图片容器、原生图片和画布。用媒体 ID 与节点身份校验加载、失败和释放。订阅和按 ID 复用的列表留在灯箱，原文件由图片缓存管理 |
+| [videoLookup.svelte.ts](../src/components/lightbox/videoLookup.svelte.ts) | 前台视频选择来源和封面，负责查询重试。切换或关闭时废弃旧回调和计时器，保留网格、预热共用的在途请求 |
+| [videoStage.svelte.ts](../src/components/lightbox/videoStage.svelte.ts) | 接收调度器移交的视频，管理双宿主、离场画面、反向预览和开声回退。播放器接管后再呈现一帧才释放封面，暂停时等两帧绘制 |
 | [mediaScheduler.ts](../src/utils/viewer/mediaScheduler.ts)、[preload.ts](../src/utils/viewer/preload.ts) | 每次打开灯箱共用一个调度器，协调图集、相邻帖和封面的准备与取消 |
 | [clipQueue.ts](../src/utils/viewer/clipQueue.ts)、[VideoPlayer.svelte](../src/components/VideoPlayer.svelte)、`VideoTimeline.svelte` | 分别管理预测视频与缓冲、前台播放与首帧、进度拖动与画面同步 |
 | `src/utils/search.ts` | 只匹配本地搜索历史，空输入显示完整历史 |
@@ -55,6 +60,8 @@ flowchart TD
 ```
 
 [灯箱](../src/components/Lightbox.svelte)按媒体 ID 识别切换目标。图片和预览随手势移动，原生视频在独立图层同步移动。提交时沿用可复用的节点，离场画面保留到动画结束或被打断。关闭后释放灯箱持有的资源，网格仍在使用的图片继续保留。
+
+网格在本次访问中保存图集记忆。[翻页控制器](../src/utils/viewer/pager.svelte.ts) 计算候选，灯箱的 `go()` 调用[会话](../src/components/lightbox/session.svelte.ts)确认选择。拒绝时不取走预热资源。确认后在同一次调用内交接播放器、开始可选测量、更新预测方向和工具，再由翻页控制器启动动画。新输入能取消动画，已经选中的媒体保持不变。列表追加或回收前缀时，同一媒体继续使用原有播放状态。
 
 相关约定见[图集与换帖](UX.md#a4-图集与换帖)和[灯箱决策](DECISIONS.md#图片与灯箱)，测试见[验收场景](ACCEPTANCE.md#运行测试)。
 

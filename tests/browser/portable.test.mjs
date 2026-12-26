@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
-import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 import { png } from '../support/png.mjs'
 import { greyJpeg } from '../support/jpeg.mjs'
 import { afterPaint, assertSeparated, fixture, homeInput, homeUrl, rows } from './fixture.mjs'
+import { serveTone } from './tone.mjs'
 
 test('[A7] failure and repeated pages wait for a gesture, only an empty page ends the feed', async t => {
   const results = [rows(2), 502, rows(2).reverse(), []]
@@ -664,15 +664,6 @@ test('[A6] touch holds work beyond a landscape clip and a locked speed survives 
   assert.equal(await page.locator('.nav-btn:visible').count(), 0)
 })
 
-const tone = readFileSync('tests/browser/tone.mp4')
-function serveTone(route) {
-  const range = route.request().headers().range?.match(/(\d+)-(\d*)/)
-  if (!range) return route.fulfill({ body: tone, contentType: 'video/mp4', headers: { 'Access-Control-Allow-Origin': '*' } })
-  const start = Number(range[1]), end = Math.min(Number(range[2] || tone.length - 1), tone.length - 1)
-  return route.fulfill({ status: 206, contentType: 'video/mp4', body: tone.subarray(start, end + 1),
-    headers: { 'Accept-Ranges': 'bytes', 'Content-Range': `bytes ${start}-${end}/${tone.length}` } })
-}
-
 async function tonePlayer(t, sound, gate, measure = false) {
   const clip = { data: { name: 't3_tone', title: 'Tone', width: 160, height: 90, url: 'https://images.example/tone.mp4' } }
   const { page, open } = await fixture(t, () => [clip, { data: { ...clip.data, name: 't3_again', title: 'Again' } }, ...rows(40)], true)
@@ -712,6 +703,7 @@ async function tonePlayer(t, sound, gate, measure = false) {
   })
   await open()
   await page.locator('#card-0 .img').tap()
+  if (measure) await page.getByText('等待换帖', { exact: true }).waitFor()
   return page
 }
 
@@ -734,15 +726,26 @@ for (const sound of [false, true]) test('[A6] speed changes never rewind or stal
   await video.evaluate(node => {
     window.rewind = 0
     window.audibleWrites = 0
-    let last = 0
-    node.requestVideoFrameCallback(function frame(_, { mediaTime }) {
+    // Keep only the previous frame and the worst pair. A failed assertion
+    // should distinguish a time reset, a bad timestamp and a short backstep.
+    let last = 0, previous
+    node.requestVideoFrameCallback(function frame(now, { mediaTime, presentedFrames, presentationTime }) {
+      const current = {
+        now, mediaTime, presentedFrames, presentationTime, time: node.currentTime,
+        rate: node.playbackRate, muted: node.muted, track: node.audioTracks?.[0]?.enabled, seeking: node.seeking
+      }
+      if (!Number.isFinite(mediaTime) || last - mediaTime > window.rewind) {
+        window.backstep = { previous, current, timestamp: String(mediaTime), write: window.lastRateWrite }
+      }
       window.rewind = Math.max(window.rewind, last - mediaTime)
       last = mediaTime
+      previous = current
       node.requestVideoFrameCallback(frame)
     })
     const { get, set } = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'playbackRate')
     Object.defineProperty(node, 'playbackRate', { get, set(value) {
       if (!node.muted && [...node.audioTracks ?? []].some(track => track.enabled)) window.audibleWrites++
+      window.lastRateWrite = { at: performance.now(), from: get.call(node), to: value }
       set.call(node, value)
     } })
   })
@@ -768,7 +771,10 @@ for (const sound of [false, true]) test('[A6] speed changes never rewind or stal
   await page.locator('.speed-feedback').waitFor()
   await panel.dispatchEvent('touchend', { changedTouches: touches })
   await advance(1)
-  assert.ok(await page.evaluate(() => window.rewind) < 0.05, 'frames only move forward')
+  const result = await page.evaluate(() => ({
+    rewind: window.rewind, backstep: window.backstep, audibleWrites: window.audibleWrites
+  }))
+  assert.ok(result.rewind < 0.05, 'frames only move forward ' + JSON.stringify(result))
   assert.equal(await page.evaluate(() => window.audibleWrites), 0, 'Safari changes speed with the audio track off')
 })
 
@@ -2604,6 +2610,7 @@ test('?debug=1 counts a painted poster as visible at release before the video ar
   await open()
   await page.locator('#card-0 .img').tap()
   await page.waitForSelector('[data-photo].visible')
+  await page.getByText('等待换帖', { exact: true }).waitFor()
   const overlay = page.locator('.overlay')
   const point = clientY => [{ clientX: 180, clientY, identifier: 0 }]
   await overlay.dispatchEvent('touchstart', { touches: point(560) })
@@ -2632,6 +2639,7 @@ test('?debug=1 distinguishes a failed photo switch from an interrupted load', as
   await open()
   await page.locator('#card-0 .img').tap()
   await page.waitForSelector('[data-photo].visible')
+  await page.getByText('等待换帖', { exact: true }).waitFor()
   await page.keyboard.press('ArrowDown')
   await page.waitForSelector('.photo-error')
   await page.locator('.brief').tap()
@@ -2672,6 +2680,7 @@ test('?debug=1 measures a video switch for the tab without media identifiers', a
   await page.goto(homeUrl() + 'r/space?debug=1')
   await viewClip()
   const panel = page.locator('.diagnostics')
+  await page.getByText('等待换帖', { exact: true }).waitFor()
   await page.getByRole('button', { name: '清屏' }).tap()
   await panel.waitFor({ state: 'hidden' })
   await page.keyboard.press('Escape')
@@ -2753,6 +2762,7 @@ test('?debug=1 shows how far an image got before the switch and where its time w
   await page.locator('#card-0 .img').tap()
   await page.waitForFunction(() => document.querySelector('video')?.readyState >= 2)
   await requested
+  await page.getByText('等待换帖', { exact: true }).waitFor()
   await dragViewer(page, [180, 550], [180, 150])
   const panel = page.locator('.diagnostics')
   await panel.locator('.brief').tap()
@@ -2795,6 +2805,7 @@ test('?debug=1 reports each completed JPEG patch and excludes a cancelled pan', 
   await page.goto(homeUrl() + 'r/space?debug=1')
   await page.locator('#card-0 .img').tap()
   await page.waitForSelector('[data-photo].visible')
+  await page.getByText('等待换帖', { exact: true }).waitFor()
   await dragViewer(page, [180, 550], [180, 150])
   await page.waitForSelector('img[data-region-photo].visible')
   const panel = page.locator('.diagnostics')
@@ -2863,6 +2874,7 @@ test('?debug=1 names why an image could not be read before the browser loaded it
   await page.goto(homeUrl() + 'r/space?debug=1')
   await page.locator('#card-0 .img').tap()
   await page.waitForFunction(() => document.querySelector('video')?.readyState >= 2)
+  await page.getByText('等待换帖', { exact: true }).waitFor()
   await dragViewer(page, [180, 550], [180, 150])
   await page.locator('.brief').tap()
   await page.getByTitle(/^图片 .*图 \d+ 直读失败 http 403·other 浏览器 \d+/).waitFor()
@@ -2972,7 +2984,11 @@ test('a second touch on More closes the lightbox menu', async t => {
   await page.locator('.more-menu').waitFor()
   await page.locator('[data-photo].visible').tap()
   await page.locator('.more-menu').waitFor({ state: 'detached' })
-  // The same tap hides the controls once a double tap is ruled out.
+  // Dismissal consumes the first tap, including its delayed single-tap
+  // action. The next tap still hides the controls and another restores them.
+  await page.waitForTimeout(410)
+  assert.equal(await page.locator('.overlay:not(.chrome-off)').count(), 1)
+  await page.locator('[data-photo].visible').tap()
   await page.waitForSelector('.overlay.chrome-off')
   await page.locator('[data-photo].visible').tap()
   await page.waitForSelector('.overlay:not(.chrome-off)')
@@ -3267,6 +3283,7 @@ test('measurement records a video file error before the first frame without fail
   await page.goto(homeUrl() + 'r/space?debug=1')
   await page.locator('#card-0 .img').tap()
   await page.waitForSelector('[data-photo].visible')
+  await page.getByText('等待换帖', { exact: true }).waitFor()
   await dragViewer(page, [180, 550], [180, 150])
   await page.getByText('视频加载失败').waitFor()
   const brief = page.locator('.diagnostics .brief')
@@ -3293,6 +3310,7 @@ test('[A1] ordinary lightbox skips measurement code and the first measured switc
   await page.goto(homeUrl() + 'r/space?debug=1')
   await page.locator('#card-0 .img').tap()
   await page.waitForSelector('[data-photo].visible')
+  await page.getByText('等待换帖', { exact: true }).waitFor()
   await page.keyboard.press('ArrowDown')
   await page.locator('.brief').filter({ hasText: /图片 \d+ ms/ }).waitFor()
   assert.match(scripts.join(' '), /diagnosticTools-/)
@@ -3503,6 +3521,7 @@ test('[A1 A3 A6 A7] short landscape keeps video controls and concurrent feedback
   await page.keyboard.press('Escape')
   await page.locator('#card-0 .img').tap()
   await page.waitForSelector('[data-photo].visible')
+  await page.getByText('等待换帖', { exact: true }).waitFor()
   await page.keyboard.press('ArrowDown')
   await page.waitForSelector('.hint.edge-notice')
   await page.locator('.brief').tap()
@@ -3560,3 +3579,74 @@ test('[A6 A7] the paging ring paints over a held video cover and survives clean 
   await page.locator('.edge-spinner').waitFor({ state: 'detached' })
   assert.equal(calls.length, 2)
 })
+
+// Simulate callbacks already queued for delivery before cancellation.
+// Pausing delivery, rather than playback, keeps the actual decoded surfaces.
+function holdWhiteFrames() {
+  const request = HTMLVideoElement.prototype.requestVideoFrameCallback
+  window.held = []
+  HTMLVideoElement.prototype.requestVideoFrameCallback = function (callback) {
+    if (!this.src.endsWith('white.mp4') || window.presentWhite) return request.call(this, callback)
+    window.held.push({ node: this, deliver: () => callback(performance.now(), { mediaTime: this.currentTime }) })
+    return 0
+  }
+}
+
+for (const fallback of [true, false]) {
+  test('[A1 A4 A6] an obsolete frame cannot finish a measurement after ' + (fallback ? 'sound fallback' : 'returning to the same post'), async t => {
+    const { page } = await fixture(t, () => [phoneClip('first'), phoneClip('white'), ...rows(40)], true)
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.route('**/*.mp4', route => route.fulfill({
+      path: 'tests/browser/' + (route.request().url().endsWith('white.mp4') ? 'white' : 'green') + '.mp4',
+      contentType: 'video/mp4'
+    }))
+    await page.addInitScript(holdWhiteFrames)
+    if (fallback) await page.addInitScript(() => {
+      localStorage.setItem('redditMatrix:sound', '1')
+      const play = HTMLMediaElement.prototype.play
+      HTMLMediaElement.prototype.play = function () {
+        window.authorized ??= this
+        if (!this.muted && this !== window.authorized) return new Promise((_, reject) => {
+          window.deny = () => reject(new DOMException('denied', 'NotAllowedError'))
+        })
+        return play.call(this)
+      }
+    })
+    await page.goto(homeUrl() + 'r/space?debug=1')
+    await page.locator('#card-0 .img').tap()
+    await page.getByText('等待换帖').waitFor()
+    await page.waitForFunction(() => document.querySelector('.player video')?.currentTime > 0.1)
+    const panel = page.locator('.overlay')
+    const at = clientY => [{ clientX: 180, clientY, identifier: 0 }]
+    await panel.dispatchEvent('touchstart', { touches: at(560) })
+    await panel.dispatchEvent('touchmove', { touches: at(250) })
+    await page.waitForSelector('.page canvas.slide')
+    await panel.dispatchEvent('touchend', { changedTouches: at(250) })
+    await page.waitForFunction(() => window.held.length >= 2)
+    await page.evaluate(() => { window.old = window.held.splice(0) })
+    if (fallback) {
+      await page.evaluate(() => window.deny())
+      await page.waitForFunction(() => document.querySelector('.player video') === window.authorized)
+    } else {
+      await page.keyboard.press('ArrowUp')
+      await page.waitForFunction(() => document.querySelector('.player video')?.src.endsWith('first.mp4'))
+      await page.keyboard.press('ArrowDown')
+    }
+    await page.waitForFunction(() => window.held.length >= 2 && document.querySelector('.player video')?.readyState >= 2)
+    await page.evaluate(() => window.old.forEach(frame => frame.deliver()))
+    await afterPaint(page)
+    assert.equal(await page.locator('.brief').innerText(), '等待首帧')
+    await page.evaluate(() => {
+      window.presentWhite = true
+      window.held.forEach(frame => frame.deliver())
+    })
+    await page.locator('.brief').filter({ hasText: /首帧 \d+ ms/ }).tap()
+    await page.getByText('直链 · #' + (fallback ? 1 : 3)).waitFor()
+    await page.goBack()
+    await page.waitForSelector('#card-1 .img:focus')
+    await page.goForward()
+    await page.getByText('等待换帖').tap()
+    await page.keyboard.press('ArrowUp')
+    await page.getByText('直链 · #' + (fallback ? 2 : 4)).waitFor()
+  })
+}

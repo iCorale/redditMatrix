@@ -14,6 +14,7 @@ import { waitForScreen } from '@utils/feed/landing'
 import { holdWheelUntilQuiet } from '@utils/feed/scroll'
 import { canMorph, finishSwipe, morphPhoto, returnDraggedPhoto } from '@utils/viewer/transition'
 import { createClipboardSession } from './clipboard'
+import { createOpeningInput } from './openingInput'
 
 export type Viewer = typeof import('@components/Lightbox.svelte').default
 
@@ -27,6 +28,7 @@ interface ViewerGrid {
   schedule(): void
   cancelJump(): void
   resetMotion(): void
+  endSession(): void
 }
 
 // Each keyed grid owns one session. The grid supplies geometry and window
@@ -49,7 +51,8 @@ export function createViewerSession(grid: ViewerGrid) {
   let returningTo = $state<number | null>(null)
   let Lightbox = $state.raw<Viewer>()
   let tools = $state.raw<typeof import('./diagnosticTools')>()
-  let opening = $state(false)
+  let pending = $state.raw<ReturnType<typeof createOpeningInput>>()
+  let notice: ReturnType<typeof setTimeout> | undefined
   let openingMessage = $state('')
   let lightboxIndex = $state<number | null>(null)
   let opened = $state.raw<{ origin?: string }>()
@@ -105,7 +108,7 @@ export function createViewerSession(grid: ViewerGrid) {
   // A pending import or close owns local card indices. Wait until it settles.
   // An open viewer can keep its keyed photo while the local index changes.
   function trimPrefix(count: number) {
-    if (opening || restoreId || returningTo !== null) return false
+    if (pending || restoreId || returningTo !== null) return false
     if (lightboxIndex === null) return !opened
     if (!opened || lightboxIndex < count) return false
     lightboxIndex -= count
@@ -119,19 +122,28 @@ export function createViewerSession(grid: ViewerGrid) {
     feed.endViewer()
   }
 
+  function finishOpening() {
+    pending?.dispose()
+    pending = undefined
+    clearTimeout(notice)
+    openingMessage = ''
+  }
+
   function resetLightbox() {
     clipboard.cancel()
     grid.cancelJump()
     viewVersion++
     opened = undefined
     hideViewer()
-    opening = false
-    openingMessage = ''
+    finishOpening()
     restoreId = undefined
   }
 
   function cancelPendingViewer() {
-    if (!opening && !restoreId) return
+    // During a view transition the entry already exists, but the dialog
+    // cannot handle Escape until the swap callback mounts it.
+    if (opened && lightboxIndex === null) return void closeLightbox({})
+    if (!pending && !restoreId) return
     resetLightbox()
     // A cold restore already owns an entry. A first click owns none.
     viewer.close()
@@ -144,7 +156,7 @@ export function createViewerSession(grid: ViewerGrid) {
   })
 
   function onHistoryChange() {
-    if (opening) resetLightbox()
+    if (pending) resetLightbox()
     restoreId = viewer.current()
     // Explicit Forward takes over from the toolbar, including a cached viewer.
     if (restoreId) feed.dismiss()
@@ -153,14 +165,18 @@ export function createViewerSession(grid: ViewerGrid) {
 
   async function openLightbox(index: number, gesture = false) {
     if (!viewer.sameFeed() || feed.mode !== 'idle') return
+    const target = grid.catalog.media[index]
+    if (!target) return
     const version = ++viewVersion
-    const interrupt = returning.length > 0
+    // Forward can beat the first closing frame. Finish removing the old
+    // overlay (including its body lock) before mounting a fresh session.
+    const interrupt = lightboxIndex !== null || returning.length > 0
     if (interrupt) {
       cancelReturn()
       hideViewer()
     }
     // Cold imports can outlive Safari's activation. History restores have none.
-    if (gesture && grid.catalog.media[index]?.embedUrl && readPreference(SOUND_KEY) === '1') audio.activate()
+    if (gesture && target.embedUrl && readPreference(SOUND_KEY) === '1') audio.activate()
     else audio.suspend()
     if (interrupt) {
       await tick()
@@ -171,47 +187,55 @@ export function createViewerSession(grid: ViewerGrid) {
     grid.cancelJump()
     // Do not create a history entry until the viewer is ready. A second click,
     // Back, Escape or a different grid takes precedence over an in-flight import.
-    const measure = measurement.enabled
-    if (!Lightbox || (measure && !tools)) {
+    // Start optional work in parallel. Only the active session may attach
+    // it or report a failure, and the viewer never waits for it.
+    const measuring = measurement.enabled && !tools
+      ? import('./diagnosticTools').catch(() => undefined) : undefined
+    if (!Lightbox) {
       // The tap already owns this grid, even before startViewer can run.
       feed.cancelRefresh()
-      opening = true
-      openingMessage = ''
-      const notice = setTimeout(() => {
-        if (version === viewVersion) openingMessage = grid.catalog.media[index]?.embedUrl ? '正在打开视频…' : '正在打开图片…'
+      finishOpening()
+      // Only explicit card selections can be abandoned by scrolling.
+      const input = createOpeningInput(gesture ? () => {
+        const card = document.getElementById(`card-${grid.catalog.card(index)}`)
+        if (!card || !inViewport(card.getBoundingClientRect())) cancelPendingViewer()
+      } : undefined)
+      pending = input
+      notice = setTimeout(() => {
+        if (version === viewVersion) openingMessage = target.embedUrl ? '正在打开视频…' : '正在打开图片…'
       }, 180)
-      try {
-        // Capture the first switch even on a cold load. A missing optional
-        // module must not prevent opening the viewer or revive a cancelled tap.
-        const [module, loaded] = await Promise.all([
-          import('@components/Lightbox.svelte'),
-          measure ? import('./diagnosticTools').catch(() => undefined) : undefined
-        ])
-        if (version !== viewVersion) return
-        Lightbox = module.default
-        tools = loaded
-        if (measure && !loaded) showToast('测量加载失败，本次浏览不计时')
-      } catch {
-        if (version !== viewVersion) return
+      const module = await import('@components/Lightbox.svelte').catch(() => undefined)
+      // A confirmed click replaces or cancels this open. A cancelled press
+      // leaves it intact. Either can happen while the module is arriving.
+      if (version !== viewVersion) return
+      await input.wait()
+      if (version !== viewVersion) return
+      finishOpening()
+      if (!module) {
         audio.close()
         viewer.close()
         showToast('查看器加载失败', { label: '重新加载', run: () => location.reload() })
         return
-      } finally {
-        clearTimeout(notice)
-        if (version === viewVersion) {
-          opening = false
-          openingMessage = ''
-        }
       }
+      Lightbox = module.default
     }
     if (!viewer.sameFeed()) return audio.close()
+    if (grid.catalog.media[index]?.id !== target.id) {
+      audio.close()
+      dropMissingLightbox()
+      return
+    }
     if (!feed.startViewer()) {
       audio.close()
       viewer.close()
       return
     }
-    viewer.open(grid.catalog.media[index].id)
+    viewer.open(target.id)
+    void measuring?.then(loaded => {
+      if (version !== viewVersion || !opened || !measurement.enabled) return
+      if (loaded) tools = loaded
+      else showToast('测量加载失败，本次浏览不计时')
+    })
     // Forward can interrupt the wait for the destination grid to paint.
     returningTo = null
     remember(index)
@@ -270,11 +294,11 @@ export function createViewerSession(grid: ViewerGrid) {
 
   async function closeLightbox(request?: { gesture?: 'wheel' | 'drag' }) {
     if (!opened) return
-    // Back followed by Forward can reuse the same overlay. Invalidate
-    // the old request before waiting for a frame or a component teardown.
+    // Keep the exit surface, but stop its input and playback synchronously.
     clipboard.cancel()
     const { origin } = opened
     opened = undefined
+    grid.endSession()
     const version = ++viewVersion
     // Buttons, Esc and gestures consume the same entry as browser Back.
     if (request && viewer.current()) viewer.close()
@@ -341,6 +365,8 @@ export function createViewerSession(grid: ViewerGrid) {
     cancelReturn()
     viewVersion++
     clearTimeout(flashTimer)
+    pending?.dispose()
+    clearTimeout(notice)
     returnAnchor.release()
   })
 
@@ -348,7 +374,7 @@ export function createViewerSession(grid: ViewerGrid) {
     get highlighted() { return highlighted },
     get component() { return Lightbox },
     get tools() { return measurement.enabled ? tools : undefined },
-    get opening() { return opening },
+    get openingInput() { return pending?.events },
     get openingMessage() { return openingMessage },
     get index() { return lightboxIndex },
     get active() { return !!opened },

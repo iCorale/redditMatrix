@@ -11,6 +11,7 @@ type FeedPage = {
   readonly refreshing: boolean
   refresh(): void
   cancelRefresh(): void
+  cancelPendingViewer(): void
 }
 
 const [feedControls, setFeedControls] = createContext<ReturnType<typeof createFeedControls>>()
@@ -57,6 +58,7 @@ function createFeedControls() {
     get refreshing() { return page?.refreshing ?? false },
     requestRefresh: () => page?.refresh(),
     cancelRefresh: () => page?.cancelRefresh(),
+    cancelPendingViewer: () => page?.cancelPendingViewer(),
     get mode() { return mode },
     get modal() { return mode === 'search' || mode === 'report' },
     startReport: () => enter('report'),

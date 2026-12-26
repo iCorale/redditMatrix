@@ -59,6 +59,7 @@
   let scrubFrom = 0
   // The rail pauses the element on drag. Keyboard seeks leave it running.
   // Keep one intent across both interactions until the last frame settles.
+  let ended = false
   let seekIntent: 'play' | 'pause' | undefined
   let seekAttempts = 0
   // Playing a looping clip from its exact end restarts it at the first frame.
@@ -74,6 +75,7 @@
   const ready = $derived(readyId === current.id)
   export const status = {
     get ready() { return ready },
+    get paused() { return paused },
     get decoded() { return decodedId === current.id },
     get metadata() { return metadataId === current.id },
     get boosting() { return hold.active },
@@ -337,7 +339,7 @@
       draggingTimeline = false
       onreveal()
     }
-    if (!videoEl || videoError) return
+    if (ended || !videoEl || videoError) return
     // Only releasing at the loop tail chooses pause. Cancellation restores
     // the original position even if the clip was about to loop.
     if (target === null) return seekTo(scrubFrom)
@@ -417,7 +419,7 @@
   const clipId = $derived(current.id)
   $effect(() => {
     const node = videoEl, src = videoUrl
-    if (!node || !clipId) return
+    if (ended || !node || !clipId) return
     untrack(() => {
       draggingTimeline = false
       seekIntent = undefined
@@ -481,7 +483,17 @@
     return videoEl
   }
   export function cancelDrag() { timeline?.cancel() }
-  export function pause() {
+  export function endSession() {
+    // Cancel the seek without replaying the pre-drag position on exit.
+    ended = true
+    timeline?.cancel()
+    pause()
+    clearSeekFeedback()
+    seekIntent = undefined
+    releaseSound(videoEl)
+  }
+
+  function pause() {
     playAttempt++
     hold.cancel()
     if (seekIntent) seekIntent = 'pause'

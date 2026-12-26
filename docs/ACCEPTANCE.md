@@ -10,10 +10,10 @@
 | --- | --- | --- |
 | [A1 首页与搜索](UX.md#a1-首页排序搜索和刷新) | D08、D11、D15、D17、D18、D21、D22、D23、D30 | [首页](../src/pages/index.svelte)、[版块与刷新](../src/pages/r/%5Bsubreddit%5D.svelte)、[搜索](../src/utils/search.ts)、[外观](../src/pages/settings.svelte)、[测量](../src/store/diagnostics.svelte.ts) |
 | [A2 滚动与跳跃](UX.md#a2-滚动与跳跃) | D01、D04、D09、D12、D16、D21、D22、D30 | [网格](../src/components/Grid.svelte)、[布局](../src/utils/photo/window.ts)、[滚动](../src/utils/feed/scroll.ts)、[跳跃](../src/store/jump.svelte.ts) |
-| [A3 灯箱进出](UX.md#a3-打开与关闭灯箱) | D05、D06、D13、D14、D29、D30 | [会话](../src/components/lightbox/session.svelte.ts)、[灯箱](../src/components/Lightbox.svelte)、[返回](../src/utils/feed/return.ts) |
+| [A3 灯箱进出](UX.md#a3-打开与关闭灯箱) | D05、D06、D13、D14、D29、D30 | [会话](../src/components/lightbox/session.svelte.ts)、[开图等待](../src/components/lightbox/openingInput.ts)、[灯箱](../src/components/Lightbox.svelte)、[工具栏](../src/components/lightbox/ViewerToolbar.svelte)、[返回](../src/utils/feed/return.ts) |
 | [A4 图集与换帖](UX.md#a4-图集与换帖) | D05、D09、D12、D13、D14、D16、D26、D30 | [换帖](../src/utils/viewer/pager.svelte.ts)、[手势](../src/utils/viewer/touch.svelte.ts)、[帖子](../src/utils/viewer/posts.ts)、[交互控制器](../src/components/lightbox/controls.svelte.ts) |
-| [A5 原图与缩放](UX.md#a5-原图与缩放) | D01、D02、D12、D14、D24、D30 | [缩放](../src/utils/viewer/photoZoom.svelte.ts)、[绘制](../src/components/PhotoDetail.svelte)、[解码](../src/utils/photo/decode.ts) |
-| [A6 视频与输入焦点](UX.md#a6-视频与输入焦点) | D07、D12、D13、D21、D22、D24、D26、D27、D28、D30、D31 | [播放](../src/components/VideoPlayer.svelte)、[进度](../src/components/VideoTimeline.svelte)、[调度](../src/utils/viewer/mediaScheduler.ts)、[声音](../src/utils/viewer/soundtrack.ts) |
+| [A5 原图与缩放](UX.md#a5-原图与缩放) | D01、D02、D12、D14、D24、D30 | [缩放](../src/utils/viewer/photoZoom.svelte.ts)、[节点](../src/components/lightbox/photoStage.svelte.ts)、[绘制](../src/components/PhotoDetail.svelte)、[解码](../src/utils/photo/decode.ts) |
+| [A6 视频与输入焦点](UX.md#a6-视频与输入焦点) | D07、D12、D13、D21、D22、D24、D26、D27、D28、D30、D31 | [来源](../src/components/lightbox/videoLookup.svelte.ts)、[交接](../src/components/lightbox/videoStage.svelte.ts)、[播放](../src/components/VideoPlayer.svelte)、[进度](../src/components/VideoTimeline.svelte)、[调度](../src/utils/viewer/mediaScheduler.ts)、[声音](../src/utils/viewer/soundtrack.ts) |
 | [A7 翻页与弱网](UX.md#a7-翻页与弱网) | D03、D04、D15、D18 | [请求](../src/store/listing.svelte.ts)、[翻页](../src/utils/feed/paging.ts)、[重试](../src/utils/feed/retry.ts) |
 | [A8 返回与恢复](UX.md#a8-前进后退与恢复) | D06、D08、D09、D10、D17、D19 | [历史](../src/utils/history.ts)、[访问](../src/store/visits.ts)、[存储](../src/store/persistence.ts) |
 
@@ -34,13 +34,15 @@
 
 ### 组合操作回归
 
-核对实际命中、可见像素和操作结果。控件存在于 DOM 中不能证明用户能看到或点到它。
+核对实际命中、可见像素和操作结果。验证首个测量样本前先等「等待换帖」出现。单独延迟测量模块的测试要在模块到达前完成首次切换。控件存在于 DOM 中不能证明用户能看到或点到它。
 
 | 场景 | 组合操作与预期 | 验证入口 |
 | --- | --- | --- |
 | A1、A8 | 搜索清空后遇到保存失败，另一个标签页新增词条。重试和撤销都保留新词。重新打开搜索后用键盘撤销，焦点回到新输入框，撤销期限不延长 | [搜索](../tests/browser/controls.test.mjs)、[计时](../tests/state.test.mjs) |
 | A1、A2、A7 | 短横屏展开时间范围后点相关版块。横滑不触发列表重试，外部滑动收起后键盘首次激活有效。回到网格纵滑只重试一次 | [控件](../tests/browser/controls.test.mjs)、[弱网](../tests/browser/resilience.test.mjs) |
 | A2、A3、A8 | 跳跃后立即反向，网格引导不跟进灯箱。长按卡片松手后再轻点。中段开图旋转后关闭并接管滚动。从搜索草稿或测量报告前进，核对访问、内容与位置 | [跳跃](../tests/browser/web.test.mjs)、[返回](../tests/browser/resilience.test.mjs)、[前进](../tests/browser/navigation.test.mjs) |
+| A2、A3、A4、A6、A8 | 首次开图时滚出视口或改点另一张。按住取消、搜索、第二卡或启动 PageDown 时放行模块。展开相关版块后不再弹旧图。轻点、锁速、拖动进度时快速后退再前进。菜单外点按两次、反向拖动、取消。测量迟到前后分别换帖。首帧后立刻暂停 | [灯箱会话](../tests/browser/lightbox.test.mjs)、[触摸滚动](../tests/browser/grid.test.mjs) |
+| A1、A3、A4、A5、A6、A8 | 同一视频的两帖往返时封面跟随当前帖。开声回退后旧播放器不能结算首帧。图片节点替换时旧事件不覆盖新图。列表回收保留暂停位置，桌面双向跨 720 px 复查焦点、清屏、锁速和换帖后空格的作用目标 | [来源与工具栏](../tests/browser/lightbox.test.mjs)、[节点与列表回收](../tests/browser/web.test.mjs)、[首帧](../tests/browser/portable.test.mjs) |
 | A3、A4、A8 | 轻点后马上开菜单，Tab、方向键和 Esc 只改变当前层。复制时换帖或从另一入口复制，迟到的成功和失败都不更新提示 | [控件](../tests/browser/controls.test.mjs)、[复制](../tests/browser/navigation.test.mjs) |
 | A4、A5、A6、A7 | 窄屏看图集，展开测量，旋转并重试。弱网下图像失败、分页、长标题、视频工具和边界提示互不遮挡 | [可见范围](../tests/browser/web.test.mjs)、[短横屏](../tests/browser/portable.test.mjs)、[重试](../tests/browser/resilience.test.mjs) |
 | A6 | 定位中改变播放意图，分别测试片尾取消与松手。缓冲恢复后，确认播放已前进才恢复预测 | [视频](../tests/browser/portable.test.mjs)、[音轨](../tests/soundtrack.test.mjs) |

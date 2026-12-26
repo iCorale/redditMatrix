@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { serveTone } from './tone.mjs'
 import { build } from 'vite'
 import { svelte } from '@sveltejs/vite-plugin-svelte'
 import { afterPaint, fixture, homeInput, homeUrl, recent, rows } from './fixture.mjs'
@@ -307,25 +308,59 @@ test('[A7] a timed out next page stops the viewer spinner and waits for user inp
   assert.equal(calls.length, 2)
 })
 
+async function largeFirstPage(page, last) {
+  // Generate the large first page in the renderer, without sending its
+  // payload over the automation protocol. Subsequent requests use the fixture.
+  await page.addInitScript(last => {
+    const request = window.fetch
+    window.fetch = (url, options) => {
+      if (!String(url).includes('/best.json') || String(url).includes('after=')) return request(url, options)
+      const children = Array.from({ length: 50_000 }, (_, i) => ({ data: {
+        name: 't3_sky' + i, title: 'sky' + i, width: 1200, height: 900,
+        url: 'https://images.example/sky' + i + '.svg'
+      } }))
+      if (last) Object.assign(children.at(-1).data, last)
+      return Promise.resolve(new Response(JSON.stringify({ data: { children } })))
+    }
+  }, last)
+}
+
+test('[A4 A6 A8] appending and compacting the list preserves the paused video and its position', async t => {
+  const next = Promise.withResolvers()
+  t.after(() => next.resolve([]))
+  const { page, open } = await fixture(t, () => next.promise)
+  await largeFirstPage(page, { url: 'https://images.example/tone.mp4', thumbnail: 'https://images.example/still.svg' })
+  await page.route('**/tone.mp4', serveTone)
+  await open()
+  await page.waitForSelector('#card-0 .shown')
+  await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight))
+  await page.locator('#card-49999 .img').click()
+  await page.waitForFunction(() => document.querySelector('.player video')?.currentTime > 0.25)
+  await page.keyboard.press('Space')
+  await page.waitForFunction(() => document.querySelector('.player video').paused)
+  const video = page.locator('.player video')
+  const before = await video.evaluate(node => {
+    window.originalVideo = node
+    node.addEventListener('emptied', () => { window.emptied = true })
+    return node.currentTime
+  })
+  next.resolve(rows(60, 'later'))
+  await page.getByText('已释放最早的 10000 张图片', { exact: false }).waitFor({ state: 'attached' })
+  await afterPaint(page)
+  assert.ok(await video.evaluate((node, time) =>
+    node === window.originalVideo && !window.emptied && node.paused && Math.abs(node.currentTime - time) < 0.01, before))
+  assert.equal(await page.evaluate(() => history.state.rmLightbox), 't3_sky49999')
+  await page.keyboard.press('ArrowDown')
+  await page.waitForSelector('[data-photo].visible[alt="later0"]')
+})
+
 for (const viewer of [false, true]) {
   test('compacting 50,000 cards preserves the ' + (viewer ? 'viewer and its return target' : 'visible grid anchor'), async t => {
     const next = Promise.withResolvers()
     const { page, open, calls } = await fixture(t, () => next.promise)
     t.after(() => next.resolve([]))
     page.setDefaultTimeout(15000)
-    // Generate the large first page in the renderer, without sending its
-    // payload over the automation protocol. Subsequent requests use the fixture.
-    await page.addInitScript(() => {
-      const request = window.fetch
-      window.fetch = (url, options) => {
-        if (!String(url).includes('/best.json') || String(url).includes('after=')) return request(url, options)
-        const children = Array.from({ length: 50_000 }, (_, i) => ({ data: {
-          name: 't3_sky' + i, title: 'sky' + i, width: 1200, height: 900,
-          url: 'https://images.example/sky' + i + '.svg'
-        } }))
-        return Promise.resolve(new Response(JSON.stringify({ data: { children } })))
-      }
-    })
+    await largeFirstPage(page)
     await open()
     await page.waitForSelector('#card-0 .shown')
     await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight))
@@ -645,4 +680,49 @@ test('[A1] narrow phone at 125% text shows the input hint and every sort and tim
       [...el.querySelectorAll('button')].every(b => b.offsetWidth >= 44 && b.offsetHeight >= 44)), selector)
   }
   assert.ok(fits, 'home hint')
+})
+
+test('[A3 A4 A5] a replacement photo owns readiness, errors and release even if the old node fires late', async t => {
+  const { page } = await fixture(t)
+  // Exercise overlapping actions before the outgoing slide is destroyed.
+  const [{ output }] = await build({
+    configFile: false, logLevel: 'error', plugins: [svelte()], resolve: { tsconfigPaths: true },
+    build: { write: false, lib: {
+      entry: 'src/components/lightbox/photoStage.svelte.ts', name: 'StageTest', formats: ['iife']
+    } }
+  })
+  await page.addScriptTag({ content: output[0].code })
+  const result = await page.evaluate(() => {
+    const errors = []
+    const stage = window.StageTest.createPhotoStage((source, src) => errors.push([source, src]))
+    const mount = (id, photo) => {
+      const host = document.createElement('div')
+      const box = stage.trackBox(host, id)
+      const slide = { id, photo, source: 'original', active: false, fit: true, title: id }
+      const image = stage.mountImage(host, slide)
+      const node = host.firstChild
+      return { host, node, promote() { image.update({ ...slide, active: true }) },
+        destroy() { box.destroy(); image.destroy() } }
+    }
+    const source = { kind: 'native', src: 'https://images.example/current.svg' }
+    const old = mount('a', { ...source, src: 'https://images.example/old.svg' })
+    const current = mount('a', source)
+    const other = mount('b', source)
+    old.node.dispatchEvent(new Event('load'))
+    old.node.dispatchEvent(new Event('error'))
+    old.destroy()
+    const pending = !stage.surface('a').loaded && stage.box('a') === current.host
+    current.node.dispatchEvent(new Event('load'))
+    current.promote()
+    const promoted = stage.surface('a').node === current.node && stage.surface('a').loaded &&
+      current.node.hasAttribute('data-photo') && current.node !== other.node && !stage.surface('b').loaded
+    current.node.dispatchEvent(new Event('error'))
+    current.destroy()
+    other.destroy()
+    const released = !stage.surface('a') && !stage.box('a') && !stage.surface('b') &&
+      [old, current, other].every(({ node }) => !node.parentNode && !node.getAttribute('src'))
+    return { pending, promoted, released, errors }
+  })
+  assert.deepEqual(result, { pending: true, promoted: true, released: true,
+    errors: [['original', 'https://images.example/current.svg']] })
 })
