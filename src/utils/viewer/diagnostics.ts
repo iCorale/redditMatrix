@@ -200,6 +200,10 @@ export function latest(sample: Sample): Attempt {
   return sample.retry ?? sample
 }
 
+function isLive(sample: Sample, attempt: Attempt = sample) {
+  return !sample.ended && latest(sample) === attempt && !attempt.outcome && !attempt.playbackFailed
+}
+
 export function attention(sample: Sample) {
   const issues = []
   if (sample.playbackFailed) issues.push('播放故障')
@@ -209,8 +213,13 @@ export function attention(sample: Sample) {
   if (sample.stalls) issues.push('卡顿')
   if (sample.spinner) issues.push('转圈')
   if (sample.frameSpinners || sample.bufferSpinners) issues.push('缓冲提示')
-  if (sample.mutedFallback || sample.trace?.mutedFallbacks) issues.push('退静音')
-  if (sample.phase === 'manual' || sample.manual || sample.trace?.prompt) issues.push('需点按')
+  // Keep past refusals in the issue filter without telling someone to
+  // press play again after they have already recovered or left the clip.
+  if (sample.mutedFallback && isLive(sample)) issues.push('退静音')
+  else if (sample.mutedFallback || sample.trace?.mutedFallbacks) issues.push('曾尝试静音')
+  if (sample.phase === 'manual' && isLive(sample)) issues.push('需点按')
+  else if (sample.manual && sample.phase === 'playing') issues.push('手动恢复')
+  else if (sample.phase === 'manual' || sample.manual || sample.trace?.prompt) issues.push('曾需点按')
   if (sample.sound?.failures) issues.push('音轨失败')
   if (sample.longFrames) issues.push('长帧')
   if (sample.dropped) issues.push('丢帧')
@@ -307,7 +316,7 @@ export function soundCounts(samples: NonNullable<Sample['sound']>[]) {
   return `降级 ${fallback}/${changes}${why ? `（${why}）` : ''} 硬跳 ${jumps}（跟随 ${following}，接管后 ${jumps - following}）`
 }
 
-function describeAttempt(sample: Attempt) {
+function describeAttempt(sample: Attempt, live: boolean) {
   const parts = [KIND_LABEL[sample.kind], sample.prepared ? '已备' : '未备']
   const stage = describeStage(sample)
   if (stage) parts.push(stage)
@@ -333,8 +342,8 @@ function describeAttempt(sample: Attempt) {
   if (sample.frameSpinners) parts.push(`首帧后提示 ${sample.frameSpinners}`)
   if (sample.bufferSpinners) parts.push(`缓冲提示 ${sample.bufferSpinners}`)
   if (sample.frameWaits) parts.push(`撤前等待 ${sample.frameWaits} 次·${sample.frameWaitMs ?? 0} ms`)
-  if (sample.phase === 'manual') parts.push('等待点按')
-  if (sample.mutedFallback) parts.push('已退静音')
+  if (sample.phase === 'manual') parts.push(live ? '等待点按' : '曾需点按')
+  if (sample.mutedFallback) parts.push(live ? '已退静音' : '曾尝试静音')
   if (sample.intervention)
     parts.push('首帧前干预（' + { pause: '暂停', seek: '定位', manual: '等待点按' }[sample.intervention.reason] + '）')
   if (sample.manual && !sample.trace) parts.push(`手动恢复 ${sample.manual} 次`)
@@ -357,7 +366,7 @@ export const INPUT_LABEL: Record<SwitchInput, string> = { touch: '触摸', wheel
 export const SCOPE_LABEL = { post: '跨帖', gallery: '帖内' }
 
 export function describeSample(sample: Sample) {
-  const parts = [describeAttempt(sample)]
+  const parts = [describeAttempt(sample, isLive(sample))]
   if (sample.handoff !== undefined) parts.push('交接 ' + sample.handoff)
   const context = sample.context
   if (context) {
@@ -370,7 +379,7 @@ export function describeSample(sample: Sample) {
     if (sample.outcome) parts.push('首次' + OUTCOME_LABEL[sample.outcome])
     parts.push(`重试 ${sample.retries} 次`)
     if (sample.recoveries) parts.push(`已恢复 ${sample.recoveries} 次`)
-    parts.push('最近重试', describeAttempt(sample.retry))
+    parts.push('最近重试', describeAttempt(sample.retry, isLive(sample, sample.retry)))
     if (!sample.retry.outcome && sample.retry.frame === undefined) parts.push(sample.ended ? '重试中断' : '重试中')
   } else if (sample.sequence !== undefined && sample.frame === undefined && !sample.outcome) {
     parts.push(sample.ended ? '已中断' : '等待中')

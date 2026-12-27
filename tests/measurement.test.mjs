@@ -382,6 +382,20 @@ test('a late poster behind the data-ready player is not the first visible conten
   recorder.finish()
 })
 
+test('the issue summary distinguishes a live playback action from an earlier refusal', async () => {
+  const { attention, describeSample } = await server.ssrLoadModule('/src/utils/viewer/diagnostics.ts')
+  const refused = { ...clip, phase: 'manual', trace: { prompt: 'permission', mutedFallbacks: 1 } }
+  assert.equal(attention({ ...refused, mutedFallback: true }), '退静音、需点按')
+  assert.equal(attention({ ...refused, manual: 1 }), '曾尝试静音、需点按')
+  assert.equal(attention({ ...refused, manual: 1, phase: 'playing' }), '曾尝试静音、手动恢复')
+  assert.equal(attention({ ...clip, manual: 1, phase: 'playing' }), '手动恢复')
+  assert.equal(attention({ ...refused, ended: true }), '曾尝试静音、曾需点按')
+  assert.equal(attention({ ...refused, retry: { ...clip, phase: 'playing' } }), '曾尝试静音、曾需点按')
+  assert.match(describeSample(refused), /等待点按/)
+  assert.match(describeSample({ ...refused, ended: true, mutedFallback: true }), /曾需点按 曾尝试静音/)
+  assert.match(describeSample({ ...refused, retries: 1, retry: refused }), /曾需点按.*最近重试.*等待点按/)
+})
+
 test('long animation frames and dropped video frames stay visible together in a switch', async () => {
   const { attention } = await server.ssrLoadModule('/src/utils/viewer/diagnostics.ts')
   const issues = attention({ ...clip, longFrames: 2, dropped: 4, presented: 80 })
