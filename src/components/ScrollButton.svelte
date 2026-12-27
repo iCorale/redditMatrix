@@ -98,11 +98,15 @@
   let hub = $state.raw<HTMLButtonElement>()
   let row = $state.raw<HTMLDivElement>()
   let swallowClick = false
+  let spaceHeld = false
+  let cancelledRelease = false
   $effect(() => {
     if (feed.mode !== 'idle' || !related.length) open = false
   })
 
   async function toggleRelated(event: MouseEvent) {
+    if (cancelledRelease && event.detail === 0) return
+    spaceHeld = false
     open = !open
     if (!open) return
     feed.cancelPendingViewer()
@@ -111,7 +115,27 @@
     if (open) row?.querySelector('button')?.focus({ preventScroll: true })
   }
 
+  function releaseSpace(event: KeyboardEvent) {
+    if (event.key !== ' ') return
+    const held = spaceHeld
+    spaceHeld = false
+    if (event.defaultPrevented) return
+    if (!held || event.isComposing) {
+      // Let native keyup clear :active, but ignore its cancelled click.
+      cancelledRelease = true
+      setTimeout(() => { cancelledRelease = false }, 0)
+      return
+    }
+    // Chromium can clear a tap's :active while Space is down, so the
+    // button no longer dispatches its native click when the key is released.
+    if (hub && !hub.matches(':active')) {
+      event.preventDefault()
+      hub.click()
+    }
+  }
+
   function closeRelated(event: KeyboardEvent) {
+    if (event.key === 'Escape') spaceHeld = false
     if (!open || event.key !== 'Escape' || event.isComposing || event.defaultPrevented) return
     event.preventDefault()
     open = false
@@ -127,6 +151,7 @@
 
   // A tap outside only closes the row; it should not also hit what is underneath.
   function maybeClose(event: PointerEvent) {
+    spaceHeld = false
     // A previous outside press may have turned into a scroll without a click.
     swallowClick = false
     if (!open) return
@@ -150,6 +175,7 @@
 <svelte:window
   onscroll={onScroll}
   onkeydown={closeRelated}
+  onblur={() => { spaceHeld = false }}
   bind:innerHeight={viewportHeight}
   onpointerdowncapture={maybeClose}
   onpointercancelcapture={() => { swallowClick = false }}
@@ -180,6 +206,12 @@
         aria-expanded={open}
         title="相关版块"
         bind:this={hub}
+        onkeydown={event => {
+          cancelledRelease = false
+          if (event.key === ' ' && !event.repeat) spaceHeld = !event.defaultPrevented && !event.isComposing
+        }}
+        onkeyup={releaseSpace}
+        onblur={() => { spaceHeld = false }}
         onclick={toggleRelated}
       >
         {#if open}<Close />{:else}<HubOutline />{/if}
