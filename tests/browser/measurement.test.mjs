@@ -1235,6 +1235,17 @@ async function resumeOnAuthorizedElement(t, mode) {
   await page.route('**/*.mp4', serveTone)
   await page.addInitScript(mode => {
     localStorage.setItem('redditMatrix:sound', '1')
+    if (mode === 'pause') {
+      const draw = CanvasRenderingContext2D.prototype.drawImage
+      window.frameSources = new WeakMap()
+      CanvasRenderingContext2D.prototype.drawImage = function (image, ...args) {
+        const result = draw.call(this, image, ...args)
+        window.frameSources.set(this.canvas, image)
+        if (window.selectedFrame && image instanceof HTMLVideoElement && !image.isConnected && image.src.endsWith('second.mp4'))
+          window.reheated = image
+        return result
+      }
+    }
     if (mode === 'neighbors') {
       window.predicted = []
       const src = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'src')
@@ -1254,8 +1265,13 @@ async function resumeOnAuthorizedElement(t, mode) {
     HTMLVideoElement.prototype.requestVideoFrameCallback = function (fn) {
       return request.call(this, (now, metadata) => {
         const restoring = window.refuse && this === window.authorized && this.src.endsWith('second.mp4') && this.readyState >= 2
+        if (window.holdReturn && this.src.endsWith('second.mp4') && (!window.refuse || restoring)) {
+          window.grantReturn = () => fn(now, metadata)
+          return
+        }
         if (restoring && (mode === 'change' || (mode === 'pause' && window.injected)) && !window.deliverRestored) {
           window.deliverRestored = () => this.requestVideoFrameCallback(fn)
+          window.deliverLate = time => fn(now, { ...metadata, mediaTime: time })
           return
         }
         // WebKit can deliver frame zero before or after clearing seeking.
@@ -1377,6 +1393,58 @@ test('[A4 A6] pausing an authorized handoff after a queued zero frame keeps the 
     !document.querySelector('.img-wrap.covering, .clip-spinner') && window.authorized.playbackRate === 1.5, position)
 })
 
+for (const photo of [true, false]) {
+  test('[A4 A6] a swipe before the authorized frame arrives leaves the selected preview, to ' + (photo ? 'photo' : 'video'), async t => {
+    const { page, panel } = await resumeOnAuthorizedElement(t, 'pause')
+    await page.waitForFunction(() => window.deliverRestored && window.authorized.currentTime >= 5 && !window.authorized.seeking)
+    await page.emulateMedia({ reducedMotion: 'no-preference' })
+    // The old element has decoded data but has submitted only frame zero.
+    // Compare the actual source passed to drawImage, including cross-origin
+    // frames that cannot be read back as pixels.
+    assert.ok(await page.evaluate(() => {
+      window.refuse = false
+      const canvas = document.querySelector('.img-wrap.covering > canvas.slide')
+      const preview = window.frameSources.get(canvas)
+      window.selectedFrame = (selector = '.page canvas.slide') => !!preview && window.frameSources.get(document.querySelector(selector)) === preview
+      return preview && window.early.time === 0 && window.firstPosition === undefined && window.authorized.readyState >= 2
+    }))
+    const at = clientY => [{ clientX: 180, clientY, identifier: 0 }]
+    const [start, end] = photo ? [570, 190] : [190, 570]
+    await panel.dispatchEvent('touchstart', { touches: at(start) })
+    await panel.dispatchEvent('touchmove', { touches: at(end) })
+    await panel.dispatchEvent('touchend', { changedTouches: at(end) })
+    const leaving = await page.evaluate(() => ({
+      hiddenVideo: !!document.querySelector('.departing video'),
+      selected: window.selectedFrame()
+    }))
+    await page.waitForSelector('.img-wrap.settling', { state: 'detached' })
+    await panel.dispatchEvent('touchstart', { touches: at(end) })
+    await panel.dispatchEvent('touchmove', { touches: at(start) })
+    await page.waitForFunction(() => window.reheated?.readyState >= 2)
+    const returning = await page.evaluate(photo => {
+      window.holdReturn = true
+      window.refuse = photo
+      return window.selectedFrame()
+    }, photo)
+    await panel.dispatchEvent('touchend', { changedTouches: at(start) })
+    await page.waitForFunction(() => window.grantReturn)
+    assert.ok(await page.evaluate(photo => document.querySelector('.player video') ===
+      (photo ? window.authorized : window.reheated), photo))
+    const covering = await page.evaluate(() => {
+      const same = window.selectedFrame('.img-wrap.covering > canvas.slide')
+      window.holdReturn = false
+      window.grantReturn()
+      return same
+    })
+    assert.deepEqual({ leaving, returning, covering }, { leaving: { hiddenVideo: false, selected: true }, returning: true, covering: true })
+    await page.waitForFunction(() => {
+      const video = document.querySelector('.player video')
+      return video?.src.endsWith('second.mp4') && video.currentTime > 0.1 && !document.querySelector('.img-wrap.covering')
+    })
+    assert.ok(await page.locator('.player video').evaluate(v => v.currentTime < 2 && v.playbackRate === 1.5))
+  })
+}
+
 test('[A1 A4 A6] a pending authorized handoff yields to a newer position on the timeline', async t => {
   const { page, rail, copy } = await resumeOnAuthorizedElement(t, 'change')
   await page.waitForFunction(() => window.deliverRestored && window.authorized.currentTime >= 5 && !window.authorized.seeking)
@@ -1390,6 +1458,24 @@ test('[A1 A4 A6] a pending authorized handoff yields to a newer position on the 
   assert.ok(await page.evaluate(() => window.authorized.currentTime < 3 && window.authorized.playbackRate === 1.5))
   assert.match(await copy(), /^#1 .*定位 2 次/m)
 })
+
+for (const queued of ['opening', 'previous']) {
+  test('[A1 A4 A6] a frame queued before the latest seek cannot uncover the authorized player, ' + queued, async t => {
+    const { page, rail, position, copy } = await resumeOnAuthorizedElement(t, 'change')
+    await page.waitForFunction(() => window.deliverLate && window.authorized.currentTime >= 5 && !window.authorized.seeking)
+    await rail.focus()
+    await page.keyboard.press('Shift+ArrowRight')
+    await page.waitForFunction(() => !window.authorized.seeking && window.authorized.currentTime >= 10 && window.authorized.readyState >= 2)
+    assert.ok(await page.evaluate(async time => {
+      window.deliverLate(time)
+      await Promise.resolve()
+      return !!document.querySelector('.img-wrap.covering > canvas.slide')
+    }, queued === 'opening' ? 0 : position))
+    await page.waitForFunction(() => !document.querySelector('.img-wrap.covering') &&
+      window.authorized.currentTime >= 10 && !window.authorized.paused && window.authorized.playbackRate === 1.5)
+    assert.match(await copy(), /^#1 .*定位 2 次/m)
+  })
+}
 
 test('[A1 A4 A6] a pending authorized handoff can finish without presentation callbacks', async t => {
   const { page, position, copy } = await resumeOnAuthorizedElement(t, 'data')

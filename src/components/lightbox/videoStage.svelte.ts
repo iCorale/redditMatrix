@@ -28,12 +28,17 @@ export function createVideoStage(view: View) {
   // Its source is still released normally when it leaves the screen.
   let soundPlayer: HTMLVideoElement | undefined
   let warmed = $state.raw<ClipFrame>()
-  let outgoing = $state.raw<ClipFrame>()
   let returning = $state.raw<ClipFrame>()
   let incoming = $state.raw<ClipFrame>()
 
   function selectSoundPlayer(enabled: boolean) {
     soundPlayer = enabled ? view.player?.surface() : undefined
+  }
+
+  // A restored surface may have decoded frame zero while the user is
+  // still looking at a later frame. Only copy a surface we have revealed.
+  function snapshot(id: string, visible?: HTMLVideoElement) {
+    return clipFrame(id, visible) ?? (incoming?.id === id ? incoming : undefined)
   }
 
   function switchTo(leaving: Post, target: Post, animate: boolean, wasReady: boolean, at: number,
@@ -49,22 +54,21 @@ export function createVideoStage(view: View) {
     if (view.sound && player?.status.playback && !player.status.blocked) soundPlayer ??= node
 
     const sliding = animate && !!leaving.embedUrl
-    const keep = sliding && node && node.readyState >= 2 && (!target.embedUrl || (!view.sound && transfer))
+    const visible = wasReady && player?.status.playback ? node : undefined
+    const keep = sliding && visible && visible.readyState >= 2 && (!target.embedUrl || (!view.sound && transfer))
+    const next = preview(target.id)
     // WebKit can block drawImage after pause(). Copy the live frame first,
     // then stop this binding and free its source before the next preview.
-    const frame = leaving.embedUrl ? clipFrame(leaving.id, node) : undefined
+    returning = leaving.embedUrl ? snapshot(leaving.id, visible) : undefined
     departing = player?.retire(!!keep, at)
     if (departing) slot = 1 - slot
 
-    const previous = returning
-    outgoing = sliding && !departing ? frame ?? incoming : undefined
-    returning = outgoing ?? frame
     // An unpromoted player already owns its element. Keep that distinction
     // for the next handoff's metadata gate, including a rapid second swipe.
     if (transfer || !target.embedUrl || !view.sound) selection = transfer
     else if (!node) selection = soundPlayer && { node: soundPlayer, origin: 'authorized' }
     else if (selection) selection = { node, origin: 'current' }
-    incoming = warmed?.id === target.id ? warmed : previous?.id === target.id ? previous : undefined
+    incoming = next
     return transfer
   }
 
@@ -73,14 +77,16 @@ export function createVideoStage(view: View) {
     // Permission can also be denied on resume, after the viewer has sought.
     // This position belongs only to the handoff within this post.
     const resumeAt = node.currentTime
-    incoming = clipFrame(view.id, node) ?? incoming
+    incoming = snapshot(view.id, view.player?.status.ready ? node : undefined)
     view.player?.retire(false)
     selection = { node: soundPlayer, origin: 'authorized', resumeAt }
     return true
   }
 
   function preview(id: string) {
-    return outgoing?.id === id ? outgoing : warmed?.id === id ? warmed : returning?.id === id ? returning : undefined
+    // Preload the opening frame for playback, but don't let it replace
+    // the last visible frame under the finger during a reverse swipe.
+    return returning?.id === id ? returning : warmed?.id === id ? warmed : undefined
   }
 
   // A rapid return can mount the authorized element again before a
@@ -97,10 +103,7 @@ export function createVideoStage(view: View) {
   onDestroy(clearDeparture)
 
   $effect(() => {
-    if (!view.entering) {
-      clearDeparture()
-      outgoing = undefined
-    }
+    if (!view.entering) clearDeparture()
     if ((view.player?.status.ready && unveiling !== view.id) || view.failed) incoming = undefined
   })
 

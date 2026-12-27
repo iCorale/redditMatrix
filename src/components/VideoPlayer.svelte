@@ -59,7 +59,7 @@
   const departures = new WeakSet<HTMLVideoElement>()
   const videoEl = $derived(selection?.node ?? document.createElement('video'))
   let playAttempt = 0
-  let source: { node: HTMLVideoElement; events: AbortController; resumeAt: number } | undefined
+  let source: { node: HTMLVideoElement; events: AbortController; resumeAt: number; firstFrameAfter: number } | undefined
   let playback = $state.raw<Playback>()
   let meter = $state.raw<ReturnType<ViewerDiagnostics['bind']>>()
   let mounted = false
@@ -312,6 +312,12 @@
     // to justify a sparse frame when the user immediately reverses course.
     const from = pendingFrame || video.seeking ? time : video.currentTime
     pendingFrame = safari && video.readyState >= 2 ? { time, from } : null
+    // Before the first visible frame, a seek replaces the resume position.
+    // A callback for an earlier submission must not uncover this position.
+    if (!ready && source?.node === video) {
+      source.resumeAt = 0
+      source.firstFrameAfter = performance.now()
+    }
     video.currentTime = time
   }
 
@@ -342,7 +348,6 @@
   function seekTo(target: number, committed = true) {
     const video = videoEl
     if (!source || !Number.isFinite(target)) return
-    source.resumeAt = 0
     meter?.interrupt('seek')
     playAttempt++
     const time = mediaTime(target)
@@ -358,7 +363,6 @@
 
   function beginTimelineDrag() {
     if (!source) return
-    source.resumeAt = 0
     meter?.interrupt('seek')
     hold.cancel()
     meter?.seeking('preview')
@@ -516,7 +520,7 @@
     if (!src || ended) return
 
     const events = new AbortController()
-    const owner = source = { node, events, resumeAt: 0 }
+    const owner = source = { node, events, resumeAt: 0, firstFrameAfter: 0 }
     const options = { signal: events.signal }
     const currentBinding = () => source === owner && node === videoEl && id === clipId && src === videoUrl
     const frames = typeof node.requestVideoFrameCallback === 'function'
@@ -574,13 +578,16 @@
     if (frames) {
       let frameId = node.requestVideoFrameCallback(trackFrame)
       events.signal.addEventListener('abort', () => node.cancelVideoFrameCallback(frameId), { once: true })
-      function trackFrame(_now: number, metadata: VideoFrameCallbackMetadata) {
+      function trackFrame(now: number, metadata: VideoFrameCallbackMetadata) {
         if (!currentBinding()) return
         if (node.readyState >= 2 &&
+          (!owner.firstFrameAfter || (metadata?.presentationTime ?? now) >= owner.firstFrameAfter) &&
           (!owner.resumeAt || (metadata && isResumeFrame(node, owner.resumeAt, metadata.mediaTime)))) {
-          owner.resumeAt = 0
           if (metadata && pendingFrame && isSeekFrame(pendingFrame.time, metadata.mediaTime, pendingFrame.from)) pendingFrame = null
-          if (readyId !== id) meter?.present('presented')
+          if (readyId !== id) {
+            owner.firstFrameAfter = owner.resumeAt = 0
+            meter?.present('presented')
+          }
           if (metadata && !draggingTimeline) {
             visit?.frame(node, metadata.mediaTime)
             media.frame(metadata.mediaTime)
