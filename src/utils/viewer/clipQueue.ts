@@ -5,7 +5,8 @@ import type { Post } from '../feed/model'
 
 type Slot = { id: string; src: string; node: HTMLVideoElement; retried?: boolean; soughtStart?: boolean; frame?: ClipFrame }
 export type ClipTransfer = Pick<Slot, 'node' | 'src'> & { origin: 'preload'; ready: number }
-export type VideoSelection = ClipTransfer | { node: HTMLVideoElement; origin: 'current' | 'authorized' }
+export type VideoSelection = ClipTransfer | { node: HTMLVideoElement; origin: 'current' } |
+  { node: HTMLVideoElement; origin: 'authorized'; resumeAt?: number }
 
 export type PlaybackBudget = 'blocked' | 'limited' | 'unmeasured' | 'healthy'
 

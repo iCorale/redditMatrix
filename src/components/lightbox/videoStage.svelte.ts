@@ -67,9 +67,12 @@ export function createVideoStage(view: View) {
 
   function restoreSoundPlayer(node: HTMLVideoElement) {
     if (!soundPlayer || node === soundPlayer || selection?.node !== node || !view.sound) return false
+    // Permission can also be denied on resume, after the viewer has sought.
+    // This position belongs only to the handoff within this post.
+    const resumeAt = node.currentTime
     view.player?.retire(false)
     incoming = clipFrame(view.id, node) ?? incoming
-    selection = { node: soundPlayer, origin: 'authorized' }
+    selection = { node: soundPlayer, origin: 'authorized', resumeAt }
     return true
   }
 

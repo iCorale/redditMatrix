@@ -73,7 +73,7 @@
   // The rail pauses the element on drag. Keyboard seeks leave it running.
   // Keep one intent across both interactions until the last frame settles.
   let ended = false
-  let seekIntent: 'play' | 'pause' | undefined
+  let seekIntent: 'play' | 'resume' | 'pause' | undefined
   let seekAttempts = 0
   // Playing a looping clip from its exact end restarts it at the first frame.
   const END_GAP = 0.1
@@ -171,16 +171,18 @@
     }
   }
 
-  export function toggleSound() {
-    if (!source || ended || videoError) return
-    const enabled = blocked || !soundOn
+  function selectSound(enabled: boolean) {
     blocked = false
     playAttempt++
-    if (enabled) audio.activate()
+    if (enabled && source) audio.activate()
     onsound(enabled)
-    const playing = wantsPlay && !timelineActive
-    applySound(videoEl, enabled)
-    if (playing) start(videoEl)
+    if (source) applySound(videoEl, enabled)
+  }
+
+  export function toggleSound() {
+    if (ended || (!source && !videoError)) return
+    selectSound(blocked || !soundOn)
+    if (source && wantsPlay && !timelineActive) start(videoEl)
   }
 
   // Each request belongs to this binding and this user intent. A browser
@@ -218,27 +220,30 @@
     catch (error) { failed(error) }
   }
 
+  function resume() {
+    if (prompt) {
+      meter?.manual()
+      if (visit) visit.summary.manual++
+    }
+    if (blocked) selectSound(true)
+    start(videoEl)
+  }
+
   export function togglePlay() {
-    const video = videoEl
     if (!source || ended || videoError) return
     // The play button remains available when a paused clip's toolbar is hidden.
     if (!finePointer && hidden && !clean) onreveal()
     if (seekIntent) {
       // Pause immediately. Play must wait for the requested frame.
-      if (seekIntent === 'play') pause()
-      else seekIntent = 'play'
+      if (seekIntent !== 'pause') pause()
+      else {
+        if (blocked && soundOn) audio.activate()
+        seekIntent = 'resume'
+      }
       return
     }
-    if (!wantsPlay || paused) {
-      if (prompt) {
-        meter?.manual()
-        if (visit) visit.summary.manual++
-      }
-      if (blocked) toggleSound()
-      start(video)
-    } else {
-      pause()
-    }
+    if (!wantsPlay || paused) resume()
+    else pause()
   }
 
   function onPlay() {
@@ -287,12 +292,15 @@
   function settleSeek(video: HTMLVideoElement, time: number) {
     measure?.seeking(video, false)
     currentTime = video.currentTime
-    const play = seekIntent === 'play'
-    wantsPlay = play
+    const intent = seekIntent
+    wantsPlay = intent === 'play' || intent === 'resume'
     seekIntent = undefined
     seekTarget = null
     seekDelayed = false
-    if (play && video.paused && atMediaTime(video, time)) start(video)
+    if (wantsPlay && video.paused && atMediaTime(video, time)) {
+      if (intent === 'resume') resume()
+      else start(video)
+    }
   }
 
   function armSeek(video: HTMLVideoElement, time: number) {
@@ -323,7 +331,8 @@
     const time = mediaTime(target)
     clearSeekFeedback()
     measure?.seeking(video, committed)
-    seekIntent ??= video.paused ? 'pause' : 'play'
+    // A pending play can leave the native element paused until data arrives.
+    seekIntent ??= wantsPlay ? 'play' : 'pause'
     seekAttempts = 0
     if (atMediaTime(video, time)) return settleSeek(video, time)
     armSeek(video, time)
@@ -337,7 +346,7 @@
     draggingTimeline = true
     followTarget = null
     followIssued = -1
-    seekIntent ??= videoEl.paused ? 'pause' : 'play'
+    seekIntent ??= wantsPlay ? 'play' : 'pause'
     scrubFrom = videoEl.currentTime
     playAttempt++
     videoEl.pause()
@@ -371,6 +380,7 @@
     if (!videoUrl || ended || !source || videoError) return
     measure?.playbackError(current.id)
     failedId = current.id
+    blocked = false
     stopBinding()
     if (clean) onreveal()
   }
@@ -521,6 +531,8 @@
       prepareLoad(node)
       if (retry && node.src === src) node.load()
       else node.src = src
+      if (!retry && selection?.origin === 'authorized' && selection.resumeAt && isFinite(selection.resumeAt))
+        currentTime = node.currentTime = selection.resumeAt
     }
     const media = playback = observeMedia(node, events.signal)
     media.subscribe(() => { starved = media.since !== undefined }, events.signal)

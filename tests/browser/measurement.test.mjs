@@ -1213,3 +1213,72 @@ test('[A1 A6] a user gesture before the first frame preserves the raw timing out
   await sheet.getByText(/首帧前干预 1/).waitFor()
   assert.equal(await sheet.locator('.chart').count(), 0)
 })
+
+test('[A1 A4 A6] a late switch to the authorized element keeps the chosen frame and speed, only within the post', async t => {
+  const next = { data: { ...clip.data, name: 't3_next', url: 'https://images.example/second.mp4' } }
+  const { page, brief, copy } = await measured(t, [clip, next, ...rows(42)])
+  await page.route('**/*.mp4', serveTone)
+  await page.addInitScript(() => {
+    localStorage.setItem('redditMatrix:sound', '1')
+    const play = HTMLMediaElement.prototype.play
+    HTMLMediaElement.prototype.play = function () {
+      window.authorized ??= this
+      if (window.refuse && !this.muted && this !== window.authorized)
+        return Promise.reject(new DOMException('denied', 'NotAllowedError'))
+      return play.call(this)
+    }
+    const request = HTMLVideoElement.prototype.requestVideoFrameCallback
+    HTMLVideoElement.prototype.requestVideoFrameCallback = function (fn) {
+      return request.call(this, (now, metadata) => {
+        if (window.refuse && this === window.authorized && this.src.endsWith('second.mp4') && this.readyState >= 2 && !this.seeking)
+          window.firstPosition ??= metadata.mediaTime
+        fn(now, metadata)
+      })
+    }
+  })
+  await enableDeep(page)
+  await page.locator('#card-0 .img').tap()
+  await brief.tap()
+  await page.waitForFunction(() => window.authorized?.currentTime > 0.2)
+  const panel = page.locator('.overlay')
+  const at = clientY => [{ clientX: 180, clientY, identifier: 0 }]
+  await panel.dispatchEvent('touchstart', { touches: at(560) })
+  await panel.dispatchEvent('touchmove', { touches: at(250) })
+  await page.waitForSelector('.page canvas.slide')
+  await panel.dispatchEvent('touchend', { changedTouches: at(250) })
+  await page.waitForFunction(() => {
+    const video = document.querySelector('.player video')
+    return video && video !== window.authorized && video.currentTime > 0.2
+  })
+  await page.getByRole('button', { name: '暂停', exact: true }).tap()
+  await page.getByLabel('播放速度').selectOption({ label: '1.5×' })
+  const rail = page.getByRole('slider', { name: '播放进度' })
+  await rail.focus()
+  await page.keyboard.press('Shift+ArrowRight')
+  await rail.locator('.preview').waitFor({ state: 'detached' })
+  const position = await page.locator('.player video').evaluate(video => {
+    window.refuse = true
+    return video.currentTime
+  })
+  assert.ok(position >= 5)
+  await page.keyboard.press('Space')
+  await page.waitForFunction(() => window.firstPosition !== undefined && window.authorized.currentTime > 0.1)
+  const state = await page.evaluate(() => ({
+    first: window.firstPosition, position: window.authorized.currentTime,
+    rate: window.authorized.playbackRate, muted: window.authorized.muted
+  }))
+  assert.ok(Math.abs(state.first - position) < 0.2 && state.position >= position - 0.08, JSON.stringify({ position, state }))
+  assert.equal(state.rate, 1.5)
+  assert.equal(state.muted, false)
+  const text = await copy()
+  assert.match(text, /^#1 .*定位 1 次/m)
+  assert.match(text, /预热接管 → 改用授权元素/)
+  await page.evaluate(() => { window.refuse = false })
+  await panel.focus()
+  await page.keyboard.press('ArrowDown')
+  await page.waitForSelector('[data-photo].visible[alt="sky0"]')
+  await page.keyboard.press('ArrowUp')
+  await page.waitForFunction(() => document.querySelector('.player video')?.currentTime > 0.1)
+  const returned = await page.locator('.player video').evaluate(v => v.currentTime)
+  assert.ok(returned < 2, String(returned))
+})

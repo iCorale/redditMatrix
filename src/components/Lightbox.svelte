@@ -740,7 +740,7 @@
         aspectHeight={current?.height ?? 0}
         {finePointer} {clean} hidden={chromeOff} controls={dockControls ? playbackControls : undefined}
         onsound={enabled => {
-          stage.selectSoundPlayer(enabled)
+          if (!enabled || !videoError) stage.selectSoundPlayer(enabled)
           soundOn = enabled
           writeFlag(SOUND_KEY, enabled)
         }}

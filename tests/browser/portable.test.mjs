@@ -4021,3 +4021,83 @@ test('[A6] three natural returns through the loop keep the same preloaded neighb
   await page.waitForSelector('#card-0 .img:focus')
   await page.waitForFunction(() => window.assigned.every(node => !node.hasAttribute('src') && node.paused))
 })
+
+for (const last of ['play', 'pause', 'mute', 'pending']) {
+  test('[A6] keyboard seek during autoplay recovery respects the latest command, last=' + last, async t => {
+    const { page } = await fixture(t, () => [...rows(1), phoneClip('seek'), ...rows(40, 'later')])
+    await page.route('**/*.mp4', serveTone)
+    await page.addInitScript(pending => {
+      localStorage.setItem('redditMatrix:sound', '1')
+      const play = HTMLMediaElement.prototype.play
+      window.mutes = []
+      HTMLMediaElement.prototype.play = function () {
+        window.mutes.push(this.muted)
+        if (pending && window.mutes.length === 1)
+          return new Promise((_, reject) => { window.rejectOld = () => reject(new DOMException('late', 'NotAllowedError')) })
+        if (!pending && window.mutes.length <= 2) return Promise.reject(new DOMException('denied', 'NotAllowedError'))
+        return play.call(this)
+      }
+    }, last === 'pending')
+    await page.goto(homeUrl() + 'r/space?debug=1')
+    await page.locator('#card-0 .img').click()
+    await page.locator('.brief').click()
+    await page.keyboard.press('ArrowDown')
+    if (last !== 'pending') await page.locator('.resume-video button').waitFor()
+    const rail = page.getByRole('slider', { name: '播放进度' })
+    await page.waitForFunction(() => document.querySelector('.player video')?.readyState >= 2)
+    await rail.focus()
+    const keys = ['ArrowRight', ...last === 'pending' ? [] : [' '], ...last === 'pause' ? [' '] : [],
+      ...last === 'mute' ? ['m', 'm'] : []]
+    const seeking = await rail.evaluate(async (node, keys) => {
+      for (const key of keys) {
+        node.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }))
+        await Promise.resolve()
+      }
+      return { pending: !!node.querySelector('.preview'), plays: window.mutes.slice() }
+    }, keys)
+    assert.equal(seeking.pending, true)
+    assert.deepEqual(seeking.plays, last === 'pending' ? [false] : [false, true])
+    await rail.locator('.preview').waitFor({ state: 'detached' })
+    if (last === 'pending') await page.evaluate(() => window.rejectOld())
+    await afterPaint(page)
+    const result = await page.locator('.player video').evaluate(v => ({
+      mutes: window.mutes, paused: v.paused, pref: localStorage.getItem('redditMatrix:sound'), time: v.currentTime
+    }))
+    assert.equal(result.paused, last === 'pause', JSON.stringify(result))
+    assert.ok(result.time >= 0.9)
+    assert.equal(result.pref, last === 'mute' ? '0' : '1')
+    assert.deepEqual(result.mutes, last === 'pending' ? [false, false] : last === 'pause' ? [false, true] : [false, true, last === 'mute'])
+    const text = await page.locator('.diagnostics .live').getAttribute('title')
+    if (last === 'play' || last === 'mute') assert.match(text, /手动恢复 1 次/)
+    else assert.doesNotMatch(text, /手动恢复/)
+  })
+}
+
+for (const choice of ['retry', 'next']) {
+  test('[A6] sound preference changed after a resource failure applies to ' + choice, async t => {
+    const { page, open } = await fixture(t, () => [phoneClip('error'), phoneClip('next'), ...rows(40)])
+    await page.route('**/*.mp4', serveTone)
+    await page.addInitScript(() => {
+      localStorage.setItem('redditMatrix:sound', '1')
+      const play = HTMLMediaElement.prototype.play
+      window.starts = []
+      HTMLMediaElement.prototype.play = function () {
+        window.starts.push(this.muted)
+        if (window.starts.length === 1) return Promise.reject(new DOMException('failed', 'NotSupportedError'))
+        return play.call(this)
+      }
+    })
+    await open()
+    await page.locator('#card-0 .img').click()
+    const retry = page.getByRole('button', { name: '重新加载', exact: true })
+    await retry.waitFor()
+    if (choice === 'retry') await page.getByRole('button', { name: '静音', exact: true }).click()
+    else await page.keyboard.press('m')
+    assert.equal(await page.evaluate(() => localStorage.getItem('redditMatrix:sound')), '0')
+    assert.deepEqual(await page.evaluate(() => window.starts), [false])
+    if (choice === 'retry') await retry.click()
+    else await page.keyboard.press('ArrowDown')
+    await page.waitForFunction(() => document.querySelector('.player video')?.currentTime > 0.1)
+    assert.deepEqual(await page.evaluate(() => window.starts), [false, true])
+  })
+}
