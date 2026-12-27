@@ -1181,3 +1181,35 @@ test('[A1 A4 A6] recovery, readings and video title stay separate on small scree
   await page.locator('.resume-video button').tap()
   await page.waitForFunction(() => document.querySelector('.player video')?.currentTime > 0.2)
 })
+
+test('[A1 A6] a user gesture before the first frame preserves the raw timing outside automatic ranks', async t => {
+  const { page, start, down, live, brief, copy, report } = await measured(t, videoFeed)
+  const media = Promise.withResolvers()
+  t.after(() => media.resolve())
+  await page.route('**/tone.mp4', async route => { await media.promise; await serveTone(route) })
+  await page.addInitScript(() => {
+    const play = HTMLMediaElement.prototype.play
+    HTMLMediaElement.prototype.play = function () {
+      if (!window.playBlocked) {
+        window.playBlocked = true
+        return Promise.reject(new DOMException('denied', 'NotAllowedError'))
+      }
+      return play.call(this)
+    }
+  })
+  await start()
+  await down()
+  await live.getByText('等待点按').waitFor()
+  await page.getByRole('button', { name: '点按播放' }).tap()
+  await page.waitForSelector('.clip-spinner')
+  media.resolve()
+  await brief.filter({ hasText: /首帧 \d+ ms/ }).waitFor()
+  const text = await copy()
+  assert.match(text, /有效 0\/1/)
+  assert.match(text, /^#1 .*帧 \d+ .*首帧前干预（等待点按） 手动恢复 1 次/m)
+  assert.doesNotMatch(text, /^#2 |最近重试 直链/m)
+  const sheet = await report()
+  await sheet.getByText('有效 0 / 1').waitFor()
+  await sheet.getByText(/首帧前干预 1/).waitFor()
+  assert.equal(await sheet.locator('.chart').count(), 0)
+})

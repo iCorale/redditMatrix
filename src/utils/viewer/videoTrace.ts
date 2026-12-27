@@ -130,6 +130,11 @@ export function recordSegment(node: HTMLVideoElement, media: Playback, origin: O
     },
     reveal(ms: number) { if (last.revealed === undefined) patch({ revealed: ms }) },
     interrupt, sync,
+    restartSound() {
+      independent = false
+      patch({ prepare: undefined, ready: undefined, takeover: undefined, fallback: undefined })
+      sync()
+    },
     visibility(hidden: boolean) {
       visible = !hidden
       previous = undefined

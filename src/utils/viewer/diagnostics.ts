@@ -51,6 +51,8 @@ export interface Attempt {
   frameSpinners?: number
   bufferSpinners?: number
   phase?: VideoPhase
+  intervention?: { reason: 'manual' | 'pause' | 'seek'; beforeContent: boolean }
+  manual?: number
   mutedFallback?: boolean
   trace?: VideoTrace
   /** Animation frames over 50 ms during the first second. */
@@ -84,6 +86,7 @@ export interface Attempt {
     prepare?: number; ready?: number; takeover?: number; background?: boolean
     changes: number; fallback: Record<string, number>; jumps: number; following?: number
     failure?: string; failedAt?: number
+    failures?: Record<string, number>; takeovers?: number
   }
   outcome?: 'failed' | 'unavailable'
   /** Image only: how far its preparation got before the switch. */
@@ -207,8 +210,8 @@ export function attention(sample: Sample) {
   if (sample.spinner) issues.push('转圈')
   if (sample.frameSpinners || sample.bufferSpinners) issues.push('缓冲提示')
   if (sample.mutedFallback || sample.trace?.mutedFallbacks) issues.push('退静音')
-  if (sample.phase === 'manual' || sample.trace?.prompt) issues.push('需点按')
-  if (sample.sound?.failure) issues.push('音轨失败')
+  if (sample.phase === 'manual' || sample.manual || sample.trace?.prompt) issues.push('需点按')
+  if (sample.sound?.failures) issues.push('音轨失败')
   if (sample.longFrames) issues.push('长帧')
   if (sample.dropped) issues.push('丢帧')
   if (sample.failure) issues.push('直读失败')
@@ -321,7 +324,10 @@ function describeAttempt(sample: Attempt) {
   const details = describeDetails(sample)
   if (details) parts.push(details)
   if (sample.sound) parts.push(sample.sound.ready === undefined ? '声音未备' : '声音 ' + sample.sound.ready, soundCounts([sample.sound]))
-  if (sample.sound?.failure) parts.push(`音轨失败 ${sample.sound.failure}（${sample.sound.failedAt}）`)
+  if (sample.sound?.takeovers) parts.push(`累计接管 ${sample.sound.takeovers} 次`)
+  if (sample.sound?.failures)
+    parts.push('音轨失败 ' + Object.entries(sample.sound.failures).map(([why, count]) => why + ' ' + count).join(' '))
+  if (sample.sound?.failure) parts.push(`本次音轨失败于 ${sample.sound.failedAt} ms`)
   if (sample.stalls) parts.push(`卡 ${sample.stalls}`)
   if (sample.spinner) parts.push('转圈')
   if (sample.frameSpinners) parts.push(`首帧后提示 ${sample.frameSpinners}`)
@@ -329,6 +335,9 @@ function describeAttempt(sample: Attempt) {
   if (sample.frameWaits) parts.push(`撤前等待 ${sample.frameWaits} 次·${sample.frameWaitMs ?? 0} ms`)
   if (sample.phase === 'manual') parts.push('等待点按')
   if (sample.mutedFallback) parts.push('已退静音')
+  if (sample.intervention)
+    parts.push('首帧前干预（' + { pause: '暂停', seek: '定位', manual: '等待点按' }[sample.intervention.reason] + '）')
+  if (sample.manual && !sample.trace) parts.push(`手动恢复 ${sample.manual} 次`)
   if (sample.longFrames) parts.push(`长帧 ${sample.longFrames}·${sample.worstFrame}`)
   if (sample.presented) parts.push(`丢 ${sample.dropped ?? 0}/${sample.presented}`)
   if (sample.outcome) parts.push(OUTCOME_LABEL[sample.outcome])

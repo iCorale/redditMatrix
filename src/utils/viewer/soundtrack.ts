@@ -49,7 +49,7 @@ async function soundtrackBytes(src: string, signal: AbortSignal) {
 }
 
 export type SoundEvent = {
-  type: 'prepare' | 'ready' | 'change' | 'jump' | 'takeover' | 'failure'
+  type: 'prepare' | 'ready' | 'change' | 'jump' | 'takeover' | 'failure' | 'off'
   reason?: string
   following?: boolean
 }
@@ -289,6 +289,7 @@ export function createSoundtrack(video: Media, audio: AudioSession, speed: Retur
     speed.settle()
     restore()
     if (leaving) video.muted = false
+    else measure?.({ type: 'off' })
   }
 
   return { set, dispose, get active() { return ours } }

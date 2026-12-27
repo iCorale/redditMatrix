@@ -78,12 +78,13 @@ function setup(t, options = {}) {
 }
 
 test('takeover stays at the old rate for 100ms and a release keeps native sound off', async t => {
-  const { track, video, ready, messages, ramps } = setup(t)
+  const { track, video, ready, messages, ramps, events } = setup(t)
   await ready()
   assert.equal(video.muted, false)
   assert.equal(messages.at(-1).pos, 1 + mediaRate(1) * 0.1)
   track.set(2)
   assert.deepEqual(ramps, [[1, 0.01]])
+  assert.deepEqual(events.map(e => e.type), ['prepare', 'ready', 'takeover', 'change'])
   assert.ok(video.muted && !video.audioTracks[0].enabled)
   t.mock.timers.tick(99)
   assert.equal(video.playbackRate, mediaRate(1))
@@ -95,6 +96,7 @@ test('takeover stays at the old rate for 100ms and a release keeps native sound 
   assert.equal(video.playbackRate, 1.5)
   assert.equal(messages.at(-1).rate, 1.5)
   track.dispose(false)
+  assert.equal(events.at(-1).type, 'off')
   assert.ok(video.muted && video.audioTracks[0].enabled)
   assert.equal(messages.at(-1).type, 'dispose')
 })
@@ -156,7 +158,7 @@ test('waiting stops follow, stale positions cannot move resumed audio, only sust
 })
 
 for (const failure of ['interrupted', 'processor']) test(failure + ' returns sound to native playback', async t => {
-  const { video, track, ready, ctx, nodes } = setup(t)
+  const { video, track, ready, ctx, nodes, events } = setup(t)
   await ready()
   track.set(2)
   if (failure === 'processor') nodes[0].onprocessorerror()
@@ -167,6 +169,7 @@ for (const failure of ['interrupted', 'processor']) test(failure + ' returns sou
     assert.equal(video.muted, true)
     t.mock.timers.tick(1)
   }
+  assert.deepEqual(events.at(-1), { type: 'failure', reason: failure === 'processor' ? '处理器失败' : '音频中断' })
   assert.ok(!video.muted && video.audioTracks[0].enabled)
   t.mock.timers.tick(100)
   assert.equal(video.playbackRate, 2)

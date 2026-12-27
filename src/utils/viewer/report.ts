@@ -16,6 +16,8 @@ type Metric = Measured | ((sample: Sample) => number | undefined)
 
 function readings(group: Sample[], key: Metric) {
   return group.flatMap(sample => {
+    if (sample.intervention && (key === 'frame' || key === 'revealed' ||
+      (key === 'content' && sample.intervention.beforeContent))) return []
     if (sample.background) {
       const beforeHide = key === 'handoff' ? !!sample.visibleThrough : key === 'content' && sample.visibleThrough === 'content'
       if (!beforeHide) return []
@@ -249,6 +251,7 @@ export function groupStats(samples: readonly Sample[]) {
       ['数据就绪回退', count(s => s.frameSource === 'data')],
       ['帧数重置', count(s => s.qualityReset)],
       ['播放故障', count(s => s.playbackFailed)],
+      ['首帧前干预', count(s => s.intervention)],
       ['重试', sum(s => s.retries)],
       ['已恢复', sum(s => s.recoveries)],
       ['重试中', count(s => s.retry && !s.ended && !s.retry.outcome && s.retry.frame === undefined)],
@@ -289,7 +292,7 @@ export function diagnosticsReport(samples: readonly Sample[], environment: strin
   return [
     `redditMatrix 换帖测量 v2 · ${environment}`,
     '帧源 · 播放器有效帧 1',
-    '首次尝试按跨帖/帖内和媒体分类。有效=前台首次成功，等待、中断、失败、跨后台、数据就绪回退和手动重试不参与首帧分位。各阶段仅统计有值样本。等待=截至复制、失败或中断时已等的毫秒数。手动重试从点按起算，只展开最近一次。'
+    '首次尝试按跨帖/帖内和媒体分类。有效=前台首次成功，等待、中断、失败、跨后台、首帧前干预、数据就绪回退和手动重试不参与首帧分位。各阶段仅统计有值样本。等待=截至复制、失败或中断时已等的毫秒数。手动重试从点按起算，只展开最近一次。'
       + '中位/P90 毫秒，从提交换帖起算。交接=同步切换耗时，见=首个画面（预备帧、封面或首帧），帧=视频帧回调，图=图片可用，'
       + '撤=封面从视频下方移除，转圈=出现中央加载提示，长帧=头 1 秒超过 50 毫秒的帧，丢=首帧后前台有效区间丢帧/总帧。'
       + 'r=交接时 readyState·播放点后已缓冲秒数，待查=Redgifs 文件地址尚未查到，卡=撤封面后播放缓冲次数，主动定位单列。'

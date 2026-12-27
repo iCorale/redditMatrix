@@ -267,6 +267,11 @@ export function createViewerDiagnostics(depth: VisitSummary | boolean = false) {
       const next = phase === 'waiting' && media.moving ? 'playing' : phase
       if (current()?.phase !== next) update({ phase: next })
     }
+    function intervene(reason: 'pause' | 'seek' | 'manual') {
+      const attempt = current()
+      if (attempt && attempt.frame === undefined && !attempt.intervention)
+        update({ intervention: { reason, beforeContent: attempt.content === undefined } })
+    }
     media.subscribe(() => { if (phase === 'waiting') syncPhase() }, signal)
     return {
       frame: segment?.frame,
@@ -284,13 +289,22 @@ export function createViewerDiagnostics(depth: VisitSummary | boolean = false) {
       },
       interrupt(reason: 'pause' | 'seek') {
         if (signal.aborted) return
+        intervene(reason)
         video?.endWait()
         interrupt(reason)
       },
-      denied(reason: Prompt) { if (!signal.aborted) segment?.denied(reason) },
+      denied(reason: Prompt) {
+        if (signal.aborted) return
+        intervene('manual')
+        segment?.denied(reason)
+      },
       refused(audible: boolean) { if (!signal.aborted) segment?.refused(audible) },
       muted() { if (!signal.aborted) segment?.muted() },
-      manual() { if (!signal.aborted) segment?.manual() }
+      manual() {
+        if (signal.aborted) return
+        update({ manual: (current()?.manual ?? 0) + 1 })
+        segment?.manual()
+      }
     }
   }
 
@@ -319,10 +333,25 @@ export function createViewerDiagnostics(depth: VisitSummary | boolean = false) {
 
   // The audio track can finish preparing after a retry or an A → B → A.
   function soundFor(target: string) {
+    if (target !== id || !live) return
     const owner = ++soundOwner
+    const previous = current()?.sound
+    if (previous) {
+      // A new track may spend seconds waiting for the nearest prediction
+      // before prepare. Keep totals, never pair the two tracks' times.
+      segment?.restartSound()
+      update({ sound: {
+        ...previous, prepare: undefined, ready: undefined, takeover: undefined, failure: undefined,
+        failedAt: undefined, background: undefined
+      } })
+    }
     return (event: SoundEvent) => untrack(() => {
       const active = current()
       if (!active || target !== id || owner !== soundOwner) return
+      if (event.type === 'off') {
+        soundOwner++
+        return
+      }
       const stats: NonNullable<Attempt['sound']> = { changes: 0, jumps: 0, fallback: {}, ...active.sound }
       const elapsed = Math.round(performance.now() - at)
       if (event.type !== 'change' && event.type !== 'jump') segment?.sound(event.type, event.reason)
@@ -335,10 +364,14 @@ export function createViewerDiagnostics(depth: VisitSummary | boolean = false) {
         stats.ready = elapsed
         stats.background = crossedBackground
       }
-      if (event.type === 'takeover') stats.takeover = elapsed
-      if (event.type === 'failure') {
+      if (event.type === 'takeover') {
+        stats.takeover = elapsed
+        stats.takeovers = (stats.takeovers ?? 0) + 1
+      }
+      if (event.type === 'failure' && event.reason) {
         stats.failure = event.reason
         stats.failedAt = elapsed
+        stats.failures = { ...stats.failures, [event.reason]: (stats.failures?.[event.reason] ?? 0) + 1 }
       }
       if (event.type === 'change') {
         stats.changes++
