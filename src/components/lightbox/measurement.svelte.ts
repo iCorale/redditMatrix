@@ -4,7 +4,7 @@ import type { SoundEvent } from '@utils/viewer/soundtrack'
 import type { Playback } from '@utils/viewer/playback'
 import { interrupted, recordSegment, type Interruption, type Origin, type Prompt, type SelectionState, type VideoPhase } from '@utils/viewer/videoTrace'
 import { LONG_FRAME_MS, photoHandover, type Attempt, type DetailSample, type PhotoStages, type Sample, type SwitchContext } from '@utils/viewer/diagnostics'
-import { observePlayback } from '@utils/viewer/videoMetrics'
+import { observePlayback, type SeekPhase } from '@utils/viewer/videoMetrics'
 
 type Mark = 'content' | 'frame' | 'revealed' | 'spinner' | 'failed' | 'unavailable'
 export type Handover = Pick<Attempt, 'kind' | 'prepared' | 'known' | 'cover' | 'lookup' | 'waited' | 'ready' | 'ahead'> & {
@@ -267,10 +267,9 @@ export function createViewerDiagnostics(depth: VisitSummary | boolean = false) {
         mark(target, 'frame', source)
         video?.present()
       },
-      seeking(committed: boolean) {
+      seeking(phase: SeekPhase) {
         if (signal.aborted) return
-        if (committed) video?.seek()
-        else video?.endSeek()
+        video?.seek(phase)
       },
       state(next: VideoPhase, selected: SelectionState, muted: boolean) {
         if (signal.aborted) return

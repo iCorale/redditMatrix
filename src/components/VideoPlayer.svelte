@@ -290,7 +290,7 @@
   }
 
   function settleSeek(video: HTMLVideoElement, time: number) {
-    meter?.seeking(false)
+    meter?.seeking('settled')
     currentTime = video.currentTime
     const intent = seekIntent
     wantsPlay = intent === 'play' || intent === 'resume'
@@ -330,7 +330,7 @@
     playAttempt++
     const time = mediaTime(target)
     clearSeekFeedback()
-    meter?.seeking(committed)
+    meter?.seeking(committed ? 'commit' : 'preview')
     // A pending play can leave the native element paused until data arrives.
     seekIntent ??= wantsPlay ? 'play' : 'pause'
     seekAttempts = 0
@@ -342,7 +342,7 @@
     if (!source) return
     meter?.interrupt('seek')
     hold.cancel()
-    meter?.seeking(false)
+    meter?.seeking('preview')
     draggingTimeline = true
     followTarget = null
     followIssued = -1
