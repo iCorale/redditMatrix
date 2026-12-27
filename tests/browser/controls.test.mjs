@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { afterPaint, fixture, homeUrl, rows } from './fixture.mjs'
+import { serveTone } from './tone.mjs'
 
 test('[A1] control hit boxes stay fixed during an edge press and slide out', async t => {
   const { page, open, calls } = await fixture(t)
@@ -957,7 +958,9 @@ test('[A5 A6] phone controls keep 44px taps while floating viewer glass stays at
   const clip = { data: { name: 't3_size', title: 'Size', width: 1280, height: 720, url: 'https://images.example/size.mp4' } }
   const { page } = await fixture(t, () => [rows(1)[0], clip, ...rows(40, 2)], true)
   await page.setViewportSize({ width: 390, height: 844 })
-  await page.route('**/size.mp4', () => {})
+  const data = Promise.withResolvers()
+  t.after(() => data.resolve())
+  await page.route('**/size.mp4', async route => { await data.promise; await serveTone(route) })
   await page.goto(homeUrl() + 'settings')
   await page.getByRole('slider').waitFor()
   assert.deepEqual(await smallTaps(page, '#app'), [])
@@ -1034,7 +1037,21 @@ test('[A5 A6] phone controls keep 44px taps while floating viewer glass stays at
   assert.equal((await unlock.locator('svg').boundingBox()).x, lock.x)
   await unlock.evaluate(node => { node.style.letterSpacing = '' })
   await page.locator('.details > button').tap()
+  // Before a first frame, the cover needs a real playback action. The
+  // smaller, passive pause mark belongs to an already visible frame.
+  const resume = page.getByRole('button', { name: '点按播放' })
+  await resume.waitFor()
+  assert.equal(await page.locator('.paused-mark').count(), 0)
+  assert.deepEqual(await smallTaps(page, '.overlay'), [], 'resume with an outstanding request')
+  await resume.tap()
+  data.resolve()
+  await page.waitForFunction(() => {
+    const video = document.querySelector('.player video')
+    return video?.currentTime > 0.2 && video.playbackRate === 2 && !document.querySelector('.img-wrap.covering')
+  })
+  await page.locator('.details > button').tap()
   await page.locator('.paused-mark').waitFor()
+  assert.equal(await resume.count(), 0)
   assert.deepEqual(await faces(['.paused-mark']), ['.paused-mark 36'])
 })
 
