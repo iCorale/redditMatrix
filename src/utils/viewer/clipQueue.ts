@@ -1,4 +1,5 @@
 import { clipFrame, type ClipFrame } from './preload'
+import { bufferAt, observeMedia, playableSeconds, type Playback } from './playback'
 import { clipSource } from './clipSource'
 import type { Post } from '../feed/model'
 
@@ -6,71 +7,21 @@ type Slot = { id: string; src: string; node: HTMLVideoElement; retried?: boolean
 export type ClipTransfer = Pick<Slot, 'node' | 'src'> & { origin: 'preload'; ready: number }
 export type VideoSelection = ClipTransfer | { node: HTMLVideoElement; origin: 'current' | 'authorized' }
 
-// Measure continuous playable time, not bytes downloaded after a gap.
-// Short looping clips qualify once the whole file is buffered.
-export function playableSeconds(node: HTMLVideoElement) {
-  if (node.readyState < 2 || node.seeking) return 0
-  const ranges = node.buffered
-  for (let i = 0; i < ranges.length; i++) {
-    const end = ranges.end(i)
-    const start = ranges.start(i)
-    if (start <= node.currentTime && node.currentTime <= end) {
-      if (start < 0.05 && end >= node.duration - 0.05) return Infinity
-      return (end - node.currentTime) / node.playbackRate
-    }
-  }
-  return 0
-}
-
 export type PlaybackBudget = 'blocked' | 'limited' | 'unmeasured' | 'healthy'
 
-// WebKit can omit playing after a stall. Let both background queues resume
-// on the same evidence: the playhead advanced inside a known buffered range.
-// A seek, a timeupdate at the same position or empty ranges cannot prove it.
-export function watchStall(node: HTMLVideoElement, signal: AbortSignal) {
-  let at: number | undefined
-  let seeking = node.seeking
-  node.addEventListener('waiting', () => { at = node.currentTime }, { signal })
-  node.addEventListener('playing', () => { at = undefined }, { signal })
-  // A seek can clear the property before dispatching timeupdate, then
-  // dispatch seeked. That jump is not evidence of continuous playback.
-  node.addEventListener('seeking', () => { seeking = true }, { signal })
-  node.addEventListener('seeked', () => {
-    seeking = false
-    if (at !== undefined) at = node.currentTime
-  }, { signal })
-  node.addEventListener('timeupdate', () => {
-    if (at === undefined || seeking) return
-    const advanced = node.currentTime > at
-    at = node.currentTime
-    if (advanced && !node.paused && !node.seeking && node.readyState >= 3 && playableSeconds(node) > 0) at = undefined
-  }, { signal })
-  return () => at !== undefined
-}
-
-export function watchPlayback(node: HTMLVideoElement, set: (level: PlaybackBudget, spare: boolean) => void) {
+export function watchPlayback(node: HTMLVideoElement, set: (level: PlaybackBudget, spare: boolean) => void,
+  playback?: Playback) {
   const controller = new AbortController()
-  const options = { signal: controller.signal }
-  const stalled = watchStall(node, controller.signal)
-  let position = node.currentTime
-  let advancing = false
-  const update = (event?: Event) => {
-    const waiting = stalled()
-    if (waiting || node.seeking || node.paused || event?.type === 'seeked') {
-      advancing = false
-      position = node.currentTime
-    } else if (event?.type === 'timeupdate') {
-      if (node.currentTime > position) advancing = true
-      position = node.currentTime
-    }
-    // An empty TimeRanges is inconclusive. Require both advancing playback
-    // and HAVE_ENOUGH_DATA, and never infer spare capacity for distant work.
-    if (advancing && node.readyState === 4 && !node.buffered.length) return set('unmeasured', false)
-    const seconds = waiting ? 0 : playableSeconds(node)
+  const media = playback ?? observeMedia(node, controller.signal)
+  function update() {
+    const buffer = bufferAt(node)
+    // With unknown ranges we can prepare the nearest clip after actual
+    // progress, but never infer spare capacity for more distant requests.
+    if (!media.blocked && media.moving && node.readyState === 4 && !buffer) return set('unmeasured', false)
+    const seconds = media.blocked ? 0 : playableSeconds(node, buffer)
     set(seconds < 0.5 ? 'blocked' : seconds < 2 ? 'limited' : 'healthy', seconds >= 6)
   }
-  for (const event of ['waiting', 'playing', 'loadeddata', 'progress', 'timeupdate', 'seeked', 'ratechange'])
-    node.addEventListener(event, update, options)
+  media.subscribe(update, controller.signal)
   update()
   return () => controller.abort()
 }

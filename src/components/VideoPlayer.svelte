@@ -9,6 +9,7 @@
   import type { DeepVisit } from '@utils/viewer/deepVisit'
   import type { AudioSession } from '@utils/viewer/audioSession'
   import type { VideoSelection } from '@utils/viewer/clipQueue'
+  import { observeMedia, type Playback } from '@utils/viewer/playback'
   import { createSoundtrack } from '@utils/viewer/soundtrack'
   import type { ViewerDiagnostics } from './lightbox/measurement.svelte'
   import { createRateSwitch, mediaRate, safari } from '@utils/viewer/playbackRate'
@@ -58,6 +59,7 @@
   const departures = new WeakSet<HTMLVideoElement>()
   const videoEl = $derived(selection?.node ?? document.createElement('video'))
   let playAttempt = 0
+  let playback = $state.raw<Playback>()
   let blocked = $state(false)
   let followTarget: number | null = null
   let followIssued = -1
@@ -82,6 +84,7 @@
     get ready() { return ready },
     get paused() { return paused },
     get decoded() { return decodedId === current.id },
+    get playback() { return playback },
     get metadata() { return metadataId === current.id },
     get boosting() { return hold.active },
     get lockProgress() { return hold.progress },
@@ -156,7 +159,7 @@
     if (muted) node.setAttribute('muted', '')
     else node.removeAttribute('muted')
     if (safari && enabled && !videoError) {
-      soundtrack = createSoundtrack(node, audio, speed, nextVideo, measure?.soundFor(current.id))
+      soundtrack = createSoundtrack(node, audio, speed, nextVideo, measure?.soundFor(current.id), playback)
     }
   }
 
@@ -441,6 +444,7 @@
   $effect(() => {
     const node = videoEl, src = videoUrl
     if (ended || !node || !clipId) return
+    const source = new AbortController()
     untrack(() => {
       draggingTimeline = false
       seekIntent = undefined
@@ -450,17 +454,19 @@
       failedId = metadataId = decodedId = readyId = undefined
       paused = true
       if (!src) return
-      applySound(node)
       if (selection?.origin !== 'preload' || selection.src !== src || node.src !== src) {
         prepareLoad(node)
         node.src = src
       }
+      playback = observeMedia(node, source.signal)
+      applySound(node)
       speed.set(node, rate)
       if (node.readyState >= 2) markDecoded(node)
       noteVideoSize()
       start(node)
     })
     return () => {
+      source.abort()
       playAttempt++
       hold.cancel()
       clearSeekFeedback()
@@ -486,6 +492,7 @@
     let frameId = node.requestVideoFrameCallback(trackFrame)
     function trackFrame(_now: number, metadata: VideoFrameCallbackMetadata) {
       if (!active || node !== videoEl || id !== clipId || src !== videoUrl) return
+      if (metadata) playback?.frame(metadata.mediaTime)
       if (visit && metadata && !draggingTimeline) visit.frame(node, metadata.mediaTime)
       if (node.readyState >= 2) decodedId = readyId = id
       if (!node.paused && !node.seeking && !draggingTimeline) currentTime = node.currentTime

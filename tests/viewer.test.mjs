@@ -1007,3 +1007,68 @@ test('a stale prediction with the same post id cannot be promoted after the sign
   assert.equal(nodes[0].loads, 1)
   assert.equal(nodes[0].src, src)
 })
+
+test('a late scheduler sees pre-decode waiting and only a fresh buffered advance frees downloads', async t => {
+  const { observeMedia } = await server.ssrLoadModule('/src/utils/viewer/playback.ts')
+  const { scheduler, input, player, nodes } = await schedulerFixture(t)
+  const source = new AbortController()
+  const playback = observeMedia(player, source.signal)
+  const emit = event => player.dispatchEvent(new Event(event))
+  player.readyState = 2
+  emit('waiting')
+  const since = playback.since
+  assert.equal(typeof since, 'number')
+  playback.frame(2)
+  emit('waiting')
+  assert.equal(playback.since, since)
+  player.readyState = 4
+  scheduler.sync({ ...input, playback })
+  assert.equal(nodes.length, 0)
+  emit('timeupdate')
+  assert.equal(nodes.length, 0)
+  const ranges = player.buffered
+  player.buffered = { length: 0 }
+  player.currentTime++
+  emit('timeupdate')
+  assert.equal(playback.since, undefined)
+  assert.equal(playback.running, true)
+  assert.equal(nodes.length, 0)
+  player.buffered = ranges
+  emit('progress')
+  emit('timeupdate')
+  assert.equal(nodes.length, 0)
+  player.currentTime += 0.1
+  emit('timeupdate')
+  assert.equal(nodes.length, 1)
+  const first = nodes[0]
+  source.abort()
+  emit('waiting')
+  assert.equal(first.src, input.window.ahead.embedUrl)
+  scheduler.clear()
+  assert.equal(first.src, '')
+})
+
+test('waiting ends on continuous media frames but not on a seek, a loop or a solitary frame', async t => {
+  const { observeMedia } = await server.ssrLoadModule('/src/utils/viewer/playback.ts')
+  const { player } = await schedulerFixture(t)
+  const source = new AbortController()
+  const media = observeMedia(player, source.signal)
+  const emit = event => player.dispatchEvent(new Event(event))
+  emit('waiting')
+  media.frame(4)
+  assert.equal(media.blocked, true)
+  media.frame(0)
+  assert.equal(media.blocked, true)
+  player.seeking = true
+  emit('seeking')
+  player.seeking = false
+  player.currentTime = 8
+  emit('timeupdate')
+  media.frame(8)
+  emit('seeked')
+  media.frame(8)
+  assert.equal(media.blocked, true)
+  media.frame(8.05)
+  assert.equal(media.blocked, false)
+  source.abort()
+})

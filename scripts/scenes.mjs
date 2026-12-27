@@ -111,7 +111,7 @@ const areas = [
   ['A4 A7', 'utils/viewer/{posts,pager.svelte}.ts'],
   ['A5', 'components/PhotoDetail.svelte', 'utils/viewer/{zoom,photoZoom.svelte}.ts', 'tools/jpeg/**'],
   ['A6', 'components/Video*.svelte', 'components/lightbox/SpeedFeedback.svelte', 'utils/{video*,seekFrame}.ts',
-    'utils/viewer/{clip*,audioSession,soundtrack,wsola,playbackRate,videoHold.svelte}.ts'],
+    'utils/viewer/{clip*,audioSession,soundtrack,wsola,playback,playbackRate,videoHold.svelte}.ts'],
   ['A7', 'utils/feed/{paging,retry}.ts'],
   ['A8', 'utils/{history,navigation.svelte}.ts', 'store/visits.ts', 'assets/sw.js']
 ]

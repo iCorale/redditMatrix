@@ -4,6 +4,7 @@ import { getRedgifsMedia } from '../api'
 import { clipLookup, clipSource } from './clipSource'
 import { galleryPreloader, prepareNeighbor, type ClipFrame } from './preload'
 import type { MediaWindow } from './window'
+import type { Playback } from './playback'
 
 type Demand = {
   window: MediaWindow
@@ -12,6 +13,7 @@ type Demand = {
   ready: boolean
   failed: boolean
   player?: HTMLVideoElement
+  playback?: Playback
   unplayable: boolean
   sound: boolean
   dragging: boolean
@@ -157,7 +159,7 @@ export function createMediaScheduler(show: (frame?: ClipFrame) => void, resolved
       if (current) clear()
       return
     }
-    const changed = !current || current.player !== input.player ||
+    const changed = !current || current.player !== input.player || current.playback !== input.playback ||
       current.window.current !== input.window.current || current.unplayable !== input.unplayable
     current = input
     if (changed) {
@@ -173,7 +175,7 @@ export function createMediaScheduler(show: (frame?: ClipFrame) => void, resolved
           buffer = level
           spare = ample
           if (!initial) schedule()
-        })
+        }, input.playback)
         initial = false
       }
     }

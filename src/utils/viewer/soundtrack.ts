@@ -1,5 +1,5 @@
 import type { AudioSession } from './audioSession'
-import { playableSeconds, watchStall } from './clipQueue'
+import { bufferAt, observeMedia, playableSeconds, type Playback } from './playback'
 import { mediaRate, STOP_MS, type createRateSwitch, type Media } from './playbackRate'
 import workletUrl from './wsola.ts?worker&url'
 
@@ -53,16 +53,15 @@ export type SoundEvent = { type: 'prepare' | 'ready' | 'change' | 'jump'; reason
 // Each audible source owns its requests, messages and pending speed. A
 // promoted or reused element starts a fresh lifetime even for the same URL.
 export function createSoundtrack(video: Media, audio: AudioSession, speed: ReturnType<typeof createRateSwitch>,
-  nextVideo: () => HTMLVideoElement | undefined, measure?: (event: SoundEvent) => void) {
+  nextVideo: () => HTMLVideoElement | undefined, measure?: (event: SoundEvent) => void, playback?: Playback) {
   audio.activate()
   const controller = new AbortController()
   const { signal } = controller
-  const stalled = watchStall(video, signal)
+  const media = playback ?? observeMedia(video, signal)
   let context: AudioContext
   const startTime = video.currentTime
   let node: AudioWorkletNode | undefined
   let gain: GainNode | undefined
-  let running = !video.paused && !video.seeking && video.readyState >= 3
   let following = false
   let ready = false
   let ours = false
@@ -118,7 +117,7 @@ export function createSoundtrack(video: Media, audio: AudioSession, speed: Retur
 
   function sync(jump = false) {
     if (!ready) return
-    const playing = running && !video.paused && !video.seeking
+    const playing = media.running
     const active = context.state === 'running'
     if (ours && playing && !active) {
       watchdog ??= setTimeout(() => {
@@ -161,7 +160,7 @@ export function createSoundtrack(video: Media, audio: AudioSession, speed: Retur
   function schedule() {
     // The same event can give watchPlayback enough buffer to create or
     // upgrade the neighbour. Check after all its listeners have run.
-    if (!context && running && video.audioTracks?.length) check ??= setTimeout(prepare, 0)
+    if (!context && media.running && video.audioTracks?.length) check ??= setTimeout(prepare, 0)
   }
 
   function prepare() {
@@ -171,8 +170,9 @@ export function createSoundtrack(video: Media, audio: AudioSession, speed: Retur
     if (!audio.context || video.paused || video.seeking) return
     // An existing worklet may follow playback before we have enough
     // evidence to spend bandwidth on a new background download.
-    if (!running || stalled() || video.readyState < 3) return
-    if (video.buffered.length ? playableSeconds(video) < 2 : video.readyState < 4 || video.currentTime <= startTime) {
+    if (!media.running || media.blocked) return
+    const buffer = bufferAt(video)
+    if (buffer ? playableSeconds(video, buffer) < 2 : video.readyState < 4 || !media.moving || video.currentTime <= startTime) {
       idle = undefined
       return
     }
@@ -229,22 +229,12 @@ export function createSoundtrack(video: Media, audio: AudioSession, speed: Retur
     } catch (error) { fail(error === limit ? '超限' : reason) }
   }
 
-  function resume() {
-    running = !video.paused && !video.seeking && video.readyState >= 3
+  media.subscribe(event => {
+    if (!media.running) idle = undefined
+    if (event === 'ratechange' && ready && !ours) node?.port.postMessage({ type: 'rate', rate: video.playbackRate })
     schedule()
     sync()
-  }
-  for (const event of ['playing', 'seeked', 'timeupdate']) video.addEventListener(event, resume, { signal })
-  for (const event of ['waiting', 'pause', 'seeking', 'ended']) video.addEventListener(event, () => {
-    if (event === 'pause' && !video.paused) return
-    running = false
-    idle = undefined
-    sync()
-  }, { signal })
-  for (const event of ['loadedmetadata', 'loadeddata', 'progress']) video.addEventListener(event, schedule, { signal })
-  video.addEventListener('ratechange', () => {
-    if (ready && !ours) node?.port.postMessage({ type: 'rate', rate: video.playbackRate })
-  }, { signal })
+  }, signal)
   schedule()
 
   function apply(rate: number) {
@@ -295,5 +285,5 @@ export function createSoundtrack(video: Media, audio: AudioSession, speed: Retur
     if (leaving) video.muted = false
   }
 
-  return { set, dispose }
+  return { set, dispose, get active() { return ours } }
 }

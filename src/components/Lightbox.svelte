@@ -322,6 +322,7 @@
       sound: soundOn, unplayable: lookupFailed, failed: videoError,
       photoAvailable: !!photo && photo.kind !== 'error',
       ready: embedUrl ? !!player?.status.decoded : imgLoaded,
+      playback: embedUrl && player?.status.decoded ? player.status.playback : undefined,
       player: embedUrl && player?.status.decoded ? player.surface() : undefined
     })
   })

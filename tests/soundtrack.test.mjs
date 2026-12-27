@@ -539,3 +539,29 @@ test('waiting survives a seek that sends timeupdate after clearing seeking but b
   t.mock.timers.tick(0)
   assert.deepEqual([level, requests.length], ['healthy', 1])
 })
+
+test('an active worklet cannot run ahead on a same-position update or across a known gap', async t => {
+  const { ready, track, video, messages } = setup(t)
+  await ready()
+  track.set(2)
+  t.mock.timers.tick(100)
+  const follows = () => messages.filter(e => e.type === 'sync').at(-1).playing
+  video.emit('waiting')
+  video.emit('timeupdate')
+  assert.equal(follows(), false)
+  video.buffered.start = () => 5
+  video.currentTime += 0.25
+  video.emit('timeupdate')
+  assert.equal(follows(), false)
+  video.buffered.start = () => 0
+  video.emit('timeupdate')
+  assert.equal(follows(), false)
+  video.currentTime += 0.25
+  video.emit('timeupdate')
+  assert.equal(follows(), true)
+  video.emit('waiting')
+  video.buffered = { length: 0 }
+  video.currentTime += 0.25
+  video.emit('timeupdate')
+  assert.equal(follows(), true)
+})
