@@ -470,8 +470,9 @@
   const toolbarHidden = $derived(chromeOff || draggingTimeline)
   const hints = createViewerHints(() => isZoomed ? undefined : edge)
   const showCaption = $derived(!!current && !embedUrl)
-  // A covered player or a clean screen cannot paint timeline children.
-  const progressOnTimeline = $derived(nativeVideo && !!videoUrl && !videoError && !veiled && !clean && !concealVideo)
+  // Controls paint over the cover. Only a hidden or unmounted timeline
+  // needs the separate footer to keep pagination visible.
+  const progressOnTimeline = $derived(nativeVideo && !!videoUrl && !videoError && !clean && !pager.horizontalSlide)
 
   let overlayEl: HTMLDivElement
 
@@ -730,7 +731,7 @@
       style:top={offsetY + 'px'} style:bottom={-offsetY + 'px'}></div>
   {/each}
   {#if nativeVideo}
-    <div class="media-layer" class:concealed={concealVideo}
+    <div class="media-layer video-controls" class:concealed={pager.horizontalSlide}
       style:top={(pager.verticalOffset ?? 0) + 'px'}
       style:bottom={-(pager.verticalOffset ?? 0) + 'px'}>
       <VideoPlayer {visit} {audio} pageProgress={progressOnTimeline ? pageProgress : undefined}
@@ -933,6 +934,8 @@
     align-items: center;
     justify-content: center;
 
+    /* The cover hides unpresented video, never the active controls. */
+    &.video-controls { z-index: 4; }
     &.failed :global(video) { visibility: hidden; }
     &.departing {
       pointer-events: none;
@@ -1020,6 +1023,7 @@
   /* ── Spinner ── */
   .spinner {
     z-index: 3;
+    &.clip-spinner { z-index: 5; }
     pointer-events: none;
     box-sizing: border-box;
     width: 1.6rem;
@@ -1154,6 +1158,13 @@
         .resume-video, .clip-spinner { margin-inline-start: var(--measure-width); }
       }
       &:has(.resume-video, .clip-spinner) { --title-lines: 1; }
+      &:has(.resume-video, .clip-spinner) .hint:not(.edge-notice, .refining) { display: none; }
+      /* The pagination ring belongs above the title. Leave the middle
+         free for playback and the left side for the open readout. */
+      &:has(.resume-video, .clip-spinner, :global(.diagnostics section)) .video-controls .edge-spinner {
+        justify-items: end;
+        padding-inline-end: calc(1rem + env(safe-area-inset-right));
+      }
     }
     .feedback { --status-offset: calc(var(--tap) + 4px); }
     .notices { gap: 4px; }
@@ -1166,8 +1177,15 @@
       margin-inline-start: var(--measure-width);
     }
   }
+  @media (max-height: 600px) {
+    .has-timeline .btn-spinner { width: min(1rem, var(--icon)); height: min(1rem, var(--icon)); }
+  }
   @media (orientation: portrait) and (max-height: 600px) {
-    .has-timeline:has(:global(.diagnostics section)):has(.resume-video, .clip-spinner) { --title-lines: 1; }
+    .has-timeline {
+      .feedback { row-gap: 4px; }
+      .resume-video, .clip-spinner { margin-block: 4px calc(2.5 * var(--tap) + env(safe-area-inset-bottom)); }
+      &:has(.edge-spinner, :global(.diagnostics section)):has(.resume-video, .clip-spinner) { --title-lines: 1; }
+    }
   }
 
   @keyframes hintIn {

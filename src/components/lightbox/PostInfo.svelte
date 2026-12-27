@@ -190,4 +190,17 @@
   @media (max-height: 420px) {
     .info { gap: 0.125rem; }
   }
+  @media (max-height: 600px) {
+    // On short video surfaces, keep the user's title size. Let metadata
+    // wrap by field without pushing the timeline into playback feedback.
+    :global(.story) .info {
+      --text-meta: min(0.75rem, max(15px, 5.5vmin));
+      --post-row: min(1.375rem, max(28px, 9vmin));
+      .title { line-height: min(1.375rem, 1em + 8px); }
+      .meta, .foot { min-height: var(--post-row); }
+      .meta { line-height: 1.5; gap: 0.25em 0.5em; }
+      .stat :global(svg) { width: 1.13em; height: 1.13em; }
+      .counter { line-height: var(--post-row); }
+    }
+  }
 </style>

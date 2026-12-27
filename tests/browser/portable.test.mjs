@@ -3878,6 +3878,102 @@ test('[A6] a stall after reveal keeps the frame, then a real advance or user pau
   assert.equal(await page.locator('.clip-spinner').count(), 0)
 })
 
+test('[A3 A6] the waiting cover cannot hide active playback buttons or the seek bar', async t => {
+  const { page, open, calls } = await fixture(t, () => [phoneClip('tone'), ...rows(40)], true)
+  const gate = Promise.withResolvers()
+  t.after(() => gate.resolve())
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.route('**/tone.mp4', async route => { await gate.promise; await serveTone(route) })
+  await page.addInitScript(() => {
+    const play = HTMLMediaElement.prototype.play
+    HTMLMediaElement.prototype.play = function () {
+      HTMLMediaElement.prototype.play = play
+      return Promise.reject(new DOMException('blocked', 'NotAllowedError'))
+    }
+  })
+  await open()
+  await page.locator('#card-0 .img').tap()
+  const resume = page.getByRole('button', { name: '点按播放' })
+  await resume.waitFor()
+  await page.waitForSelector('.img-wrap.covering .loading-poster.painted')
+  // The poster ignores pointer events. Hit testing alone passes even if it
+  // paints over the buttons. Compare each surface against the static poster.
+  for (const selector of ['.details > button', '.playback-tools .speed span', '[data-playback-action="sound"] svg', '.scrub .line']) {
+    const control = page.locator(selector)
+    const clip = await control.boundingBox()
+    assert.ok(clip && clip.height > 0)
+    const shown = await page.screenshot({ clip })
+    await control.evaluate(el => { el.style.visibility = 'hidden' })
+    const hidden = await page.screenshot({ clip })
+    await control.evaluate(el => el.style.removeProperty('visibility'))
+    assert.ok(!shown.equals(hidden), 'poster obscured ' + selector)
+  }
+  const layer = page.locator('.video-gestures')
+  const point = clientX => [{ clientX, clientY: 422, identifier: 0 }]
+  await layer.dispatchEvent('touchstart', { touches: point(60) })
+  await layer.dispatchEvent('touchmove', { touches: point(220) })
+  await page.locator('.overlay .dock').waitFor({ state: 'hidden' })
+  await layer.dispatchEvent('touchcancel', { changedTouches: point(220) })
+  await resume.waitFor()
+  await page.locator('.overlay .dock').waitFor()
+  assert.equal(await page.locator('.img-wrap.covering .loading-poster.painted').count(), 1)
+  await page.setViewportSize({ width: 568, height: 320 })
+  await assertSeparated(page, ['.resume-video', '.story .info', '.details .playback-tools'])
+  await page.getByRole('button', { name: '打开声音' }).tap()
+  await page.getByLabel('播放速度').selectOption({ label: '1.5×' })
+  await page.getByRole('button', { name: '播放', exact: true }).tap()
+  await resume.waitFor({ state: 'detached' })
+  await page.getByRole('button', { name: '暂停', exact: true }).tap()
+  await resume.waitFor()
+  await resume.tap()
+  gate.resolve()
+  await page.waitForFunction(() => {
+    const video = document.querySelector('.player video')
+    return video && !video.paused && video.currentTime > 0.2 && video.playbackRate === 1.5 &&
+      !document.querySelector('.img-wrap.covering,.clip-spinner,.resume-video')
+  })
+  assert.equal(await page.getByRole('button', { name: '静音' }).count(), 1)
+  assert.equal(calls.length, 1)
+})
+
+test('[A1 A3 A6 A7] a blocked clip leaves space for pagination, readings and large captions', async t => {
+  const next = Promise.withResolvers()
+  const media = Promise.withResolvers()
+  t.after(() => { next.resolve([]); media.resolve() })
+  const clip = phoneClip('tone')
+  Object.assign(clip.data, {
+    title: 'Moonrise above the mountain range just before sunset, as seen from the edge of the lake',
+    author: 'sky_observer', score: 34567, num_comments: 128, created_utc: Date.now() / 1000 - 2800
+  })
+  const { page, calls } = await fixture(t, n => n === 1 ? [rows(1)[0], clip] : next.promise, true)
+  await page.route('**/tone.mp4', async route => { await media.promise; await serveTone(route) })
+  await page.addInitScript(() => {
+    localStorage.setItem('redditMatrix:sound', '1')
+    HTMLMediaElement.prototype.play = () => Promise.reject(new DOMException('blocked', 'NotAllowedError'))
+  })
+  await page.goto(homeUrl() + 'r/space?debug=1')
+  await page.locator('#card-0 .img').tap()
+  await page.waitForSelector('[data-photo].visible')
+  await page.locator('.brief').tap()
+  await page.keyboard.press('ArrowDown')
+  await page.waitForSelector('.resume-video button')
+  await page.waitForSelector('.img-wrap.covering .loading-poster.painted')
+  const items = ['.resume-video button', '.edge-spinner .btn-spinner', '.story .title',
+    '.story .meta', '.story .counter', '.details .playback-tools']
+  for (const [width, height] of [[568, 320], [320, 568]]) {
+    await page.setViewportSize({ width, height })
+    await page.evaluate(() => { document.documentElement.style.fontSize = '32px' })
+    await assertSeparated(page, [...items, '.diagnostics section'])
+    await page.locator('.brief').tap()
+    await assertSeparated(page, items)
+    await page.locator('.brief').tap()
+  }
+  next.resolve([])
+  await page.waitForSelector('.edge-spinner', { state: 'detached' })
+  assert.equal(await page.locator('.resume-video button').count(), 1)
+  assert.equal(calls.length, 2)
+})
+
 test('[A6] pausing before data supersedes a pending play and keeps a one-tap route back', async t => {
   const { page, open } = await fixture(t, () => [phoneClip('tone'), ...rows(50)], true)
   const gate = Promise.withResolvers()

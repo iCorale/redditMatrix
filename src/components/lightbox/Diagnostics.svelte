@@ -197,4 +197,8 @@
       border-left: 1px solid var(--line-color);
     }
   }
+  @media (max-height: 600px) {
+    /* Six video readings fit next to the two full-height action buttons. */
+    :global(.has-timeline) .live { padding: 3px 8px; line-height: 1.2; }
+  }
 </style>
