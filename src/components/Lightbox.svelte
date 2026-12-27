@@ -1158,7 +1158,7 @@
         .resume-video, .clip-spinner { margin-inline-start: var(--measure-width); }
       }
       &:has(.resume-video, .clip-spinner) { --title-lines: 1; }
-      &:has(.resume-video, .clip-spinner) .hint:not(.edge-notice, .refining) { display: none; }
+      &:has(.resume-video, .clip-spinner, :global(.dock.active)) .hint:not(.edge-notice, .refining) { display: none; }
       /* The pagination ring belongs above the title. Leave the middle
          free for playback and the left side for the open readout. */
       &:has(.resume-video, .clip-spinner, :global(.diagnostics section)) .video-controls .edge-spinner {

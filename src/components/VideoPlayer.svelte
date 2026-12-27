@@ -4,7 +4,7 @@
   import { reducedMotion } from '@utils/motion'
   import SpeedFeedback from './lightbox/SpeedFeedback.svelte'
   import type { Post } from '@utils/feed/model'
-  import { isResumeFrame, watchSeekFrame } from '@utils/seekFrame'
+  import { isResumeFrame, isSeekFrame, watchSeekFrame } from '@utils/seekFrame'
   import { createVideoHold } from '@utils/viewer/videoHold.svelte'
   import type { DeepVisit } from '@utils/viewer/deepVisit'
   import type { AudioSession } from '@utils/viewer/audioSession'
@@ -69,11 +69,12 @@
   let prompt = $state<'permission' | 'interrupted' | 'unknown'>()
   let followTarget: number | null = null
   let followIssued = -1
+  let pendingFrame: { time: number; from: number } | null = null
   let scrubFrom = 0
   // The rail pauses the element on drag. Keyboard seeks leave it running.
   // Keep one intent across both interactions until the last frame settles.
   let ended = false
-  let seekIntent: 'play' | 'resume' | 'pause' | undefined
+  let seekIntent = $state<'play' | 'resume' | 'pause'>()
   let seekAttempts = 0
   // Playing a looping clip from its exact end restarts it at the first frame.
   const END_GAP = 0.1
@@ -291,6 +292,7 @@
 
   function settleSeek(video: HTMLVideoElement, time: number) {
     meter?.seeking('settled')
+    pendingFrame = null
     currentTime = video.currentTime
     const intent = seekIntent
     wantsPlay = intent === 'play' || intent === 'resume'
@@ -303,12 +305,26 @@
     }
   }
 
+  // A preview may have moved the clock but not yet supplied its frame when
+  // the finger lifts. Keep the original write across preview and commit.
+  function requestPosition(video: HTMLVideoElement, time: number) {
+    // An unfinished seek already changed the clock. Do not use that clock
+    // to justify a sparse frame when the user immediately reverses course.
+    const from = pendingFrame || video.seeking ? time : video.currentTime
+    pendingFrame = safari && video.readyState >= 2 ? { time, from } : null
+    video.currentTime = time
+  }
+
   function armSeek(video: HTMLVideoElement, time: number) {
     if (videoEl !== video) return
     seekTarget = time
-    // One committed seek. Leave an in-flight seek alone when it is already this time.
-    if (!(video.seeking && Math.abs(video.currentTime - time) < 0.08)) video.currentTime = time
+    if (Math.abs(video.currentTime - time) >= 0.08) requestPosition(video, time)
     cancelSeekWatch?.()
+    const pending = pendingFrame
+    const recovery = pending && !seekAttempts ? {
+      from: pending.from,
+      available: () => pendingFrame === pending && source?.node === video && video.parentNode === host && !!playback?.buffer?.loop
+    } : undefined
     cancelSeekWatch = watchSeekFrame(video, time, () => { seekDelayed = true }, () => {
       if (videoEl !== video) return
       cancelSeekWatch = undefined
@@ -318,7 +334,7 @@
         return
       }
       settleSeek(video, time)
-    })
+    }, recovery)
   }
 
   // Commit once, so decoding a new keyframe is never interrupted by a pointermove.
@@ -335,7 +351,8 @@
     // A pending play can leave the native element paused until data arrives.
     seekIntent ??= wantsPlay ? 'play' : 'pause'
     seekAttempts = 0
-    if (atMediaTime(video, time)) return settleSeek(video, time)
+    const awaitingFrame = pendingFrame && Math.abs(pendingFrame.time - time) < 0.08
+    if (!awaitingFrame && atMediaTime(video, time)) return settleSeek(video, time)
     armSeek(video, time)
   }
 
@@ -369,7 +386,7 @@
       return
     }
     followIssued = time
-    video.currentTime = time
+    requestPosition(video, time)
   }
 
   function onFollowSettled() {
@@ -477,9 +494,11 @@
     events.abort()
     source = undefined
     playback = undefined
+    decodedId = undefined
     playAttempt++
     hold.cancel()
     clearSeekFeedback()
+    pendingFrame = null
     seekIntent = undefined
     timeline?.cancel()
     visit?.resetFrames()
@@ -560,6 +579,7 @@
         if (node.readyState >= 2 &&
           (!owner.resumeAt || (metadata && isResumeFrame(node, owner.resumeAt, metadata.mediaTime)))) {
           owner.resumeAt = 0
+          if (metadata && pendingFrame && isSeekFrame(pendingFrame.time, metadata.mediaTime, pendingFrame.from)) pendingFrame = null
           if (readyId !== id) meter?.present('presented')
           if (metadata && !draggingTimeline) {
             visit?.frame(node, metadata.mediaTime)
@@ -652,7 +672,8 @@
 {:else if videoUrl}
   {#key current.id}
     <VideoTimeline {controls} {clean} {pageProgress} bind:this={timeline} {current}
-      index={currentIndex} {count} {done} time={displayTime} {duration} {paused}
+      index={currentIndex} {count} {done} time={displayTime} {duration}
+      paused={seekIntent ? seekIntent === 'pause' : paused}
       {hidden} seeking={seekTarget !== null} waiting={seekDelayed}
       onbegin={beginTimelineDrag} onfollow={followFrame}
       onend={finishScrub}

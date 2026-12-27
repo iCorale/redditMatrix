@@ -1429,6 +1429,105 @@ test('[A1 A6] a committed keyboard seek counts even before the player delivers i
   assert.match(text, /有效 0\/1/)
 })
 
+// Delay the watcher's view of a real seek and its submitted frame. Keep
+// the media pipeline, output tracks, frames and user commands native.
+async function holdPausedPosition(video, holdClock) {
+  await video.evaluate((v, holdClock) => {
+    const clock = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'currentTime')
+    const track = v.videoTracks?.[0]
+    const held = window.held = { video: v, frames: [], changes: [], writes: [] }
+    const seeking = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'seeking')
+    if (holdClock) Object.defineProperty(v, 'seeking', { configurable: true, get: () => !!held.writes.length || seeking.get.call(v) })
+    Object.defineProperty(v, 'currentTime', { ...clock, set(time) {
+      held.writes.push(time)
+      held.at = performance.now()
+      clock.set.call(v, time)
+    } })
+    if (track) {
+      const property = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(track), 'selected')
+      Object.defineProperty(track, 'selected', { ...property, set(enabled) {
+        held.changes.push([enabled, performance.now() - held.at])
+        property.set.call(track, enabled)
+      } })
+    }
+    held.release = () => {
+      held.released = true
+      delete v.seeking
+      for (const present of held.frames) present()
+    }
+  }, holdClock)
+}
+
+for (const resume of [false, true]) test('[A1 A6] a stalled paused seek keeps one target and the latest sound and play choices, resume=' + resume, async t => {
+  const { page, brief, down, copy } = await measured(t, videoFeed)
+  const safari = process.env.MATRIX_BROWSER === 'webkit' && process.platform !== 'linux'
+  await page.route('**/tone.mp4', serveTone)
+  await page.addInitScript(() => {
+    // Include the player's existing frame subscription as well as the
+    // watch added by the seek. Only hold the real matching submissions.
+    const request = HTMLVideoElement.prototype.requestVideoFrameCallback
+    HTMLVideoElement.prototype.requestVideoFrameCallback = function (fn) {
+      return request.call(this, (t, frame) => {
+        const held = window.held
+        if (held?.video === this && !held.released && Math.abs(frame.mediaTime - held.writes[0]) < 0.08)
+          held.frames.push(() => fn(t, frame))
+        else fn(t, frame)
+      })
+    }
+  })
+  await enableDeep(page)
+  await page.locator('#card-0 .img').tap()
+  await brief.tap()
+  await down()
+  const video = page.locator('.player video')
+  await page.waitForFunction(() => document.querySelector('.player video')?.currentTime > 0.2)
+  await page.getByRole('button', { name: '打开声音', exact: true }).tap()
+  if (resume) {
+    if (safari) await page.getByTitle(/声音 \d+/).waitFor()
+    await page.getByLabel('播放速度').selectOption({ label: '1.5×' })
+    await page.waitForFunction(() => document.querySelector('.player video')?.playbackRate === 1.5)
+  }
+  await page.getByRole('button', { name: '暂停', exact: true }).tap()
+  if (!resume) await page.getByLabel('播放速度').selectOption({ label: '1.5×' })
+  // Cover both a stuck clock and a real seeked arriving before the picture.
+  await holdPausedPosition(video, resume || !safari)
+  const rail = page.getByRole('slider', { name: '播放进度' })
+  await rail.focus()
+  await page.keyboard.press('Shift+ArrowRight')
+  await page.keyboard.press('Space')
+  if (!resume) await page.keyboard.press('Space')
+  const pending = page.locator('.details').getByText('正在定位')
+  await pending.waitFor()
+  await page.waitForFunction(safari => window.held.frames.length && (safari ? window.held.changes.length >= 2 :
+    performance.now() - window.held.at > 950), safari)
+  const state = await video.evaluate(v => ({
+    changes: window.held.changes, writes: window.held.writes, paused: v.paused, muted: v.muted,
+    selected: v.videoTracks?.[0]?.selected, native: v.audioTracks?.[0]?.enabled
+  }))
+  assert.ok(state.paused && state.writes.length === 1 && state.writes[0] >= 5)
+  assert.deepEqual(state.changes.map(([selected]) => selected), safari ? [false, true] : [])
+  if (safari) assert.ok(state.selected && state.native !== resume && state.changes[0][1] >= 880)
+  assert.equal(state.muted, safari && resume)
+  assert.ok(await pending.isVisible())
+  const button = name => page.getByRole('button', { name, exact: true })
+  await button(resume ? '暂停' : '播放').tap()
+  await button(resume ? '播放' : '暂停').tap()
+  assert.ok(await video.evaluate(v => v.paused))
+  if (resume) {
+    await page.getByLabel('播放速度').selectOption({ label: '2×' })
+    await page.getByRole('button', { name: '静音', exact: true }).tap()
+  }
+  await page.evaluate(() => window.held.release())
+  await rail.locator('.preview').waitFor({ state: 'detached' })
+  assert.equal(await pending.count(), 0)
+  const result = await video.evaluate(v => ({ time: v.currentTime, paused: v.paused, speed: v.playbackRate, muted: v.muted }))
+  assert.equal(result.paused, !resume)
+  assert.equal(result.muted, resume)
+  assert.equal(result.speed, resume ? 2 : 1.5)
+  assert.ok(result.time >= state.writes[0] - 0.08 && result.time < state.writes[0] + 1)
+  assert.match(await copy(), /^#1 .*定位 1 次/m)
+})
+
 test('[A1 A6] deep sound readings match the real output and restart when the same clip is unmuted again', async t => {
   const { page, brief, down, copy } = await measured(t, videoFeed)
   const independent = process.env.MATRIX_BROWSER === 'webkit' && process.platform !== 'linux'

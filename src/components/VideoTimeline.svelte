@@ -143,11 +143,15 @@
     <PostInfo {current} gallery={null} number={index + 1} {count} {done} />
   </div>
   <div class="tools">
-    <div class="details" class:compact={!!controls} class:off={preview !== null}>
+    <div class="details" class:compact={!!controls} class:off={preview !== null && !waiting}>
       <button {@attach lens} type="button" class="rm-press rm-glass-before" aria-label={paused ? '播放' : '暂停'} onclick={ontoggle}>
         {#if paused}<Play />{:else}<Pause />{/if}
       </button>
-      <span class="time">{clock(time)} <span>/ {ready ? clock(Math.round(duration)) : '--:--'}</span></span>
+      {#if waiting}
+        <span class="time" role="status">正在定位</span>
+      {:else}
+        <span class="time">{clock(time)} <span>/ {ready ? clock(Math.round(duration)) : '--:--'}</span></span>
+      {/if}
       {#if controls}
         <div {@attach lens} class="playback-tools rm-glass-before">{@render controls()}</div>
       {/if}
@@ -170,12 +174,10 @@
     <div class="line"><div class="fill"></div></div>
     <span class="thumb"></span>
     {#if preview !== null}
-      <div {@attach lens} class="preview rm-glass-before rm-hud" style:--fraction={preview} style:--lift={lift + 'px'}>
+      <div {@attach lens} class="preview rm-glass-before rm-hud" class:waiting style:--fraction={preview} style:--lift={lift + 'px'}>
         <strong>{clock(preview * duration, true)} <span>/ {clock(Math.round(duration))}</span></strong>
         {#if drag}
           <small>{drag.gain === 1 ? '上移精调' : '精调 ×' + drag.gain}</small>
-        {:else if waiting}
-          <small role="status">正在定位</small>
         {/if}
       </div>
     {/if}
@@ -321,6 +323,7 @@
     --room: calc(100dvh - var(--bottom) - env(safe-area-inset-top, 0px));
     position: absolute;
     bottom: calc(68px + clamp(0px, var(--lift), var(--room) - 120px));
+    &.waiting { bottom: calc(58px + var(--tap)); }
     --x: calc(100cqw * var(--fraction));
     left: var(--x);
     transform: translateX(clamp(calc(-1 * var(--x)), -50%, calc(100cqw - var(--x) - 100%)));

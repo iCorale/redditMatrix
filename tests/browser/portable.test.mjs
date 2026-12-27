@@ -3501,6 +3501,72 @@ test('missing measurement code leaves browsing available', async t => {
   await page.waitForFunction(() => history.state.rmLightbox === 't3_sky1')
 })
 
+for (const timing of ['before', 'after', 'reverse']) test('[A6] releasing the rail at its preview position keeps the pending frame, ' + timing, async t => {
+  const page = await tonePlayer(t, false)
+  const video = page.locator('.player video')
+  const rail = page.getByRole('slider', { name: '播放进度' })
+  await page.waitForFunction(() => document.querySelector('.player video')?.currentTime > 0.2)
+  await page.getByRole('button', { name: '暂停', exact: true }).tap()
+  const reverse = timing === 'reverse'
+  const start = await video.evaluate((v, reverse) => {
+    const from = v.currentTime, writes = window.positions = []
+    let pending = false
+    Object.defineProperty(v, 'seeking', { configurable: true, get: () => pending })
+    Object.defineProperty(v, 'currentTime', {
+      configurable: true, get: () => writes.at(-1) ?? from,
+      set(time) {
+        writes.push(time)
+        pending = true
+        v.dispatchEvent(new Event('seeking'))
+      }
+    })
+    window.clockOnly = () => {
+      pending = false
+      v.dispatchEvent(new Event('seeked'))
+    }
+    if (reverse) {
+      const request = v.requestVideoFrameCallback.bind(v)
+      v.requestVideoFrameCallback = fn => {
+        const id = request(fn)
+        window.previousPicture = () => {
+          v.cancelVideoFrameCallback(id)
+          fn(performance.now(), { mediaTime: from, presentationTime: performance.now() })
+        }
+        return id
+      }
+    }
+    window.decodePosition = () => {
+      delete v.seeking
+      delete v.currentTime
+      v.currentTime = writes.at(-1)
+    }
+    return from
+  }, reverse)
+  if (reverse) {
+    await rail.focus()
+    await page.keyboard.press('Shift+ArrowRight')
+  }
+  const { x, y, width, height } = await rail.boundingBox()
+  await page.mouse.move(x + (reverse ? (start + 0.4) / 14 : 0.4) * width, y + height / 2)
+  await page.mouse.down()
+  await rail.getByText('上移精调').waitFor()
+  // WebKit can report seeked on either side of pointerup without
+  // changing the picture. Other engines exercise an in-flight preview.
+  if (safari && timing === 'before') await page.evaluate(() => window.clockOnly())
+  await page.mouse.up()
+  await page.mouse.move(2, 150)
+  if (safari && timing !== 'before') await page.evaluate(() => window.clockOnly())
+  if (reverse) await page.evaluate(() => window.previousPicture())
+  await page.locator('.details').getByText('正在定位').waitFor()
+  const writes = await page.evaluate(() => window.positions)
+  assert.equal(writes.length, reverse ? 2 : 1)
+  assert.ok(writes[0] > 5 && writes[0] < 6)
+  if (reverse) assert.ok(Math.abs(writes[1] - start - 0.4) < 0.08)
+  await page.evaluate(() => window.decodePosition())
+  await rail.locator('.preview').waitFor({ state: 'detached' })
+  assert.ok(await video.evaluate((v, time) => v.paused && !v.seeking && Math.abs(v.currentTime - time) < 0.08, writes.at(-1)))
+})
+
 test('[A6] keyboard seeks keep the last play or pause intent until the target frame arrives', async t => {
   const page = await tonePlayer(t, false)
   const video = page.locator('.player video')
