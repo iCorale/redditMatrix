@@ -2017,6 +2017,64 @@ test('[A6] video taps pause and resume once without hiding the toolbar or the pl
   await check(true)
 })
 
+test('[A4 A6] a resolved poster stays with an unstarted clip on departure, cancelled drag and return', async t => {
+  const clip = redgifsClip('colors')
+  delete clip.data.thumbnail
+  const poster = 'https://images.example/blue.svg'
+  const { page, open, calls } = await fixture(t, () => [clip, ...rows(40)], true)
+  await page.setViewportSize({ width: 390, height: 844 })
+  let lookups = 0
+  await page.route('**/redgifs-poster.json?*', route => {
+    lookups++
+    return route.fulfill({ json: { url: poster, video: 'https://media.redgifs.com/colors.mp4' } })
+  })
+  const gate = Promise.withResolvers()
+  t.after(() => gate.resolve())
+  await page.route('**/colors.mp4', async route => {
+    await gate.promise
+    await route.fulfill({ path: 'tests/browser/white.mp4', contentType: 'video/mp4' })
+  })
+  await open()
+  await page.locator('#card-0 .img').tap()
+  await page.waitForSelector('.loading-poster.painted')
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  const blue = { x: 80, y: 422, rgb: [0, 0, 255] }
+  await checkPixels(page, [blue])
+  await page.evaluate(() => {
+    const old = document.querySelector('.loading-poster')
+    const animate = Element.prototype.animate
+    Element.prototype.animate = function (...args) {
+      if (this.matches('.img-wrap')) window.departure ??= old === this.querySelector('.video-cover img.painted')
+      return animate.apply(this, args)
+    }
+  })
+  await dragViewer(page, [180, 600], [180, 200])
+  const settled = () => page.waitForFunction(() => !document.querySelector('.img-wrap').style.transform)
+  await page.waitForSelector('[data-photo].visible')
+  await settled()
+  const overlay = page.locator('.overlay')
+  const points = clientY => [{ clientX: 180, clientY, identifier: 0 }]
+  for (const cancel of [true, false]) {
+    await overlay.dispatchEvent('touchstart', { touches: points(150) })
+    await overlay.dispatchEvent('touchmove', { touches: points(700) })
+    await page.evaluate(() => document.querySelector('.video-cover img')?.decode())
+    await afterPaint(page)
+    await checkPixels(page, [{ ...blue, y: 150 }])
+    await page.locator('.video-cover img.painted').evaluate(node => { window.preview = node })
+    await overlay.dispatchEvent(cancel ? 'touchcancel' : 'touchend', { changedTouches: points(700) })
+    await settled()
+    if (cancel) assert.equal(await page.locator('[data-photo].visible').count(), 1)
+  }
+  assert.equal(await page.evaluate(() => window.departure), true)
+  assert.ok(await page.locator('.loading-poster').evaluate((node, src) => node === window.preview && node.src === src, poster))
+  await checkPixels(page, [blue])
+  gate.resolve()
+  await page.waitForSelector('.img-wrap.covering, .loading-poster', { state: 'detached' })
+  await checkPixels(page, [{ ...blue, rgb: [255, 255, 255] }])
+  assert.equal(lookups, 1)
+  assert.equal(calls.length, 1)
+})
+
 test('a Redgifs swipe preloads the next resolved file and promotes it without a second transfer', async t => {
   const { page, open } = await fixture(t, () => [redgifsClip('firstgif'), redgifsClip('whitegif'), ...rows(40)], true)
   await page.setViewportSize({ width: 390, height: 844 })

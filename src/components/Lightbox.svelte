@@ -81,6 +81,7 @@
   const embedUrl = $derived(current?.embedUrl ?? '')
   const lookup = createVideoLookup(() => current)
   const { playback, failed: lookupFailed, videoUrl, posterUrl } = $derived(lookup)
+  let returningPoster = $state.raw<{ id: string; url: string }>()
   const photoStore = $derived(watchPhoto(embedUrl ? '' : url, PHOTO_PRIORITY.lightbox))
   const photo = $derived($photoStore)
   const large = $derived(photo?.kind === 'large' || photo?.kind === 'browser' ? photo : undefined)
@@ -199,6 +200,7 @@
     const previous = currentIndex
     const previousPost = postIndex
     const wasReady = !!player?.status.ready
+    const poster = posterUrl
     // A closing session can reject a move. Its keyed image then stays
     // mounted and will never fire another load event.
     const start = import.meta.env.DEV || diagnostics ? performance.now() : 0
@@ -207,6 +209,9 @@
     if (catalog.postOf[index] !== previousPost) hints.leavePost()
     const leaving = posts[previous]
     const target = posts[index]
+    // A clip can already have a painted cover even when the list had
+    // none. Keep its URL for the same slide until a video frame takes over.
+    returningPoster = leaving.embedUrl && !wasReady && poster ? { id: leaving.id, url: poster } : undefined
     const postDelta = catalog.postOf[index] - previousPost
     const transfer = stage.switchTo(leaving, target, animateVideo, wasReady, start, scheduler.take)
     const video = !!target.embedUrl
@@ -349,8 +354,10 @@
     const items = []
     if (current && embedUrl && !showFrame && (veiled || videoError || lookupFailed))
       items.push({ id: current.id, url: posterUrl, active: true })
-    if (!departing && side?.embedUrl && !sideFrame && side.id !== current?.id)
-      items.push({ id: side.id, url: side.fullUrl ?? side.url, active: false })
+    if (!departing && side?.embedUrl && !sideFrame && side.id !== current?.id) {
+      const url = returningPoster?.id === side.id ? returningPoster.url : side.fullUrl ?? side.url
+      items.push({ id: side.id, url, active: false })
+    }
     return items
   })
 

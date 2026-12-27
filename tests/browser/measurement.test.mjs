@@ -1271,7 +1271,10 @@ async function resumeOnAuthorizedElement(t, mode) {
         }
         if (restoring && (mode === 'change' || (mode === 'pause' && window.injected)) && !window.deliverRestored) {
           window.deliverRestored = () => this.requestVideoFrameCallback(fn)
-          window.deliverLate = time => fn(now, { ...metadata, mediaTime: time })
+          // The callback can run after the new seek while the frame it
+          // describes was submitted before the seek.
+          const presentationTime = metadata.presentationTime ?? now
+          window.deliverLate = time => fn(performance.now(), { ...metadata, presentationTime, mediaTime: time })
           return
         }
         // WebKit can deliver frame zero before or after clearing seeking.
