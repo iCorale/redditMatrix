@@ -1848,6 +1848,77 @@ test('[A3] right drag returns directly from release without parking at the right
   await page.waitForSelector('#card-0[data-returned] .img:focus')
 })
 
+for (const middle of ['a trackless video', 'a photo']) {
+  test('[A4 A6] the player unmuted by touch survives ' + middle + ' and repeated autoplay denials', async t => {
+    const photo = middle === 'a photo'
+    const posts = [phoneClip('first'), photo ? rows(1)[0] : phoneClip('silent'),
+      phoneClip('next'), phoneClip('again'), phoneClip('muted'), phoneClip('resumed'), ...rows(40, 'lake')]
+    const { page, open, calls } = await fixture(t, () => posts, true)
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.route('**/*.mp4', route => route.request().url().endsWith('/silent.mp4')
+      ? route.fulfill({ path: 'tests/browser/white.mp4', contentType: 'video/mp4' })
+      : serveTone(route))
+    await page.addInitScript(() => {
+      // A trackless clip can play on any element without unlocking audio on it.
+      window.addEventListener('click', event => {
+        if (event.target.closest('[data-playback-action=sound][aria-label="打开声音"]'))
+          window.authorized = document.querySelector('.player video')
+      }, true)
+      window.denied = []
+      const play = HTMLMediaElement.prototype.play
+      HTMLMediaElement.prototype.play = function () {
+        if (!this.muted && this !== window.authorized && !this.src.endsWith('/silent.mp4')) {
+          window.denied.push(this.src)
+          return Promise.reject(new DOMException('permission bound to element', 'NotAllowedError'))
+        }
+        return play.call(this)
+      }
+    })
+    const playing = name => page.waitForFunction(name => {
+      const node = document.querySelector('.player video')
+      return node?.src.endsWith('/' + name + '.mp4') && !node.paused && node.currentTime > 0.1 &&
+        !document.querySelector('.loading-poster, .img-wrap > canvas.slide')
+    }, name)
+    const swipe = async video => {
+      const panel = page.locator('.overlay')
+      const at = clientY => [{ clientX: 180, clientY, identifier: 0 }]
+      await panel.dispatchEvent('touchstart', { touches: at(560) })
+      await panel.dispatchEvent('touchmove', { touches: at(250) })
+      if (video) await page.waitForSelector('.page canvas.slide')
+      await panel.dispatchEvent('touchend', { changedTouches: at(250) })
+    }
+    await open()
+    await page.locator('#card-0 .img').tap()
+    await playing('first')
+    await page.getByRole('button', { name: '打开声音' }).tap()
+    await swipe(!photo)
+    if (photo) await page.waitForSelector('[data-photo].visible[alt="sky0"]')
+    else await playing('silent')
+    assert.ok(await page.evaluate(() => !window.authorized.isConnected && window.authorized.paused &&
+      !window.authorized.hasAttribute('src')))
+    for (const name of ['next', 'again']) {
+      await swipe(true)
+      await playing(name)
+      assert.equal(await page.locator('.player video').evaluate(node => node.muted), false)
+      assert.ok(await page.locator('.player video').evaluate(node => node === window.authorized &&
+        (!node.audioTracks || node.audioTracks[0]?.enabled)))
+      assert.equal(await page.getByRole('button', { name: '静音' }).count(), 1)
+      assert.equal(await page.evaluate(() => localStorage.getItem('redditMatrix:sound')), '1')
+    }
+    assert.deepEqual(await page.evaluate(() => window.denied.map(url => url.split('/').pop())), ['next.mp4', 'again.mp4'])
+    await page.getByRole('button', { name: '静音' }).tap()
+    await swipe(true)
+    await playing('muted')
+    assert.ok(await page.locator('.player video').evaluate(node => node.muted && node !== window.authorized))
+    assert.equal(await page.evaluate(() => localStorage.getItem('redditMatrix:sound')), '0')
+    await page.getByRole('button', { name: '打开声音' }).tap()
+    await swipe(true)
+    await playing('resumed')
+    assert.ok(await page.locator('.player video').evaluate(node => !node.muted && node === window.authorized))
+    assert.equal(calls.length, 1)
+  })
+}
+
 test('a warmed video frame stays visible through handoff until the active player is ready', async t => {
   const { page, open } = await fixture(t, () => [phoneClip('first'), phoneClip('white'), ...rows(40, 'lake')], true)
   await page.setViewportSize({ width: 390, height: 844 })

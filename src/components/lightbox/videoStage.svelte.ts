@@ -21,24 +21,29 @@ export function createVideoStage(view: View) {
   let slot = $state(0)
   let departing = $state.raw<HTMLVideoElement>()
   let promoted = $state.raw<HTMLVideoElement>()
-  let fallback: HTMLVideoElement | undefined
+  // Playback permission can belong to one element for the whole session.
+  // Its source is still released normally when it leaves the screen.
+  let soundPlayer: HTMLVideoElement | undefined
   let warmed = $state.raw<ClipFrame>()
   let outgoing = $state.raw<ClipFrame>()
   let returning = $state.raw<ClipFrame>()
   let incoming = $state.raw<ClipFrame>()
+
+  function selectSoundPlayer(enabled: boolean) {
+    soundPlayer = enabled ? view.player?.surface() : undefined
+  }
 
   function switchTo(leaving: Post, target: Post, animate: boolean, wasReady: boolean,
     take: (id: string, requireMetadata: boolean) => HTMLVideoElement | undefined) {
     const player = view.player
     const transfer = take(target.id, !!player && view.sound && !wasReady && !promoted)
     const node = player?.surface()
-    // Keep the authorized element across rapid promotions until another
-    // player succeeds. VideoPlayer releases its old source on transfer.
-    if (!transfer || !view.sound) fallback = undefined
-    else if (!fallback || wasReady) fallback = node
+    // Sound may already be on when opening the viewer. A later preview
+    // presenting a frame (even without an audio track) proves nothing about sound.
+    if (view.sound && !player?.status.blocked) soundPlayer ??= node
 
     const sliding = animate && !!leaving.embedUrl
-    const keep = sliding && !fallback && node && node.readyState >= 2 && (!target.embedUrl || transfer)
+    const keep = sliding && node && node.readyState >= 2 && (!target.embedUrl || (!view.sound && transfer))
     departing = keep ? player?.releaseSurface() : undefined
     if (departing) slot = 1 - slot
 
@@ -47,16 +52,16 @@ export function createVideoStage(view: View) {
     const frame = leaving.embedUrl ? clipFrame(leaving.id, node) : undefined
     outgoing = sliding && !departing ? frame ?? incoming : undefined
     returning = outgoing ?? frame
-    if (transfer || !player || !view.sound || !target.embedUrl) promoted = transfer
+    if (transfer || !view.sound || !target.embedUrl) promoted = transfer
+    else if (!player) promoted = soundPlayer
     incoming = warmed?.id === target.id ? warmed : previous?.id === target.id ? previous : undefined
     return transfer
   }
 
   function restoreSoundPlayer(node: HTMLVideoElement) {
-    if (!fallback || promoted !== node || !view.sound) return false
+    if (!soundPlayer || node === soundPlayer || promoted !== node || !view.sound) return false
     incoming = clipFrame(view.id, node) ?? incoming
-    promoted = fallback
-    fallback = undefined
+    promoted = soundPlayer
     return true
   }
 
@@ -119,6 +124,6 @@ export function createVideoStage(view: View) {
     get incoming() { return incoming },
     get veiled() { return view.waiting || (unveiling === view.id && !view.failed) },
     warm(frame?: ClipFrame) { warmed = frame },
-    switchTo, preview, restoreSoundPlayer
+    switchTo, preview, selectSoundPlayer, restoreSoundPlayer
   }
 }
