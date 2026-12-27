@@ -5,7 +5,7 @@ import { LONG_FRAME_MS, photoHandover, type Attempt, type DetailSample, type Pho
 import { observePlayback } from '@utils/viewer/videoMetrics'
 
 type Mark = 'content' | 'frame' | 'revealed' | 'spinner' | 'failed' | 'unavailable'
-export type Handover = Pick<Attempt, 'kind' | 'prepared' | 'known' | 'cover' | 'lookup' | 'waited'> & {
+export type Handover = Pick<Attempt, 'kind' | 'prepared' | 'known' | 'cover' | 'lookup' | 'waited' | 'ready'> & {
   visible: boolean
   node?: HTMLVideoElement
   photo?: PhotoStages
@@ -155,7 +155,7 @@ export function createViewerDiagnostics(deep = false) {
       ...empty(handover.kind), ...handover, sequence: ++sequence, context, handoff,
       ...document.hidden ? { background: true } : {},
       ...visible ? { content: 0 } : {},
-      ...node ? { ready: node.readyState, ahead: bufferAhead(node) } : {},
+      ...node ? { ready: handover.ready ?? node.readyState, ahead: bufferAhead(node) } : {},
       ...handover.kind === 'image' ? photoHandover(photo, at) : {}
     }
     watchFrames()

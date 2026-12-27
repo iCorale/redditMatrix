@@ -3,6 +3,8 @@ import { clipSource } from './clipSource'
 import type { Post } from '../feed/model'
 
 type Slot = { id: string; src: string; node: HTMLVideoElement; retried?: boolean; soughtStart?: boolean; frame?: ClipFrame }
+export type ClipTransfer = Pick<Slot, 'node' | 'src'> & { origin: 'preload'; ready: number }
+export type VideoSelection = ClipTransfer | { node: HTMLVideoElement; origin: 'current' | 'authorized' }
 
 // Measure continuous playable time, not bytes downloaded after a gap.
 // Short looping clips qualify once the whole file is buffered.
@@ -272,10 +274,12 @@ export function createClipQueue(show: (frame?: ClipFrame) => void, ready: (id?: 
     else observe()
   }
 
-  function take(id: string, requireMetadata: boolean) {
+  function take(id: string, requireMetadata: boolean, src: string | null): ClipTransfer | undefined {
     // Release can precede the reactive update for the final drag direction.
     const slot = near?.id === id ? near : far?.id === id ? far : undefined
-    if (!slot || slot.node.error || (requireMetadata && slot.node.readyState < 1)) return
+    if (!src || !slot || slot.src !== src || slot.node.src !== src || slot.node.error) return
+    const ready = slot.node.readyState
+    if (requireMetadata && ready < 1) return
     stop?.()
     stop = undefined
     if (slot === near) near = undefined
@@ -286,9 +290,9 @@ export function createClipQueue(show: (frame?: ClipFrame) => void, ready: (id?: 
     borrowed = false
     if (resources) {
       resources.taken++
-      if (slot.node.readyState >= 2) resources.ready++
+      if (ready >= 2) resources.ready++
     }
-    return slot.node
+    return { origin: 'preload', node: slot.node, src, ready }
   }
   function prepared(item: Post) {
     return near?.id === item.id && !near.node.error && near.src === clipSource(item)

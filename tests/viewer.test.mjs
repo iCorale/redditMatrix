@@ -446,7 +446,7 @@ test('a failed clip gets one background retry and changing target cancels it', a
   t.mock.timers.tick(500)
   assert.equal(videos[1].src, '')
   assert.equal(videos[1].loads, 1)
-  assert.equal(queue.take('third', false), videos[2])
+  assert.equal(queue.take('third', false, 'https://images.example/third.mp4').node, videos[2])
   queue.clear()
   assert.ok(videos[2].src.endsWith('/third.mp4'))
 })
@@ -478,7 +478,7 @@ test('the nearest clip and poster start on eligibility without a dwell timer', a
   queue.sync(clip, undefined, 'limited')
   assert.deepEqual(loads.at(-1), [clip.embedUrl, 'metadata'])
   queue.sync(clip, undefined, 'swipe')
-  assert.equal(queue.take(clip.id, false).preload, 'auto')
+  assert.equal(queue.take(clip.id, false, clip.embedUrl).node.preload, 'auto')
   t.mock.timers.tick(1000)
   assert.equal(loads.length, 3)
   queue.clear()
@@ -502,7 +502,7 @@ test('crossing back and forth borrows one slot and either clip can transfer befo
   queue.sync(clip('c'), undefined, 'healthy')
   for (const id of ['a', 'c', 'a']) queue.sync(clip(id), undefined, 'swipe')
   assert.equal(videos.length, 2)
-  assert.equal(queue.take('c', false), videos[0])
+  assert.equal(queue.take('c', false, clip('c').embedUrl).node, videos[0])
   queue.clear()
   assert.equal(videos[0].src, clip('c').embedUrl)
   assert.equal(videos[1].src, '')
@@ -602,7 +602,7 @@ test('one viewer scheduler preserves lead time and borrowed clips until cancella
   scheduler.sync({ ...input, player: undefined, ready: false })
   assert.equal(nodes.length, 5)
   scheduler.sync({ ...input, player: undefined, ready: false, swipe: posts[2], dragging: true })
-  const promoted = scheduler.take('c', false)
+  const promoted = scheduler.take('c', false, posts[2].embedUrl).node
   scheduler.clear()
   assert.equal(promoted.src, posts[2].embedUrl)
 })
@@ -681,7 +681,7 @@ test('a second prediction earns video data only after both nearer buffers are sa
   assert.equal(nodes[1].preload, 'metadata')
   player.dispatchEvent(new Event('waiting'))
   assert.equal(nodes[1].src, '')
-  assert.equal(scheduler.take(posts[2].id, false), next)
+  assert.equal(scheduler.take(posts[2].id, false, posts[2].embedUrl).node, next)
   scheduler.clear()
 })
 
@@ -700,7 +700,7 @@ test('only closely spaced accepted moves on the same axis advance the distant me
 })
 
 test('an idle metadata-only prediction gets one opening frame request without reloading or playing', async t => {
-  const { scheduler, nodes, input, player } = await schedulerFixture(t)
+  const { scheduler, nodes, input, player, posts } = await schedulerFixture(t)
   player.buffered.end = () => 3
   scheduler.sync(input)
   const node = nodes[0]
@@ -718,7 +718,7 @@ test('an idle metadata-only prediction gets one opening frame request without re
   node.dispatchEvent(new Event('progress'))
   assert.deepEqual(seeks, [0])
   assert.equal(node.loads, 1)
-  assert.equal(scheduler.take('c', false), node)
+  assert.equal(scheduler.take('c', false, posts[2].embedUrl).node, node)
   scheduler.clear()
   node.dispatchEvent(new Event('suspend'))
   assert.deepEqual(seeks, [0])
@@ -850,9 +850,9 @@ test('swiping again before the first frame keeps all matching transfers alive', 
   scheduler.sync(pending)
   scheduler.sync({ ...pending, swipe: posts[2], dragging: true })
   assert.equal(nodes[1].src, posts[3].embedUrl)
-  assert.equal(scheduler.take('c', false), nodes[0])
+  assert.equal(scheduler.take('c', false, posts[2].embedUrl).node, nodes[0])
   scheduler.sync({ ...pending, window: view(posts.slice(1)) })
-  assert.equal(scheduler.take('d', false), nodes[1])
+  assert.equal(scheduler.take('d', false, posts[3].embedUrl).node, nodes[1])
   assert.equal(nodes[2].src, posts[4].embedUrl)
   scheduler.clear()
   assert.equal(nodes[2].src, '')
@@ -882,7 +882,7 @@ test('crossing an undecoded photo toward another photo keeps the following video
   const window = view(rows.slice(1))
   scheduler.sync({ ...input, window, ready: false, player: undefined, photoAvailable: false, dragging: true, swipe: photos[1] })
   assert.equal(nodes[0].src, posts[2].embedUrl)
-  assert.equal(scheduler.take('c', false), nodes[0])
+  assert.equal(scheduler.take('c', false, posts[2].embedUrl).node, nodes[0])
   scheduler.clear()
 })
 
@@ -896,7 +896,7 @@ test('rapid pending video handoffs replenish the next two slots without starting
   assert.deepEqual(nodes.map(node => node.preload), ['metadata', 'metadata'])
   scheduler.sync({ ...pending, dragging: true, swipe: posts[2] })
   assert.deepEqual(nodes.map(node => node.preload), ['auto', 'metadata'])
-  assert.equal(scheduler.take('c', false), nodes[0])
+  assert.equal(scheduler.take('c', false, posts[2].embedUrl).node, nodes[0])
   const next = view(posts.slice(1))
   next.travel = window.travel
   scheduler.sync({ ...pending, window: next })
@@ -972,17 +972,38 @@ for (const sound of [false, true]) test('video predictions run at full depth wit
     track.dispose(false)
     assert.equal(download.aborted, true)
   }
-  assert.equal(scheduler.take('c', true), near)
+  assert.equal(scheduler.take('c', true, posts[2].embedUrl).node, near)
 
   const next = view(posts.slice(1))
   next.travel = { ...next.travel, rapid: true, intent: 'posts' }
   scheduler.sync({ ...demand, window: next })
   assert.equal(scheduler.nextVideo(), far)
-  assert.equal(scheduler.take('d', false), far)
+  assert.equal(scheduler.take('d', false, posts[3].embedUrl).node, far)
   scheduler.sync({ ...demand, window: view(posts.slice(2)) })
   assert.equal(scheduler.nextVideo(), reserve)
   assert.deepEqual(nodes.map(node => node.loads), [1, 1, 1])
   player.dispatchEvent(new Event('waiting'))
   assert.equal(scheduler.nextVideo(), undefined)
   scheduler.clear()
+})
+
+test('a stale prediction with the same post id cannot be promoted after the signed URL changes', async t => {
+  const { nodes, posts, scheduler, input } = await schedulerFixture(t)
+  const item = posts[2]
+  const src = item.embedUrl
+  scheduler.sync(input)
+  assert.equal(nodes[0].src, src)
+  assert.equal(scheduler.take(item.id, false, src + '?v=2'), undefined)
+  assert.equal(scheduler.take(item.id, false, null), undefined)
+  assert.equal(scheduler.take(item.id, true, src), undefined)
+  nodes[0].readyState = 1
+  const transfer = scheduler.take(item.id, true, src)
+  assert.equal(transfer.node, nodes[0])
+  nodes[0].readyState = 4
+  assert.equal(transfer.ready, 1)
+  assert.equal(transfer.src, src)
+  assert.equal(scheduler.take(item.id, false, src), undefined)
+  scheduler.clear()
+  assert.equal(nodes[0].loads, 1)
+  assert.equal(nodes[0].src, src)
 })

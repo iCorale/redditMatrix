@@ -209,7 +209,7 @@
     const postDelta = catalog.postOf[index] - previousPost
     const transfer = stage.switchTo(leaving, target, animateVideo, wasReady, scheduler.take)
     const video = !!target.embedUrl
-    const prepared = video ? !!transfer && transfer.readyState >= 2 : !!photos.surface(target.id)?.loaded
+    const prepared = video ? !!transfer && transfer.ready >= 2 : !!photos.surface(target.id)?.loaded
     if (import.meta.env.DEV || diagnostics) handoff = { id: target.id, at: start, prepared, video }
     if (tools && diagnostics) diagnostics.begin(target.id, start, {
       scope: postDelta ? 'post' : 'gallery', input,
@@ -217,7 +217,7 @@
       from: leaving.embedUrl ? 'video' : 'image',
       viewport: `${viewW}×${viewH}@${pixelRatio}`
     }, tools.handover(target, start, {
-      prepared, node: transfer, visible: video ? !!incoming || paintedPoster(target.id) : prepared
+      prepared, node: transfer?.node, ready: transfer?.ready, visible: video ? !!incoming || paintedPoster(target.id) : prepared
     }))
     travel = advance(travel, previous, index, postDelta)
     controls.changed(video)
@@ -305,7 +305,7 @@
     get failed() { return videoError },
     revealed(id) { diagnostics?.mark(id, 'revealed') }
   })
-  const { slot: activeSlot, departing, promoted, incoming, veiled } = $derived(stage)
+  const { slot: activeSlot, departing, selection, incoming, veiled } = $derived(stage)
   const scheduler = createMediaScheduler(stage.warm, () => { knownClips++ }, visit?.summary)
   onDestroy(scheduler.clear)
   $effect(() => {
@@ -742,7 +742,7 @@
       style:bottom={-(pager.verticalOffset ?? 0) + 'px'}>
       <VideoPlayer {visit} {audio} pageProgress={progressOnTimeline ? pageProgress : undefined}
         nextVideo={scheduler.nextVideo} measure={diagnostics}
-        onretry={startRetry} host={hosts[activeSlot]} bind:this={player} ondenied={stage.restoreSoundPlayer} {promoted} {soundOn} {rateLocked} rate={rateLocked ? 2 : rate}
+        onretry={startRetry} host={hosts[activeSlot]} bind:this={player} ondenied={stage.restoreSoundPlayer} {selection} {soundOn} {rateLocked} rate={rateLocked ? 2 : rate}
         {videoUrl} {current} currentIndex={offset + postIndex} count={offset + catalog.count} {done}
         aspectWidth={current?.width ?? 0}
         aspectHeight={current?.height ?? 0}

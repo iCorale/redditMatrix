@@ -8,6 +8,7 @@
   import { createVideoHold } from '@utils/viewer/videoHold.svelte'
   import type { DeepVisit } from '@utils/viewer/deepVisit'
   import type { AudioSession } from '@utils/viewer/audioSession'
+  import type { VideoSelection } from '@utils/viewer/clipQueue'
   import { createSoundtrack } from '@utils/viewer/soundtrack'
   import type { ViewerDiagnostics } from './lightbox/measurement.svelte'
   import { createRateSwitch, mediaRate, safari } from '@utils/viewer/playbackRate'
@@ -19,7 +20,7 @@
     currentIndex: number
     count: number
     done: boolean
-    promoted?: HTMLVideoElement
+    selection?: VideoSelection
     videoUrl: string
     host: HTMLDivElement
     aspectWidth?: number
@@ -49,13 +50,13 @@
   }
 
   let {
-    current, currentIndex, count, done, promoted, videoUrl, host, aspectWidth = 0, aspectHeight = 0,
+    current, currentIndex, count, done, selection, videoUrl, host, aspectWidth = 0, aspectHeight = 0,
     finePointer, hidden, clean, pageProgress,
     controls, visit, audio, nextVideo, measure, onretry, soundOn, rate, rateLocked, onreset, ondenied, onsound, onhold, onlock, ontogglechrome, onbegin, onwake, onreveal
   }: Props = $props()
   let timeline = $state.raw<ReturnType<typeof VideoTimeline>>()
   const departures = new WeakSet<HTMLVideoElement>()
-  const videoEl = $derived(promoted ?? document.createElement('video'))
+  const videoEl = $derived(selection?.node ?? document.createElement('video'))
   let playAttempt = 0
   let blocked = $state(false)
   let followTarget: number | null = null
@@ -450,7 +451,7 @@
       paused = true
       if (!src) return
       applySound(node)
-      if (node.src !== src) {
+      if (selection?.origin !== 'preload' || selection.src !== src || node.src !== src) {
         prepareLoad(node)
         node.src = src
       }

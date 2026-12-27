@@ -1,6 +1,8 @@
 import type { VisitSummary } from '@utils/viewer/deepVisit'
 import type VideoPlayer from '../VideoPlayer.svelte'
 import type { Post } from '@utils/feed/model'
+import { clipSource } from '@utils/viewer/clipSource'
+import type { ClipTransfer, VideoSelection } from '@utils/viewer/clipQueue'
 import { clipFrame, type ClipFrame } from '@utils/viewer/preload'
 
 interface View {
@@ -20,7 +22,7 @@ interface View {
 export function createVideoStage(view: View) {
   let slot = $state(0)
   let departing = $state.raw<HTMLVideoElement>()
-  let promoted = $state.raw<HTMLVideoElement>()
+  let selection = $state.raw<VideoSelection>()
   // Playback permission can belong to one element for the whole session.
   // Its source is still released normally when it leaves the screen.
   let soundPlayer: HTMLVideoElement | undefined
@@ -34,9 +36,9 @@ export function createVideoStage(view: View) {
   }
 
   function switchTo(leaving: Post, target: Post, animate: boolean, wasReady: boolean,
-    take: (id: string, requireMetadata: boolean) => HTMLVideoElement | undefined) {
+    take: (id: string, requireMetadata: boolean, src: string | null) => ClipTransfer | undefined) {
     const player = view.player
-    const transfer = take(target.id, !!player && view.sound && !wasReady && !promoted)
+    const transfer = take(target.id, !!player && view.sound && !wasReady && !selection, clipSource(target))
     const node = player?.surface()
     // Sound may already be on when opening the viewer. A later preview
     // presenting a frame (even without an audio track) proves nothing about sound.
@@ -47,21 +49,24 @@ export function createVideoStage(view: View) {
     departing = keep ? player?.releaseSurface() : undefined
     if (departing) slot = 1 - slot
 
-    // Capture before changing promoted, which changes player.surface().
+    // Capture before changing the selection, which changes player.surface().
     const previous = returning
     const frame = leaving.embedUrl ? clipFrame(leaving.id, node) : undefined
     outgoing = sliding && !departing ? frame ?? incoming : undefined
     returning = outgoing ?? frame
-    if (transfer || !view.sound || !target.embedUrl) promoted = transfer
-    else if (!player) promoted = soundPlayer
+    // An unpromoted player already owns its element. Keep that distinction
+    // for the next handoff's metadata gate, including a rapid second swipe.
+    if (transfer || !target.embedUrl || !view.sound) selection = transfer
+    else if (!node) selection = soundPlayer && { node: soundPlayer, origin: 'authorized' }
+    else if (selection) selection = { node, origin: 'current' }
     incoming = warmed?.id === target.id ? warmed : previous?.id === target.id ? previous : undefined
     return transfer
   }
 
   function restoreSoundPlayer(node: HTMLVideoElement) {
-    if (!soundPlayer || node === soundPlayer || promoted !== node || !view.sound) return false
+    if (!soundPlayer || node === soundPlayer || selection?.node !== node || !view.sound) return false
     incoming = clipFrame(view.id, node) ?? incoming
-    promoted = soundPlayer
+    selection = { node: soundPlayer, origin: 'authorized' }
     return true
   }
 
@@ -120,7 +125,7 @@ export function createVideoStage(view: View) {
   return {
     get slot() { return slot },
     get departing() { return departing },
-    get promoted() { return promoted },
+    get selection() { return selection },
     get incoming() { return incoming },
     get veiled() { return view.waiting || (unveiling === view.id && !view.failed) },
     warm(frame?: ClipFrame) { warmed = frame },

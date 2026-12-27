@@ -180,9 +180,9 @@ export function createMediaScheduler(show: (frame?: ClipFrame) => void, resolved
     schedule()
   }
 
-  function take(id: string, requireMetadata: boolean) {
+  function take(id: string, requireMetadata: boolean, src: string | null) {
     prediction = undefined
-    return clips.take(id, requireMetadata)
+    return clips.take(id, requireMetadata, src)
   }
 
   return { sync, take, clear, nextVideo: clips.nextVideo }

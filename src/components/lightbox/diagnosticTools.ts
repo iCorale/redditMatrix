@@ -11,7 +11,7 @@ export { createViewerDiagnostics } from './measurement.svelte'
 
 // Snapshot availability synchronously at release. Reading it in a later
 // effect would count any download completed during the DOM swap as warm.
-export function handover(item: Post, start: number, state: Pick<Handover, 'prepared' | 'visible' | 'node'>): Handover {
+export function handover(item: Post, start: number, state: Pick<Handover, 'prepared' | 'visible' | 'node' | 'ready'>): Handover {
   const source = item.fullUrl ?? item.url
   if (!item.embedUrl) return { ...state, kind: 'image', photo: photoTrace(source) }
   if (videoSource(item.embedUrl)) return { ...state, kind: 'direct', cover: !!source }
