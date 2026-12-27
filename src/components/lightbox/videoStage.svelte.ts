@@ -1,3 +1,4 @@
+import { onDestroy } from 'svelte'
 import type { VisitSummary } from '@utils/viewer/deepVisit'
 import type VideoPlayer from '../VideoPlayer.svelte'
 import type { Post } from '@utils/feed/model'
@@ -35,8 +36,9 @@ export function createVideoStage(view: View) {
     soundPlayer = enabled ? view.player?.surface() : undefined
   }
 
-  function switchTo(leaving: Post, target: Post, animate: boolean, wasReady: boolean,
+  function switchTo(leaving: Post, target: Post, animate: boolean, wasReady: boolean, at: number,
     take: (id: string, requireMetadata: boolean, src: string | null) => ClipTransfer | undefined) {
+    clearDeparture()
     const player = view.player
     const transfer = take(target.id, !!player && view.sound && !wasReady && !selection, clipSource(target))
     const node = player?.surface()
@@ -46,7 +48,7 @@ export function createVideoStage(view: View) {
 
     const sliding = animate && !!leaving.embedUrl
     const keep = sliding && node && node.readyState >= 2 && (!target.embedUrl || (!view.sound && transfer))
-    departing = keep ? player?.releaseSurface() : undefined
+    departing = player?.retire(!!keep, at)
     if (departing) slot = 1 - slot
 
     // Capture before changing the selection, which changes player.surface().
@@ -65,6 +67,7 @@ export function createVideoStage(view: View) {
 
   function restoreSoundPlayer(node: HTMLVideoElement) {
     if (!soundPlayer || node === soundPlayer || selection?.node !== node || !view.sound) return false
+    view.player?.retire(false)
     incoming = clipFrame(view.id, node) ?? incoming
     selection = { node: soundPlayer, origin: 'authorized' }
     return true
@@ -74,20 +77,22 @@ export function createVideoStage(view: View) {
     return outgoing?.id === id ? outgoing : warmed?.id === id ? warmed : returning?.id === id ? returning : undefined
   }
 
-  $effect(() => {
+  // A rapid return can mount the authorized element again before a
+  // reactive cleanup would run. Settle the old host synchronously.
+  function clearDeparture() {
     const node = departing
     if (!node) return
-    return () => {
-      node.remove()
-      if (view.resources) view.resources.releasedVideos++
-      node.removeAttribute('src')
-      node.load()
-    }
-  })
+    departing = undefined
+    node.remove()
+    if (view.resources) view.resources.releasedVideos++
+    node.removeAttribute('src')
+    node.load()
+  }
+  onDestroy(clearDeparture)
 
   $effect(() => {
     if (!view.entering) {
-      departing = undefined
+      clearDeparture()
       outgoing = undefined
     }
     if ((view.player?.status.ready && unveiling !== view.id) || view.failed) incoming = undefined
@@ -104,11 +109,13 @@ export function createVideoStage(view: View) {
     const player = view.player
     if (!id || id !== view.id || view.waiting || view.failed || !player) return
     const node = player.surface()
+    const binding = player.status.playback
+    if (!binding) return
     let active = true
     let paint = 0
     let frame: number | undefined
     const done = () => {
-      if (!active || unveiling !== id) return
+      if (!active || unveiling !== id || view.id !== id || view.player?.status.playback !== binding) return
       unveiling = undefined
       view.revealed(id)
     }

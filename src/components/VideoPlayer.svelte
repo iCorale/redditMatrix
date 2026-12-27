@@ -59,8 +59,12 @@
   const departures = new WeakSet<HTMLVideoElement>()
   const videoEl = $derived(selection?.node ?? document.createElement('video'))
   let playAttempt = 0
+  let source: { node: HTMLVideoElement; events: AbortController } | undefined
   let playback = $state.raw<Playback>()
   let blocked = $state(false)
+  let wantsPlay = $state(true)
+  let starved = $state(false)
+  let prompt = $state<'permission' | 'interrupted' | 'unknown'>()
   let followTarget: number | null = null
   let followIssued = -1
   let scrubFrom = 0
@@ -90,6 +94,8 @@
     get lockProgress() { return hold.progress },
     get dragging() { return draggingTimeline },
     get blocked() { return blocked },
+    get waiting() { return wantsPlay && !timelineActive && (!ready || starved) },
+    get prompt() { return !timelineActive && (!!prompt || (!ready && !wantsPlay)) },
     get failed() { return videoError }
   }
 
@@ -164,34 +170,48 @@
   }
 
   export function toggleSound() {
+    if (!source || ended || videoError) return
     const enabled = blocked || !soundOn
     blocked = false
     playAttempt++
     if (enabled) audio.activate()
     onsound(enabled)
-    if (!videoEl) return
-    const playing = !videoEl.paused
+    const playing = wantsPlay && !timelineActive
     applySound(videoEl, enabled)
     if (playing) start(videoEl)
   }
 
-  /** Without a recent tap the browser refuses sound; play muted rather than not at all. */
+  // Each request belongs to this binding and this user intent. A browser
+  // may reject even the last, muted fallback, or reject a superseded play.
   function start(node: HTMLVideoElement) {
-    const attempt = ++playAttempt
-    node.play().catch((err) => {
-      if ((err as DOMException)?.name !== 'NotAllowedError' || node.muted) return
-      if (node !== videoEl || attempt !== playAttempt) return
-      if (ondenied(node)) return
-      // Only this clip lost autoplay. The next source still gets the user's preference.
-      blocked = true
-      applySound(node, false)
-      node.play().catch(() => {})
-    })
+    if (ended || !source || videoError) return
+    const attempt = ++playAttempt, owner = source
+    const audible = !node.muted
+    wantsPlay = true
+    prompt = undefined
+    paused = false
+    function failed(error: unknown) {
+      if (owner !== source || node !== videoEl || attempt !== playAttempt || ended || !wantsPlay) return
+      const name = (error as DOMException | null)?.name
+      if (node.error || name === 'NotSupportedError' || name === 'EncodingError') return onVideoError()
+      if (name === 'AbortError' && !node.paused) return
+      if (name === 'NotAllowedError' && audible && !soundtrack?.active) {
+        if (ondenied(node)) return
+        // Preserve the preference for every subsequent post.
+        blocked = true
+        applySound(node, false)
+        return start(node)
+      }
+      prompt = name === 'NotAllowedError' ? 'permission' : name === 'AbortError' ? 'interrupted' : 'unknown'
+      pause()
+    }
+    try { void node.play().catch(failed) }
+    catch (error) { failed(error) }
   }
 
   export function togglePlay() {
     const video = videoEl
-    if (!video) return
+    if (!source || ended || videoError) return
     // The play button remains available when a paused clip's toolbar is hidden.
     if (!finePointer && hidden && !clean) onreveal()
     if (seekIntent) {
@@ -200,7 +220,7 @@
       else seekIntent = 'play'
       return
     }
-    if (video.paused) {
+    if (!wantsPlay || paused) {
       if (blocked) toggleSound()
       start(video)
     } else {
@@ -208,8 +228,17 @@
     }
   }
 
-  function onPlay() { paused = false; started = true }
-  function onPause() { paused = true; hold.cancel() }
+  function onPlay() {
+    if (!wantsPlay || seekIntent === 'pause') return videoEl.pause()
+    paused = false
+    started = true
+  }
+  function onPause() {
+    if (!videoEl.paused) return
+    paused = true
+    hold.cancel()
+    if (!timelineActive && started) wantsPlay = false
+  }
 
   function onTime() {
     const video = videoEl
@@ -243,6 +272,7 @@
     measure?.seeking(video, false)
     currentTime = video.currentTime
     const play = seekIntent === 'play'
+    wantsPlay = play
     seekIntent = undefined
     seekTarget = null
     seekDelayed = false
@@ -271,7 +301,8 @@
   // Playback waits until that frame is the one on screen.
   function seekTo(target: number, committed = true) {
     const video = videoEl
-    if (!video || !Number.isFinite(target)) return
+    if (!source || !Number.isFinite(target)) return
+    playAttempt++
     const time = mediaTime(target)
     clearSeekFeedback()
     measure?.seeking(video, committed)
@@ -282,7 +313,7 @@
   }
 
   function beginTimelineDrag() {
-    if (!videoEl) return
+    if (!source) return
     hold.cancel()
     measure?.seeking(videoEl, false)
     draggingTimeline = true
@@ -319,28 +350,18 @@
   }
 
   function onVideoError() {
-    if (!videoUrl || ended) return
+    if (!videoUrl || ended || !source || videoError) return
     measure?.playbackError(current.id)
-    hold.cancel()
-    seekIntent = undefined
-    playAttempt++
-    releaseSound(videoEl)
     failedId = current.id
+    stopBinding()
     if (clean) onreveal()
-    timeline?.cancel()
-    clearSeekFeedback()
   }
 
   function retryVideo() {
-    if (!videoEl || ended) return
+    if (!videoError || ended) return
     onretry()
-    decodedId = readyId = undefined
-    failedId = undefined
-    if (soundOn && !blocked) audio.activate()
-    prepareLoad(videoEl)
-    videoEl.load()
-    applySound(videoEl)
-    start(videoEl)
+    if (soundOn) audio.activate()
+    bindSource(videoEl, clipId, videoUrl, true)
   }
 
   function finishScrub(target: number | null) {
@@ -350,7 +371,7 @@
       draggingTimeline = false
       onreveal()
     }
-    if (ended || !videoEl || videoError) return
+    if (ended || !source || videoError) return
     // Only releasing at the loop tail chooses pause. Cancellation restores
     // the original position even if the clip was about to loop.
     if (target === null) return seekTo(scrubFrom, false)
@@ -389,42 +410,17 @@
     viewH = innerHeight
   }
 
+  // Mounting a surface and binding a file have different lifetimes. The
+  // authorized element may stay mounted across several posts and retries.
   $effect(() => {
     const node = videoEl
+    departures.delete(node)
     node.className = 'rg-player'
     node.playsInline = node.loop = true
     node.preload = 'auto'
     host.prepend(node)
     if (visit) visit.summary.videos++
-    const controller = new AbortController()
-    const options = { signal: controller.signal }
-    const decoded = () => { if (node === videoEl) markDecoded(node) }
-    if (visit) {
-      const trace = visit
-      if (typeof node.requestVideoFrameCallback !== 'function') trace.summary.noFrameSignal = true
-      node.addEventListener('ratechange', () => trace.rate(node), options)
-      for (const event of ['seeking', 'seeked', 'pause', 'emptied'])
-        node.addEventListener(event, visit.resetFrames, options)
-    }
-    node.addEventListener('loadedmetadata', noteVideoSize, options)
-    node.addEventListener('loadeddata', decoded, options)
-    node.addEventListener('playing', decoded, options)
-    node.addEventListener('play', onPlay, options)
-    node.addEventListener('pause', onPause, options)
-    node.addEventListener('error', onVideoError, options)
-    node.addEventListener('timeupdate', onTime, options)
-    node.addEventListener('seeked', onFollowSettled, options)
-    node.addEventListener('click', tapVideo, options)
-    node.addEventListener('keydown', event => {
-      if (event.key !== 'Enter' && event.key !== ' ') return
-      event.preventDefault()
-      event.stopPropagation()
-      if (!event.repeat) togglePlay()
-    }, options)
     return () => {
-      controller.abort()
-      measure?.detach(node)
-      visit?.resetFrames()
       if (!departures.has(node)) {
         node.remove()
         if (visit) visit.summary.releasedVideos++
@@ -438,102 +434,146 @@
     videoEl.style.height = videoBox ? videoBox.height + 'px' : ''
   })
 
-  // Reuse the element that was unmuted by the user. Reset only per-clip
-  // state, even when two different posts point at the same file.
   const clipId = $derived(current.id)
-  $effect(() => {
-    const node = videoEl, src = videoUrl
-    if (ended || !node || !clipId) return
-    const source = new AbortController()
-    untrack(() => {
-      draggingTimeline = false
-      seekIntent = undefined
-      followTarget = null
-      currentTime = duration = 0
-      blocked = started = false
-      failedId = metadataId = decodedId = readyId = undefined
-      paused = true
-      if (!src) return
-      if (selection?.origin !== 'preload' || selection.src !== src || node.src !== src) {
-        prepareLoad(node)
-        node.src = src
+  function stopBinding(until?: number) {
+    if (!source) return
+    const { node, events } = source
+    measure?.detach(node, until)
+    events.abort()
+    source = undefined
+    playback = undefined
+    playAttempt++
+    hold.cancel()
+    clearSeekFeedback()
+    seekIntent = undefined
+    timeline?.cancel()
+    visit?.resetFrames()
+    releaseSound(node)
+  }
+
+  function bindSource(node: HTMLVideoElement, id: string, src: string, retry = false) {
+    draggingTimeline = false
+    followTarget = null
+    currentTime = duration = 0
+    blocked = started = starved = false
+    wantsPlay = true
+    failedId = metadataId = decodedId = readyId = prompt = undefined
+    paused = true
+    if (!src || ended) return
+
+    const events = new AbortController()
+    const owner = source = { node, events }
+    const options = { signal: events.signal }
+    const currentBinding = () => source === owner && node === videoEl && id === clipId && src === videoUrl
+    const frames = typeof node.requestVideoFrameCallback === 'function'
+    const decoded = () => {
+      if (currentBinding() && (node.readyState >= 2 || !frames)) markDecoded(node)
+    }
+    node.addEventListener('loadedmetadata', noteVideoSize, options)
+    node.addEventListener('loadeddata', decoded, options)
+    node.addEventListener('playing', decoded, options)
+    node.addEventListener('play', onPlay, options)
+    node.addEventListener('pause', onPause, options)
+    node.addEventListener('error', event => {
+      if (currentBinding() && (node.error || !event.isTrusted)) onVideoError()
+    }, options)
+    node.addEventListener('timeupdate', onTime, options)
+    node.addEventListener('seeked', onFollowSettled, options)
+    node.addEventListener('click', tapVideo, options)
+    node.addEventListener('keydown', event => {
+      if (event.key !== 'Enter' && event.key !== ' ') return
+      event.preventDefault()
+      event.stopPropagation()
+      if (!event.repeat) togglePlay()
+    }, options)
+    if (visit) {
+      const trace = visit
+      if (!frames) trace.summary.noFrameSignal = true
+      node.addEventListener('ratechange', () => trace.rate(node), options)
+      for (const event of ['seeking', 'seeked', 'pause', 'emptied'])
+        node.addEventListener(event, trace.resetFrames, options)
+    }
+
+    if (retry || selection?.origin !== 'preload' || selection.src !== src || node.src !== src) {
+      prepareLoad(node)
+      if (retry && node.src === src) node.load()
+      else node.src = src
+    }
+    const media = playback = observeMedia(node, events.signal)
+    media.subscribe(() => { starved = media.since !== undefined }, events.signal)
+    applySound(node)
+    speed.set(node, rate)
+    if (node.readyState >= 2) markDecoded(node)
+    noteVideoSize()
+    if (frames) {
+      let frameId = node.requestVideoFrameCallback(trackFrame)
+      events.signal.addEventListener('abort', () => node.cancelVideoFrameCallback(frameId), { once: true })
+      function trackFrame(_now: number, metadata: VideoFrameCallbackMetadata) {
+        if (!currentBinding()) return
+        if (node.readyState >= 2) {
+          if (metadata && !draggingTimeline) {
+            visit?.frame(node, metadata.mediaTime)
+            media.frame(metadata.mediaTime)
+          }
+          decodedId = readyId = id
+          if (!node.paused && !node.seeking && !draggingTimeline) currentTime = node.currentTime
+        }
+        frameId = node.requestVideoFrameCallback(trackFrame)
       }
-      playback = observeMedia(node, source.signal)
-      applySound(node)
-      speed.set(node, rate)
-      if (node.readyState >= 2) markDecoded(node)
-      noteVideoSize()
-      start(node)
-    })
+    }
+    start(node)
+  }
+
+  $effect(() => {
+    const node = videoEl, id = clipId, src = videoUrl
+    if (ended || !id) return
+    untrack(() => bindSource(node, id, src))
     return () => {
-      source.abort()
-      playAttempt++
-      hold.cancel()
-      clearSeekFeedback()
-      releaseSound(node)
-      if (departures.has(node)) return
-      node.removeAttribute('src')
-      node.load()
+      stopBinding()
+      if (!departures.has(node) && node.hasAttribute('src')) {
+        node.removeAttribute('src')
+        node.load()
+      }
     }
   })
 
   $effect(() => {
     const node = videoEl, target = hold.active ? 2 : rate
+    if (!source) return
     if (soundtrack) soundtrack.set(target)
     else speed.set(node, target)
   })
 
-  // Data availability can precede the first composited frame. Scope the
-  // callback to this source even when Safari reuses an authorized element.
-  $effect(() => {
-    const node = videoEl, id = clipId, src = videoUrl
-    if (!src || videoError || typeof node.requestVideoFrameCallback !== 'function') return
-    let active = true
-    let frameId = node.requestVideoFrameCallback(trackFrame)
-    function trackFrame(_now: number, metadata: VideoFrameCallbackMetadata) {
-      if (!active || node !== videoEl || id !== clipId || src !== videoUrl) return
-      if (metadata) playback?.frame(metadata.mediaTime)
-      if (visit && metadata && !draggingTimeline) visit.frame(node, metadata.mediaTime)
-      if (node.readyState >= 2) decodedId = readyId = id
-      if (!node.paused && !node.seeking && !draggingTimeline) currentTime = node.currentTime
-      frameId = node.requestVideoFrameCallback(trackFrame)
-    }
-    return () => {
-      active = false
-      node.cancelVideoFrameCallback(frameId)
-    }
-  })
-
   export function surface() { return videoEl }
-  export function releaseSurface() {
-    departures.add(videoEl)
-    releaseSound(videoEl)
-    videoEl.muted = true
-    return videoEl
+  export function retire(keep: boolean, until?: number) {
+    const node = videoEl
+    stopBinding(until)
+    if (keep) {
+      departures.add(node)
+      node.muted = true
+      return node
+    }
   }
   export function cancelDrag() { timeline?.cancel() }
   export function endSession() {
-    // Cancel the seek without replaying the pre-drag position on exit.
     ended = true
-    timeline?.cancel()
-    pause()
-    clearSeekFeedback()
-    seekIntent = undefined
-    releaseSound(videoEl)
+    stopBinding()
   }
 
   function pause() {
     playAttempt++
+    wantsPlay = false
+    paused = true
     hold.cancel()
     if (seekIntent) seekIntent = 'pause'
-    videoEl?.pause()
+    videoEl.pause()
   }
 </script>
 
 <svelte:window onresize={syncViewport} />
 
 <div class="video-gestures" aria-hidden="true" use:gestures></div>
-{#if started && paused && !timelineActive && !clean}
+{#if started && paused && !prompt && ready && !timelineActive && !clean}
   <div class="paused-mark rm-glass" aria-hidden="true">
     <svg viewBox="0 0 24 24"><path d="M8 5.14v14l11-7-11-7z" /></svg>
   </div>

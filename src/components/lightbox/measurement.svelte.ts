@@ -205,8 +205,8 @@ export function createViewerDiagnostics(deep = false) {
     video = observePlayback(node, () => current()?.revealed !== undefined, update, current())
   }
 
-  function detach(node: HTMLVideoElement) {
-    if (video?.node === node) stopVideo()
+  function detach(node: HTMLVideoElement, until?: number) {
+    if (video?.node === node) stopVideo(until)
   }
 
   function seeking(node: HTMLVideoElement, active: boolean) {

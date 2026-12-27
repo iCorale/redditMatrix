@@ -9,6 +9,7 @@
   import { createViewerHints } from './lightbox/hints.svelte'
   import { SOUND_KEY, type AudioSession } from '@utils/viewer/audioSession'
   import { safari } from '@utils/viewer/playbackRate'
+  import { delayFeedback } from '@utils/viewer/playback'
   import { createMediaScheduler } from '@utils/viewer/mediaScheduler'
   import { createVideoStage } from './lightbox/videoStage.svelte'
   import type { DeepVisit } from '@utils/viewer/deepVisit'
@@ -207,7 +208,7 @@
     const leaving = posts[previous]
     const target = posts[index]
     const postDelta = catalog.postOf[index] - previousPost
-    const transfer = stage.switchTo(leaving, target, animateVideo, wasReady, scheduler.take)
+    const transfer = stage.switchTo(leaving, target, animateVideo, wasReady, start, scheduler.take)
     const video = !!target.embedUrl
     const prepared = video ? !!transfer && transfer.ready >= 2 : !!photos.surface(target.id)?.loaded
     if (import.meta.env.DEV || diagnostics) handoff = { id: target.id, at: start, prepared, video }
@@ -355,18 +356,19 @@
   // The slide lasts longer than the feedback delay. Count only time spent
   // waiting on a stationary slide, including resolution and first-frame decode.
   const pendingMedia = $derived(embedUrl
-    ? waitingVideo
+    ? nativeVideo && !videoError && (!videoUrl || !player || player.status.waiting)
     : !imgLoaded && photo?.kind !== 'error')
+  const canSignal = $derived(!ended && pageVisible && !pager.moving)
   let spinnerFor = $state<string>()
   $effect(() => {
     const id = current?.id
     spinnerFor = undefined
-    if (!id || !pendingMedia || !pageVisible || pager.moving) return
-    const timer = setTimeout(() => {
+    if (!id || !pendingMedia || !canSignal) return
+    return delayFeedback(() => {
+      if (id !== current?.id || !pendingMedia || !canSignal || document.hidden) return
       spinnerFor = id
-      diagnostics?.mark(id, 'spinner')
-    }, 220)
-    return () => clearTimeout(timer)
+      if (!embedUrl || waitingVideo) diagnostics?.mark(id, 'spinner')
+    })
   })
 
   if (visit) {
@@ -475,6 +477,7 @@
   })
   const { wake, reveal, toggleClean } = controls
   const { clean, menu: moreOpen, hidden: chromeOff } = $derived(controls)
+  const resumeVideo = $derived(nativeVideo && !!videoUrl && !videoError && !clean && !moreOpen && canSignal && player?.status.prompt)
   const toolbarHidden = $derived(chromeOff || draggingTimeline)
   const hints = createViewerHints(() => isZoomed ? undefined : edge)
   const showCaption = $derived(!!current && !embedUrl)
@@ -778,9 +781,15 @@
       <span>{photo.message}</span>
       <button class="rm-glass-action" type="button" onclick={() => { startRetry(); retryPhoto(url) }}>重新加载图片</button>
     </div>
-  {:else if spinnerFor && spinnerFor === current?.id && pendingMedia && !pager.moving}
+  {:else if resumeVideo}
+    {#key current.id}
+      <div class="resume-video rm-glass">
+        <button type="button" class="rm-glass-action" onclick={() => player?.togglePlay()}>点按播放</button>
+      </div>
+    {/key}
+  {:else if spinnerFor && spinnerFor === current?.id && pendingMedia && canSignal}
     <div class="spinner" class:clip-spinner={!!embedUrl} role="status"
-      aria-label={embedUrl ? '正在加载视频' : '正在加载图片'}></div>
+      aria-label={!embedUrl ? '正在加载图片' : waitingVideo ? '正在加载视频' : '正在缓冲'}></div>
   {/if}
   {#if !progressOnTimeline}
     <div class="viewer-footer">
@@ -846,7 +855,15 @@
     text-align: center;
     z-index: 5;
   }
-  .photo-error, .spinner {
+  .resume-video {
+    --glass-floor: 60%;
+    z-index: 5;
+    border-radius: 999px;
+    color: var(--foreground-color);
+    font-size: var(--text-control);
+    button { padding-inline: 1.15rem; border-radius: inherit; }
+  }
+  .photo-error, .spinner, .resume-video {
     grid-area: 2 / 1;
     margin-block: var(--space-s);
     max-width: calc(100% - 2rem);

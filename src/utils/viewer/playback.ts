@@ -4,6 +4,13 @@ export type Playback = ReturnType<typeof observeMedia>
 
 type Listener = (event: string) => void
 
+// A slide or user intervention cancels the whole interval. A transition
+// between lookup, first frame and buffering keeps the existing timer.
+export function delayFeedback(show: () => void) {
+  const timer = setTimeout(show, 220)
+  return () => clearTimeout(timer)
+}
+
 // Unknown ranges are different from a known gap. Only a continuous range
 // that covers the entire loop counts as unbounded playable time.
 export function bufferAt(node: HTMLVideoElement) {
@@ -78,6 +85,10 @@ export function observeMedia(node: HTMLVideoElement, signal: AbortSignal) {
     } else if (type === 'waiting') {
       reset()
       wait()
+    } else if (type === 'loadeddata' && !node.requestVideoFrameCallback && node.readyState !== 2) {
+      // The data-ready path has no presentation callback to finish startup.
+      // It does not give background work permission to spend bandwidth.
+      since = undefined
     } else if (type === 'playing' && node.readyState >= 3) {
       since = undefined
       outputHeld = downloadsHeld = false

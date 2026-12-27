@@ -3792,3 +3792,177 @@ for (const fallback of [true, false]) {
     await page.getByText('直链 · #' + (fallback ? 2 : 4)).waitFor()
   })
 }
+
+for (const size of [[320, 568], [568, 320]]) {
+  test('[A4 A6] a refused muted start before data offers a reachable play button at ' + size.join('x'), async t => {
+    const { page, open, calls } = await fixture(t, () => [phoneClip('tone'), ...rows(50)], true)
+    await page.setViewportSize({ width: size[0], height: size[1] })
+    const gate = Promise.withResolvers()
+    t.after(() => gate.resolve())
+    await page.route('**/tone.mp4', async route => { await gate.promise; await serveTone(route) })
+    await page.addInitScript(() => {
+      const play = HTMLMediaElement.prototype.play
+      window.starts = 0
+      HTMLMediaElement.prototype.play = function () {
+        window.starts++
+        if (window.starts < 3) return Promise.reject(new DOMException('denied', 'NotAllowedError'))
+        return play.call(this)
+      }
+    })
+    await open()
+    await page.locator('#card-0 .img').tap()
+    const play = page.getByRole('button', { name: '点按播放', exact: true })
+    await page.waitForFunction(() => window.starts > 0)
+    await afterPaint(page)
+    assert.equal(await play.count(), 1)
+    assert.equal(await page.locator('.img-wrap.covering').count(), 1)
+    assert.ok(await play.evaluate(button => {
+      const { x, y, width, height } = button.getBoundingClientRect()
+      return height >= 44 && width >= 44 && button.contains(document.elementFromPoint(x + width / 2, y + height / 2))
+    }))
+    await play.tap()
+    await page.waitForFunction(() => window.starts === 2)
+    await play.waitFor()
+    assert.equal(await page.locator('.clip-spinner').count(), 0)
+    await play.tap()
+    await page.waitForSelector('.clip-spinner')
+    assert.equal(await play.count(), 0)
+    gate.resolve()
+    await page.waitForFunction(() => document.querySelector('.player video')?.currentTime > 0.25)
+    await page.waitForSelector('.loading-poster, .clip-spinner', { state: 'detached' })
+    assert.equal(await page.evaluate(() => window.starts), 3)
+    assert.equal(calls.length, 1)
+  })
+}
+
+test('[A6] a stall after reveal keeps the frame, then a real advance or user pause clears the wait', async t => {
+  const { page, open } = await fixture(t, () => [phoneClip('tone'), ...rows(50)], true)
+  await page.route('**/tone.mp4', serveTone)
+  await open()
+  await page.locator('#card-0 .img').tap()
+  await page.waitForFunction(() => document.querySelector('.player video')?.currentTime > 0.2 && !document.querySelector('.loading-poster'))
+  const video = page.locator('.player video')
+  await video.evaluate(v => {
+    // Stop the native clock, then expose a deterministic, still-playing stalled element.
+    v.pause()
+    Object.defineProperties(v, {
+      currentTime: { configurable: true, writable: true, value: 1 },
+      readyState: { configurable: true, writable: true, value: 2 },
+      paused: { configurable: true, value: false }
+    })
+    v.dispatchEvent(new Event('waiting'))
+  })
+  const ring = page.getByRole('status', { name: '正在缓冲' })
+  await ring.waitFor()
+  assert.equal(await page.locator('.loading-poster, .paused-mark').count(), 0)
+  await video.evaluate(v => {
+    v.readyState = 4
+    v.dispatchEvent(new Event('progress'))
+    v.dispatchEvent(new Event('timeupdate'))
+  })
+  await afterPaint(page)
+  assert.equal(await ring.count(), 1)
+  await video.evaluate(v => { v.currentTime += 0.25; v.dispatchEvent(new Event('timeupdate')) })
+  await ring.waitFor({ state: 'detached' })
+  await video.evaluate(v => v.dispatchEvent(new Event('waiting')))
+  await ring.waitFor()
+  await page.keyboard.press('Space')
+  await ring.waitFor({ state: 'detached' })
+  await video.evaluate(v => { delete v.paused; delete v.readyState; delete v.currentTime })
+  await page.keyboard.press('ArrowDown')
+  await page.waitForSelector('[data-photo].visible')
+  assert.equal(await page.locator('.clip-spinner').count(), 0)
+})
+
+test('[A6] pausing before data supersedes a pending play and keeps a one-tap route back', async t => {
+  const { page, open } = await fixture(t, () => [phoneClip('tone'), ...rows(50)], true)
+  const gate = Promise.withResolvers()
+  t.after(() => gate.resolve())
+  await page.route('**/tone.mp4', async route => { await gate.promise; await serveTone(route) })
+  await page.addInitScript(() => {
+    const play = HTMLMediaElement.prototype.play
+    HTMLMediaElement.prototype.play = function () {
+      if (window.rejectOld) return play.call(this)
+      window.initial = this
+      return new Promise((_, reject) => {
+        window.rejectOld = () => reject(new DOMException('late', 'NotAllowedError'))
+      })
+    }
+  })
+  await open()
+  await page.locator('#card-0 .img').tap()
+  const resume = page.getByRole('button', { name: '点按播放' })
+  await page.waitForSelector('.clip-spinner')
+  await page.keyboard.press('Space')
+  await resume.waitFor()
+  assert.equal(await page.locator('.clip-spinner').count(), 0)
+  await page.keyboard.press('f')
+  await resume.waitFor({ state: 'detached' })
+  await page.touchscreen.tap(450, 325)
+  await resume.waitFor()
+  await resume.tap()
+  gate.resolve()
+  await page.waitForFunction(() => window.initial.currentTime > 0.25)
+  const before = await page.evaluate(() => { window.rejectOld(); return window.initial.currentTime })
+  await page.waitForFunction(time => window.initial.currentTime > time + 0.25, before)
+  assert.equal(await resume.count(), 0)
+  assert.ok(await page.locator('.player video').evaluate(v => v === window.initial && !v.paused))
+})
+
+for (const error of ['AbortError', 'UnknownError', 'NotSupportedError']) {
+  test('[A6] a current play failure can recover without automatic reload: ' + error, async t => {
+    const { page, open } = await fixture(t, () => [phoneClip('tone'), ...rows(50)], true)
+    await page.route('**/tone.mp4', serveTone)
+    await page.addInitScript(name => {
+      const play = HTMLMediaElement.prototype.play
+      window.commands = 0
+      HTMLMediaElement.prototype.play = function () {
+        if (window.commands++ === 0) {
+          window.original = this
+          return Promise.reject(new DOMException('test failure', name))
+        }
+        return play.call(this)
+      }
+    }, error)
+    await open()
+    await page.locator('#card-0 .img').tap()
+    const reload = error === 'NotSupportedError'
+    const action = page.getByRole('button', { name: reload ? '重新加载' : '点按播放', exact: true })
+    await action.waitFor()
+    assert.equal(await page.locator('.clip-spinner').count(), 0)
+    assert.equal(await page.locator('.detail-error').count(), +reload)
+    assert.equal(await page.evaluate(() => window.commands), 1)
+    await action.tap()
+    await page.waitForFunction(() => window.original.currentTime > 0.2)
+    assert.equal(await page.evaluate(() => window.commands), 2)
+    assert.equal(await page.locator('.detail-error, .resume-video').count(), 0)
+  })
+}
+
+test('[A4 A6] a new selection cannot inherit a press on a blocked video', async t => {
+  const { page, open } = await fixture(t, () => [phoneClip('a'), phoneClip('b'), ...rows(40)])
+  await page.route('**/*.mp4', serveTone)
+  await page.addInitScript(() => {
+    window.commands = []
+    HTMLMediaElement.prototype.play = function () {
+      window.commands.push(this.src.split('/').at(-1))
+      return Promise.reject(new DOMException('denied', 'NotAllowedError'))
+    }
+  })
+  await open()
+  await page.locator('#card-0 .img').click()
+  const play = page.getByRole('button', { name: '点按播放' })
+  await play.hover()
+  await page.mouse.down()
+  await page.keyboard.press('ArrowDown')
+  await page.waitForFunction(() => window.commands.includes('b.mp4'))
+  await play.waitFor()
+  await page.mouse.up()
+  await afterPaint(page)
+  assert.deepEqual(await page.evaluate(() => window.commands), ['a.mp4', 'b.mp4'])
+  await play.focus()
+  await page.keyboard.press('Enter')
+  await page.waitForFunction(() => window.commands.length === 3)
+  await play.waitFor()
+  assert.deepEqual(await page.evaluate(() => window.commands), ['a.mp4', 'b.mp4', 'b.mp4'])
+})

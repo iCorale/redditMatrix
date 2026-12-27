@@ -1072,3 +1072,21 @@ test('waiting ends on continuous media frames but not on a seek, a loop or a sol
   assert.equal(media.blocked, false)
   source.abort()
 })
+
+test('a single delayed loading cue starts at 220 ms and a new gesture gets its own interval', async t => {
+  const { delayFeedback } = await server.ssrLoadModule('/src/utils/viewer/playback.ts')
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  let hints = 0
+  const begin = () => delayFeedback(() => hints++)
+  const stop = begin()
+  t.mock.timers.tick(219)
+  assert.equal(hints, 0)
+  stop()
+  begin()
+  t.mock.timers.tick(219)
+  assert.equal(hints, 0)
+  t.mock.timers.tick(1)
+  assert.equal(hints, 1)
+  t.mock.timers.tick(1000)
+  assert.equal(hints, 1)
+})
