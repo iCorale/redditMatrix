@@ -419,12 +419,8 @@
     if (videoError) return report('video-failed', 'failed')
     const node = player.surface()
     const frames = typeof node.requestVideoFrameCallback === 'function'
-    if (tools && frames) {
-      return tools.observeFirstFrame(node, () => {
-        if (player?.surface() === node) report('video-frame')
-      })
-    }
-    // Development without measurement can use the player's own frame signal.
+    // The player rejects early metadata callbacks. Share its first valid
+    // presentation with the stage instead of running another frame loop.
     if (player.status.ready) report(frames ? 'video-frame' : 'video-ready')
   })
 

@@ -31,16 +31,3 @@ export function photoResult(source: string) {
 export function lookupResult(slug: string) {
   return lookupOutcome(redgifsLookupTimes(slug))
 }
-
-// An autoplay denial can replace the element without changing the post or
-// sample. The browser may already have queued the old frame for delivery.
-export function observeFirstFrame(node: HTMLVideoElement, presented: () => void) {
-  let active = true
-  const frame = node.requestVideoFrameCallback(() => {
-    if (active) presented()
-  })
-  return () => {
-    active = false
-    node.cancelVideoFrameCallback(frame)
-  }
-}

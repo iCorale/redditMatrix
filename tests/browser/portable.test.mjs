@@ -3764,7 +3764,8 @@ for (const fallback of [true, false]) {
     await panel.dispatchEvent('touchmove', { touches: at(250) })
     await page.waitForSelector('.page canvas.slide')
     await panel.dispatchEvent('touchend', { changedTouches: at(250) })
-    await page.waitForFunction(() => window.held.length >= 2)
+    await page.waitForFunction(() => window.held.some(h => h.node === document.querySelector('.player video')))
+    assert.equal(await page.evaluate(() => window.held.length), 1)
     await page.evaluate(() => { window.old = window.held.splice(0) })
     if (fallback) {
       await page.evaluate(() => window.deny())
@@ -3774,10 +3775,13 @@ for (const fallback of [true, false]) {
       await page.waitForFunction(() => document.querySelector('.player video')?.src.endsWith('first.mp4'))
       await page.keyboard.press('ArrowDown')
     }
-    await page.waitForFunction(() => window.held.length >= 2 && document.querySelector('.player video')?.readyState >= 2)
+    await page.waitForFunction(() => window.held.some(h =>
+      h.node === document.querySelector('.player video') && h.node.readyState >= 2))
+    assert.equal(await page.evaluate(() => window.held.filter(h => h.node === document.querySelector('.player video')).length), 1)
     await page.evaluate(() => window.old.forEach(frame => frame.deliver()))
     await afterPaint(page)
     assert.equal(await page.locator('.brief').innerText(), '等待首帧')
+    assert.equal(await page.locator('.img-wrap.covering').count(), 1)
     await page.evaluate(() => {
       window.presentWhite = true
       window.held.forEach(frame => frame.deliver())

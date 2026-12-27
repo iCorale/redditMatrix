@@ -547,7 +547,7 @@ test('[A4 A6] deferred permission denial after promoted preview frame', async t 
     window.held = []
     HTMLVideoElement.prototype.requestVideoFrameCallback = function (callback) {
       if (this.src.endsWith('another.mp4') && this !== window.authorized) {
-        window.held.push({ deliver: () => callback(performance.now(), { mediaTime: this.currentTime }) })
+        window.held.push({ node: this, deliver: () => callback(performance.now(), { mediaTime: this.currentTime }) })
         return 0
       }
       return request.call(this, callback)
@@ -565,7 +565,9 @@ test('[A4 A6] deferred permission denial after promoted preview frame', async t 
   await panel.dispatchEvent('touchmove', { touches: at(250) })
   await page.waitForSelector('.page canvas.slide')
   await panel.dispatchEvent('touchend', { changedTouches: at(250) })
-  await page.waitForFunction(() => window.held.length >= 2 && !!window.deny)
+  await page.waitForFunction(() => window.deny && window.held.some(h =>
+    h.node === document.querySelector('.player video') && h.node.readyState >= 2))
+  assert.equal(await page.evaluate(() => window.held.length), 1)
   await page.evaluate(() => window.held.splice(0).forEach(h => h.deliver()))
   await page.locator('.brief').filter({ hasText: /首帧 \d+/ }).waitFor()
   await page.evaluate(() => window.deny())
@@ -590,14 +592,21 @@ test('[A1 A6] hidden after first frame before reveal', async t => {
     const request = HTMLVideoElement.prototype.requestVideoFrameCallback
     window.held = []
     HTMLVideoElement.prototype.requestVideoFrameCallback = function (callback) {
-      return request.call(this, (...args) => window.restore ? callback(...args) : window.held.push(() => callback(...args)))
+      return request.call(this, (...args) => window.restore ? callback(...args) :
+        window.held.push({ node: this, deliver: () => callback(...args) }))
     }
   })
   await start()
   await down()
-  await page.waitForFunction(() => window.held.length >= 2)
-  await page.evaluate(() => window.held.splice(0).forEach(h => h()))
-  await page.waitForFunction(() => window.held.length >= 2)
+  await page.waitForFunction(() => window.held.some(h =>
+    h.node === document.querySelector('.player video') && h.node.readyState >= 2))
+  assert.equal(await page.evaluate(() => window.held.length), 1)
+  await page.evaluate(() => window.held.shift().deliver())
+  // The next batch includes the player's tracking frame and the on-top
+  // presentation. Hide between these two stages, never on a timer.
+  await page.waitForFunction(() => document.querySelector('.img-wrap:not(.covering)') &&
+    document.querySelector('.loading-poster, .img-wrap > canvas.slide') &&
+    window.held.filter(h => h.node === document.querySelector('.player video')).length >= 2)
   await page.evaluate(() => {
     Object.defineProperty(document, 'hidden', { configurable: true, value: true })
     document.dispatchEvent(new Event('visibilitychange'))
@@ -606,7 +615,7 @@ test('[A1 A6] hidden after first frame before reveal', async t => {
     delete document.hidden
     document.dispatchEvent(new Event('visibilitychange'))
     window.restore = true
-    window.held.splice(0).forEach(h => h())
+    window.held.splice(0).forEach(h => h.deliver())
   })
   await page.getByTitle(/^直链 .*帧 \d+ 撤 \d+/).waitFor()
   const result = await copy()
@@ -974,4 +983,39 @@ test('[A1 A3 A6] short landscape keeps both quick actions stacked and clear of p
   const sheet = await report()
   await sheet.getByLabel('关闭报告').tap()
   await inspect()
+})
+
+test('[A4 A6] a metadata-only frame cannot finish either the meter or the cover', async t => {
+  const { page, start, down, brief, copy } = await measured(t, videoFeed)
+  await page.route('**/tone.mp4', serveTone)
+  await page.addInitScript(() => {
+    window.queued = []
+    const request = HTMLVideoElement.prototype.requestVideoFrameCallback
+    HTMLVideoElement.prototype.requestVideoFrameCallback = function (callback) {
+      if (!window.release && this.isConnected) {
+        window.queued.push({ node: this, run: () => callback(performance.now(), { mediaTime: this.currentTime }) })
+        return 0
+      }
+      return request.call(this, callback)
+    }
+  })
+  await start()
+  await down()
+  await page.waitForFunction(() => window.queued.some(q => q.node.readyState >= 2))
+  await page.evaluate(() => {
+    const node = document.querySelector('.player video')
+    Object.defineProperty(node, 'readyState', { value: 1, configurable: true })
+    window.queued.splice(0).forEach(q => q.run())
+    delete node.readyState
+  })
+  await afterPaint(page)
+  assert.equal(await brief.innerText(), '等待首帧')
+  assert.equal(await page.locator('.img-wrap.covering').count(), 1)
+  await page.waitForSelector('.clip-spinner')
+  await page.evaluate(() => {
+    window.release = true
+    window.queued.splice(0).forEach(q => q.run())
+  })
+  await page.getByTitle(/^直链 .*帧 \d+ 撤 \d+/).waitFor()
+  assert.match(await copy(), /帧源 · 播放器有效帧 1/)
 })
