@@ -59,10 +59,19 @@
   let serial = 0
   let filters = $state.raw<{ id: string; href: string; unit: number }[]>([])
   export function lens(node: HTMLElement) {
-    const copy = webkit ? backdrop(node) : undefined
     const id = 'rm-lens-' + ++serial
     const release = () => { filters = filters.filter(item => item.id !== id) }
+    // WebKit can report the panel between removing its hint and laying
+    // out the first reading. Size the observed canvas outside that delivery
+    // cycle, before the backdrop samples the new bounds.
+    let frame = 0
     const observer = new ResizeObserver(() => {
+      if (!copy) return update()
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(update)
+    })
+    const copy = webkit ? backdrop(node) : undefined
+    function update() {
       if (!node.isConnected) return
       const pseudo = node.classList.contains('rm-glass-before')
       const face = getComputedStyle(node, pseudo ? '::before' : null)
@@ -79,7 +88,7 @@
       release()
       filters = [...filters, { id, href, unit: webkit ? Math.min(w, h) : 1 }]
       node.style.setProperty('--glass-refraction', 'url(#' + id + ')')
-    })
+    }
     // Pointer light stays on the decoration; never move a hit target.
     function light(e: PointerEvent) {
       if (e.pointerType === 'touch' || matchMedia('(prefers-reduced-motion: reduce)').matches) return
@@ -92,6 +101,7 @@
     return () => {
       node.removeEventListener('pointermove', light)
       node.removeEventListener('pointerleave', reset)
+      cancelAnimationFrame(frame)
       copy?.destroy()
       observer.disconnect()
       release()

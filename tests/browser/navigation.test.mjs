@@ -882,11 +882,10 @@ test('[A1 A2 A8] a new Home key overrides deferred search scroll correction', as
   await page.keyboard.press('Escape')
   await page.waitForSelector('dialog[open]', { state: 'detached' })
   await page.keyboard.press('Home')
-  await page.evaluate(() => {
-    // Simulate the completed navigation even on systems with smooth scrolling.
-    scrollTo({ top: 0, behavior: 'instant' })
-    window.resumeFrames()
-  })
+  // WebKit can still be animating Home when a second scrollTo runs.
+  // Keep the app's correction queued until the native scroll has finished.
+  await page.waitForFunction(() => scrollY === 0, undefined, { polling: 20 })
+  await page.evaluate(() => window.resumeFrames())
   await afterPaint(page)
   await afterPaint(page)
   assert.equal(await page.evaluate(() => scrollY), 0)

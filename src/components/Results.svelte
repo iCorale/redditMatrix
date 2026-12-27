@@ -28,7 +28,7 @@
 
 {#if recent.searches.length}
   <div class="tools">
-    <button class="rm-plain" type="button" onclick={clearAll}>清除全部</button>
+    <button class="rm-plain" type="button" tabindex="0" onclick={clearAll}>清除全部</button>
   </div>
 {/if}
 <CList {items} removeItem={forgetSearch} {onpick}>

@@ -7,7 +7,6 @@ import type { PhotoView, createPhotoZoom } from './photoZoom.svelte'
 import { createPager, type PagerView } from './pager.svelte'
 
 interface TouchView extends PhotoView, PagerView {
-  readonly photo: boolean
   toggleChrome(): void
 }
 

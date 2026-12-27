@@ -16,7 +16,7 @@
           {#if item.result}<span>{item.result}</span>{/if}
         </div>
         {#if item.action}
-          <button class="rm-pill rm-primary" type="button" onclick={() => runToastAction(item.id)}>{item.action.label}</button>
+          <button class="rm-pill rm-primary" type="button" tabindex="0" onclick={() => runToastAction(item.id)}>{item.action.label}</button>
         {/if}
       </div>
     {/each}

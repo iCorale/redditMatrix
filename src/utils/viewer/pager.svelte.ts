@@ -19,6 +19,7 @@ type Motion = {
 
 export interface PagerView {
   readonly visit?: DeepVisit
+  readonly photo: boolean
   readonly index: number
   readonly width: number
   readonly height: number
@@ -116,8 +117,11 @@ export function createPager(view: PagerView) {
     const offset = axis === 'x' ? dx : dy
     const side = offset < 0 ? neighbors.next : neighbors.prev
     const revealing = axis === 'x' && offset > 0 && !side
+    // The video sits outside the track. At its left-swipe limit keep
+    // both surfaces still, but retain the axis lock for a reversal.
+    const edgeDistance = axis === 'x' && !view.photo ? 0 : offset * 0.3
     motion = {
-      phase: 'drag', axis, distance: side || revealing ? offset : offset * 0.3,
+      phase: 'drag', axis, distance: side || revealing ? offset : edgeDistance,
       revealing, side: offset ? side : null, sideSign: offset < 0 ? 1 : -1
     }
   }
@@ -165,6 +169,7 @@ export function createPager(view: PagerView) {
     },
     get verticalOffset() { return motion?.axis === 'y' ? motion.distance : null },
     get moving() { return !!motion },
+    get horizontalSlide() { return motion?.axis === 'x' && (motion.revealing || !!motion.side) },
     get dismissing() { return motion?.phase === 'dismiss' },
     get revealing() { return reveal > 0 },
     get fade() { return Math.max(0, 1 - reveal / 0.55) },

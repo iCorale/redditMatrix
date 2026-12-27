@@ -339,7 +339,7 @@
   })
   const sideFrame = $derived(sideId && stage.preview(sideId))
   const showFrame = $derived(veiled && incoming?.id === current?.id)
-  const concealVideo = $derived(pager.moving && pager.verticalOffset === null && !waitingVideo)
+  const concealVideo = $derived(pager.horizontalSlide && !waitingVideo)
   // Keep the keyed preview in the track when it becomes the active poster.
   // Recreating an img can leave a gap even with a cached response.
   const covers = $derived.by(() => {

@@ -1737,6 +1737,77 @@ test('touch viewer starts the next clip while a gallery original is stalled', as
   await page.waitForSelector('video[src$="next.mp4"]')
 })
 
+test('[A4 A6] a left swipe with no gallery keeps the poster and playing video on screen', async t => {
+  const { page, open, calls } = await fixture(t, () => [phoneClip('white'), ...rows(40)], true)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  const clip = Promise.withResolvers()
+  t.after(() => clip.resolve())
+  let requests = 0
+  await page.route('**/white.mp4', async route => {
+    requests++
+    await clip.promise
+    await route.fulfill({ path: 'tests/browser/white.mp4', contentType: 'video/mp4' })
+  })
+  await open()
+  await page.locator('#card-0 .img').tap()
+  await page.waitForSelector('.loading-poster.painted')
+  const layer = page.locator('.video-gestures')
+  const at = clientX => [{ clientX, clientY: 422, identifier: 0 }]
+  const left = async () => {
+    await layer.dispatchEvent('touchstart', { touches: at(330) })
+    await layer.dispatchEvent('touchmove', { touches: at(70) })
+    await afterPaint(page)
+  }
+  await left()
+  await checkPixels(page, [{ x: 370, y: 422, rgb: [0, 0, 255] }])
+  // The first frame can arrive with the same finger still down.
+  clip.resolve()
+  await page.waitForFunction(() => document.querySelector('.player video')?.currentTime > 0.1)
+  await page.locator('.loading-poster').waitFor({ state: 'detached' })
+  const frame = [{ x: 195, y: 422, rgb: [255, 255, 255] }]
+  await checkPixels(page, frame)
+  const before = requests
+  const video = page.locator('.player video')
+  await video.evaluate(node => {
+    window.playingClip = node
+    window.reloads = []
+    for (const event of ['emptied', 'loadstart', 'pause']) node.addEventListener(event, () => window.reloads.push(event))
+  })
+  await layer.dispatchEvent('touchcancel', { changedTouches: at(70) })
+  await left()
+  await checkPixels(page, frame)
+  await layer.dispatchEvent('touchend', { changedTouches: at(70) })
+  await page.waitForSelector('.img-wrap:not(.moving)')
+  await checkPixels(page, frame)
+  assert.ok(await video.evaluate(node => node === window.playingClip && !node.paused))
+  assert.deepEqual(await page.evaluate(() => window.reloads), [])
+  assert.equal(requests, before)
+  assert.equal(calls.length, 1)
+  await dragViewer(page, [80, 422], [310, 422])
+  await page.waitForSelector('#card-0 .img:focus')
+})
+
+test('[A4 A6] a second finger interrupts a left video swipe before the next post swipe', async t => {
+  const { page, open } = await fixture(t, () => [phoneClip('white'), ...rows(40)], true)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.route('**/white.mp4', route => route.fulfill({ path: 'tests/browser/white.mp4', contentType: 'video/mp4' }))
+  await open()
+  await page.locator('#card-0 .img').tap()
+  await page.waitForFunction(() => document.querySelector('.player video')?.currentTime > 0)
+  const layer = page.locator('.video-gestures')
+  const finger = { clientX: 70, clientY: 422, identifier: 0 }
+  const second = { clientX: 180, clientY: 380, identifier: 1 }
+  await layer.dispatchEvent('touchstart', { touches: [{ ...finger, clientX: 330 }] })
+  await layer.dispatchEvent('touchmove', { touches: [finger] })
+  await layer.dispatchEvent('touchstart', { touches: [finger, second] })
+  await layer.dispatchEvent('touchend', { touches: [finger], changedTouches: [second] })
+  await layer.dispatchEvent('touchend', { changedTouches: [finger] })
+  assert.equal(await page.evaluate(() => history.state.rmLightbox), 't3_white')
+  await dragViewer(page, [180, 620], [180, 160])
+  await page.waitForSelector('[data-photo].visible[alt="sky0"]')
+})
+
 test('[A6] touch video follows the finger, survives cancellation and leaves with its own frame', async t => {
   const { page, open } = await fixture(t, () => [phoneClip('white'), ...rows(40)], true)
   await page.setViewportSize({ width: 390, height: 844 })

@@ -159,8 +159,9 @@
 {#if open && related.length}
   <div bind:this={row} {@attach lens} class="related-row rm-glass-before rm-menu" style="--segments: {segments}">
     <div class="related-list">
+      <!-- WebKit can skip buttons on Tab unless they opt into the tab order. -->
       {#each related as name (name)}
-        <button type="button" class="rm-glass-action" onclick={() => openRelated(name)}>
+        <button type="button" tabindex="0" class="rm-glass-action" onclick={() => openRelated(name)}>
           <span class="prefix">r/</span>{name}
         </button>
       {/each}
@@ -174,6 +175,7 @@
       <button
         type="button"
         class="seg rm-press related-seg"
+        tabindex="0"
         aria-label="相关版块"
         aria-expanded={open}
         title="相关版块"

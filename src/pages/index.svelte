@@ -197,6 +197,7 @@
     gap: 0.75rem;
   }
   .hero {
+    container-type: inline-size;
     padding: var(--space-m) var(--page-inset) 0;
     gap: 0.9rem;
   }
@@ -257,6 +258,14 @@
   @media (pointer: coarse), (max-width: 22.5rem) {
     .search kbd {
       display: none;
+    }
+  }
+  @container (width < 16rem) {
+    .search {
+      padding-inline: var(--space-s);
+      gap: var(--space-xs);
+      > :global(svg) { width: var(--icon); height: var(--icon); }
+      input { padding-inline: 0; }
     }
   }
   .clear {

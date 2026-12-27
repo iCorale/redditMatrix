@@ -664,12 +664,17 @@ test('[A1] narrow phone at 125% text shows the input hint and every sort and tim
   const input = page.locator(homeInput)
   await input.waitFor()
   await page.evaluate(() => document.documentElement.style.fontSize = '20px')
-  const fits = await input.evaluate(el => {
-    const ctx = document.createElement('canvas').getContext('2d')
-    const style = getComputedStyle(el)
-    ctx.font = style.fontWeight + ' ' + style.fontSize + ' ' + style.fontFamily
-    return ctx.measureText(el.placeholder).width <= el.clientWidth
-  })
+  // The platform font can be much narrower than a fallback for mixed Latin and Chinese text.
+  for (const font of ['', 'monospace']) {
+    const { width, available } = await input.evaluate((el, family) => {
+      el.style.fontFamily = family
+      const ctx = document.createElement('canvas').getContext('2d')
+      const style = getComputedStyle(el)
+      ctx.font = style.fontWeight + ' ' + style.fontSize + ' ' + style.fontFamily
+      return { width: ctx.measureText(el.placeholder).width, available: el.clientWidth }
+    }, font)
+    assert.ok(width <= available, `home hint (${font || 'default'}): ${width}px in ${available}px`)
+  }
   await open()
   await page.evaluate(() => document.documentElement.style.fontSize = '20px')
   await page.getByRole('tab', { name: '最受欢迎' }).tap()
@@ -679,7 +684,6 @@ test('[A1] narrow phone at 125% text shows the input hint and every sort and tim
     assert.ok(await page.locator(selector).evaluate(el => el.scrollWidth <= el.clientWidth + 1 &&
       [...el.querySelectorAll('button')].every(b => b.offsetWidth >= 44 && b.offsetHeight >= 44)), selector)
   }
-  assert.ok(fits, 'home hint')
 })
 
 test('[A3 A4 A5] a replacement photo owns readiness, errors and release even if the old node fires late', async t => {
