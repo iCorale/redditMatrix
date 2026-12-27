@@ -165,7 +165,7 @@ export function createSoundtrack(video: Media, audio: AudioSession, speed: Retur
   function schedule() {
     // The same event can give watchPlayback enough buffer to create or
     // upgrade the neighbour. Check after all its listeners have run.
-    if (!context && media.running && video.audioTracks?.length) check ??= setTimeout(prepare, 0)
+    if (!context && media.running && !media.blocked && video.audioTracks?.length) check ??= setTimeout(prepare, 0)
   }
 
   function prepare() {

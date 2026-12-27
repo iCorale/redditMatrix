@@ -13,12 +13,15 @@ export function watchPlayback(node: HTMLVideoElement, set: (level: PlaybackBudge
   playback?: Playback) {
   const controller = new AbortController()
   const media = playback ?? observeMedia(node, controller.signal)
-  function update() {
+  function update(event?: string) {
+    // Loop wraparound also fires seeking. Preserve the current queue until
+    // the new position is known unless there is real playback pressure.
+    if (event && media.seeking && !media.blocked && event !== 'emptied') return
     const buffer = bufferAt(node)
     // With unknown ranges we can prepare the nearest clip after actual
     // progress, but never infer spare capacity for more distant requests.
     if (!media.blocked && media.moving && node.readyState === 4 && !buffer) return set('unmeasured', false)
-    const seconds = media.blocked ? 0 : playableSeconds(node, buffer)
+    const seconds = media.blocked || media.seeking ? 0 : playableSeconds(node, buffer)
     set(seconds < 0.5 ? 'blocked' : seconds < 2 ? 'limited' : 'healthy', seconds >= 6)
   }
   media.subscribe(update, controller.signal)

@@ -3970,3 +3970,54 @@ test('[A4 A6] a new selection cannot inherit a press on a blocked video', async 
   await play.waitFor()
   assert.deepEqual(await page.evaluate(() => window.commands), ['a.mp4', 'b.mp4', 'b.mp4'])
 })
+
+test('[A6] three natural returns through the loop keep the same preloaded neighbours', async t => {
+  const clips = ['loop', 'next', 'third', 'fourth'].map(phoneClip)
+  const { page, open } = await fixture(t, () => [...clips, ...rows(40)], true)
+  const requests = []
+  await page.route('**/*.mp4', r => {
+    requests.push(new URL(r.request().url()).pathname)
+    return serveTone(r)
+  })
+  await page.addInitScript(() => {
+    const src = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'src')
+    window.assigned = []
+    window.wraps = 0
+    window.events = []
+    Object.defineProperty(HTMLMediaElement.prototype, 'src', { ...src, set(value) {
+      if (value.endsWith('.mp4')) window.assigned.push(this)
+      src.set.call(this, value)
+    } })
+    for (const name of ['seeking', 'seeked', 'waiting', 'playing']) document.addEventListener(name, event => {
+      const v = event.target
+      if (!v.matches?.('.player video')) return
+      window.events.push([name, v.readyState, v.seeking, Math.round(v.currentTime * 100)])
+      if (name === 'seeked' && v.currentTime < 1) window.wraps++
+    }, true)
+  })
+  await open()
+  await page.locator('#card-0 .img').tap()
+  await page.waitForFunction(() => {
+    const v = document.querySelector('.player video')
+    return v?.currentTime > 0.2 && v.buffered.length === 1 && v.buffered.end(0) >= v.duration - 0.05 &&
+      ['next', 'third', 'fourth'].every(id => window.assigned.some(n => n.src.endsWith(id + '.mp4')))
+  })
+  const snapshot = () => page.evaluate(() => ({
+    count: window.assigned.length, active: window.assigned.filter(v => v.hasAttribute('src')).length,
+    events: window.events
+  }))
+  const before = await snapshot()
+  for (let i = 1; i <= 3; i++) {
+    await page.locator('.player video').evaluate(node => { node.currentTime = node.duration - 0.3 })
+    await page.waitForFunction(n => window.wraps >= n, i)
+    await afterPaint(page)
+  }
+  const after = await snapshot()
+  const evidence = JSON.stringify({ before, after, requests })
+  t.diagnostic(`Assignments ${before.count} → ${after.count}, ${requests.length} requests for ${new Set(requests).size} URLs`)
+  assert.equal(after.active, 4, evidence)
+  assert.equal(after.count, before.count, evidence)
+  await page.goBack()
+  await page.waitForSelector('#card-0 .img:focus')
+  await page.waitForFunction(() => window.assigned.every(node => !node.hasAttribute('src') && node.paused))
+})

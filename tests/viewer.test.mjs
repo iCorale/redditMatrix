@@ -1090,3 +1090,102 @@ test('a single delayed loading cue starts at 220 ms and a new gesture gets its o
   t.mock.timers.tick(1000)
   assert.equal(hints, 1)
 })
+
+for (const ready of [0, 4]) test('three fully buffered loop wraps preserve every prediction, neighbour readyState=' + ready, async t => {
+  const { posts, nodes, view, scheduler, input, player } = await schedulerFixture(t)
+  const { mediaWindow } = await server.ssrLoadModule('/src/utils/viewer/window.ts')
+  const tail = { id: 'f', postName: 'f', embedUrl: 'https://images.example/f.mp4' }
+  const window = mediaWindow(view([...posts, tail]).catalog, 1, new Map(), { posts: 1, images: 1, intent: 'posts', rapid: true })
+  Object.assign(player, { duration: 2, readyState: 4, loop: true, paused: false })
+  player.buffered.end = () => 2
+  scheduler.sync({ ...input, window })
+  const files = nodes.map(node => node.src)
+  assert.equal(files.length, 4)
+  nodes[0].readyState = ready
+  const emit = name => player.dispatchEvent(new Event(name))
+  for (let i = 0; i < 3; i++) {
+    player.currentTime = 1.98
+    emit('timeupdate')
+    player.seeking = true
+    emit('seeking')
+    player.seeking = false
+    player.currentTime = 0
+    emit('timeupdate')
+    emit('seeked')
+  }
+  assert.equal(nodes.length, 4)
+  assert.deepEqual(nodes.map(node => node.src), files)
+  assert.deepEqual(nodes.map(node => node.loads), [1, 1, 1, 1])
+  assert.equal(scheduler.nextVideo(), nodes[0])
+  // Chromium briefly goes back to metadata and reports waiting on a
+  // completely local loop. No new byte range is needed.
+  player.seeking = true
+  player.readyState = 1
+  emit('seeking')
+  emit('waiting')
+  player.seeking = false
+  player.readyState = 4
+  emit('seeked')
+  emit('playing')
+  assert.deepEqual(nodes.map(node => node.src), files)
+  player.seeking = true
+  emit('seeking')
+  emit('progress')
+  assert.deepEqual(nodes.map(node => node.src), files)
+  player.seeking = false
+  player.currentTime = 1
+  player.buffered.end = () => 0.5
+  emit('seeked')
+  assert.ok(nodes.slice(1).every(node => !node.src), 'an actual gap after the seek must still preempt distant predictions')
+  scheduler.clear()
+})
+
+test('waiting during a seek blocks work until new progress in the new range', async t => {
+  const { player, input, scheduler, nodes } = await schedulerFixture(t)
+  const emit = name => player.dispatchEvent(new Event(name))
+  scheduler.sync(input)
+  assert.equal(nodes.length, 1)
+  player.seeking = true
+  player.readyState = 2
+  emit('seeking')
+  emit('waiting')
+  assert.equal(nodes[0].src, '')
+  player.seeking = false
+  player.readyState = 4
+  player.currentTime = 2
+  emit('timeupdate')
+  emit('seeked')
+  emit('timeupdate')
+  assert.equal(scheduler.nextVideo(), undefined)
+  player.currentTime = 2.02
+  emit('timeupdate')
+  assert.equal(scheduler.nextVideo(), nodes[1])
+  scheduler.clear()
+})
+
+test('continuous frames with unknown ranges wake the output and the download queue just once each', async t => {
+  const { observeMedia } = await server.ssrLoadModule('/src/utils/viewer/playback.ts')
+  const { watchPlayback } = await server.ssrLoadModule('/src/utils/viewer/clipQueue.ts')
+  const { player } = await schedulerFixture(t)
+  const controller = new AbortController()
+  const media = observeMedia(player, controller.signal)
+  const levels = []
+  const stop = watchPlayback(player, level => levels.push(level), media)
+  const buffer = player.buffered
+  player.buffered = { length: 0 }
+  player.dispatchEvent(new Event('waiting'))
+  for (let i = 0; i < 120; i++) media.frame(i / 30)
+  assert.equal(media.running, true)
+  assert.equal(media.blocked, true)
+  assert.equal(levels.length, 3)
+  assert.deepEqual(levels, ['healthy', 'blocked', 'blocked'])
+  player.buffered = buffer
+  media.frame(119 / 30)
+  assert.equal(levels.length, 3)
+  media.frame(4)
+  media.frame(4.1)
+  assert.equal(media.blocked, false)
+  assert.deepEqual(levels, ['healthy', 'blocked', 'blocked', 'healthy'])
+  stop()
+  controller.abort()
+})

@@ -57,12 +57,16 @@ export function observeMedia(node: HTMLVideoElement, signal: AbortSignal) {
   function advance() {
     // Even an unreadable TimeRanges must not put a spinner over real motion.
     // A new download, however, needs stronger evidence than the current sound.
+    const started = !moving || since !== undefined
     moving = true
     since = undefined
-    if ((!outputHeld && !downloadsHeld) || node.readyState < 3) return
+    if ((!outputHeld && !downloadsHeld) || node.readyState < 3) return started
     const buffer = bufferAt(node)
-    if (!buffer || buffer.loop || buffer.media > 0) outputHeld = false
-    if (buffer && (buffer.loop || buffer.media > 0)) downloadsHeld = false
+    if (buffer && !buffer.loop && buffer.media <= 0) return started
+    const resumed = outputHeld || (!!buffer && downloadsHeld)
+    outputHeld = false
+    if (buffer) downloadsHeld = false
+    return started || resumed
   }
 
   function publish(event: string) {
@@ -77,14 +81,20 @@ export function observeMedia(node: HTMLVideoElement, signal: AbortSignal) {
       reset()
       since = undefined
       outputHeld = downloadsHeld = false
+    } else if (type === 'waiting') {
+      reset()
+      // Chromium fires waiting even for a fully local loop seek. Do not
+      // tear down the next clips for a decode-only gap, or clear a real
+      // stall that preceded the seek.
+      if (!((seeking || node.seeking) && node.loop && bufferAt(node)?.loop)) wait()
+      // Seeking owns the UI, but an actual stall still gates background
+      // work. A seeked position by itself cannot lift that gate.
+      if (!playing()) since = undefined
     } else if (!playing() || type === 'seeked' || type === 'ended') {
       reset()
       // An old waiting survives a seek for download purposes. The UI and
       // stall meter end the episode as soon as the user intervenes.
       since = undefined
-    } else if (type === 'waiting') {
-      reset()
-      wait()
     } else if (type === 'loadeddata' && !node.requestVideoFrameCallback && node.readyState !== 2) {
       // The data-ready path has no presentation callback to finish startup.
       // It does not give background work permission to spend bandwidth.
@@ -114,9 +124,10 @@ export function observeMedia(node: HTMLVideoElement, signal: AbortSignal) {
 
   return {
     get playing() { return playing() },
+    get seeking() { return seeking || node.seeking },
     get since() { return since },
     get moving() { return moving },
-    get blocked() { return downloadsHeld || seeking },
+    get blocked() { return downloadsHeld },
     get running() { return playing() && !outputHeld && node.readyState >= 3 },
     subscribe(listener: Listener, until: AbortSignal) {
       if (signal.aborted || until.aborted) return
@@ -135,8 +146,7 @@ export function observeMedia(node: HTMLVideoElement, signal: AbortSignal) {
       if (last !== undefined && time < last) return reset()
       if (moving && !outputHeld && !downloadsHeld) return
       if (last !== undefined && time > last) {
-        advance()
-        publish('advance')
+        if (advance()) publish('advance')
       } else if (!moving && since === undefined && node.readyState === 2) {
         waitForData()
         publish('frame')
