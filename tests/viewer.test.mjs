@@ -1189,3 +1189,116 @@ test('continuous frames with unknown ranges wake the output and the download que
   stop()
   controller.abort()
 })
+
+// WebKit can fire seeked after loadeddata. Chromium can finish the seek
+// first. Both may still owe the playing event for an earlier startup wait.
+async function restoringQueue(t, order, seeded = true) {
+  const { posts, nodes, view, scheduler, input } = await schedulerFixture(t)
+  const { observeMedia } = await server.ssrLoadModule('/src/utils/viewer/playback.ts')
+  const window = view(posts)
+  if (seeded) {
+    scheduler.sync({ ...input, window, sound: true })
+    t.mock.timers.tick(100)
+    scheduler.sync({ ...input, window, player: undefined, ready: false, sound: true })
+    assert.deepEqual(nodes.map(node => node.src), posts.slice(2).map(post => post.embedUrl))
+  }
+
+  const player = Object.assign(new EventTarget(), {
+    loop: true, duration: 14, currentTime: 5, playbackRate: 1.5, readyState: 0, paused: false, seeking: false,
+    buffered: { length: 0, start: () => 0, end: () => 14 }
+  })
+  const emit = type => player.dispatchEvent(new Event(type))
+  const owner = new AbortController()
+  t.after(() => { owner.abort(); scheduler.clear() })
+  const playback = observeMedia(player, owner.signal)
+  if (order !== 'seeking only') emit('waiting')
+  player.seeking = true
+  emit('seeking')
+  player.readyState = 4
+  player.buffered.length = 1
+  const settle = () => { player.seeking = false; emit('seeked') }
+  if (order === 'before') settle()
+  emit('loadeddata')
+  const restored = { ...input, window, player, playback, sound: true }
+  scheduler.sync(restored)
+  return { posts, nodes, view, scheduler, player, emit, settle, restored }
+}
+
+for (const order of ['before', 'after']) test('cached restoration keeps existing predictions when seeked fires ' + order + ' data', async t => {
+  const { posts, nodes, view, scheduler, player, emit, settle, restored } = await restoringQueue(t, order)
+  const { mediaWindow } = await server.ssrLoadModule('/src/utils/viewer/window.ts')
+  const tail = { id: 'f', postName: 'f', embedUrl: 'https://images.example/f.mp4' }
+  const window = mediaWindow(view([...posts, tail]).catalog, 1, new Map(), { posts: 1, images: 1, intent: 'posts', rapid: true })
+  if (order === 'after') settle()
+  scheduler.sync({ ...restored, window })
+  emit('progress')
+  emit('timeupdate')
+  t.mock.timers.tick(500)
+  assert.deepEqual(nodes.map(node => node.src), posts.slice(2).map(post => post.embedUrl))
+  assert.deepEqual(nodes.map(node => node.loads), [1, 1, 1])
+  if (order === 'before') emit('playing')
+  else {
+    player.currentTime += 0.1
+    emit('timeupdate')
+  }
+  assert.deepEqual(nodes.map(node => node.src), [...posts.slice(2), tail].map(post => post.embedUrl))
+})
+
+for (const pressure of ['waiting', 'incomplete', 'less data']) test('a cached restoration yields to ' + pressure, async t => {
+  const { nodes, player, emit, scheduler } = await restoringQueue(t, 'before')
+  assert.equal(scheduler.nextVideo(), nodes[0])
+  if (pressure === 'incomplete') player.buffered.end = () => 5.1
+  if (pressure === 'less data') player.readyState = 2
+  emit(pressure === 'waiting' ? 'waiting' : 'progress')
+  assert.deepEqual(nodes.map(node => node.src), ['', '', ''])
+  player.buffered.end = () => 14
+  player.readyState = 4
+  emit('progress')
+  emit('timeupdate')
+  t.mock.timers.tick(500)
+  assert.equal(scheduler.nextVideo(), undefined)
+  emit('playing')
+  assert.equal(scheduler.nextVideo(), nodes[3])
+})
+
+test('a local seek at attachment preserves a prediction through a cancelled reverse drag', async t => {
+  const { nodes, posts, scheduler, restored, settle, emit } = await restoringQueue(t, 'seeking only')
+  // No prior pressure. A fully local loop seek may itself report waiting.
+  emit('waiting')
+  assert.equal(scheduler.nextVideo(), nodes[0])
+  scheduler.sync({ ...restored, dragging: true, swipe: posts[0] })
+  assert.equal(scheduler.nextVideo().src, posts[0].embedUrl)
+  scheduler.sync({ ...restored, dragging: true })
+  scheduler.sync(restored)
+  assert.equal(scheduler.nextVideo(), nodes[0])
+  settle()
+  assert.equal(scheduler.take('c', false, posts[2].embedUrl).node, nodes[0])
+})
+
+test('holding a cached handoff neither promotes metadata nor lets an old retry run', async t => {
+  const { posts, nodes } = await schedulerFixture(t)
+  const { createClipQueue } = await server.ssrLoadModule('/src/utils/viewer/clipQueue.ts')
+  const queue = createClipQueue(() => {}, () => {})
+  queue.sync(posts[2], undefined, 'limited')
+  queue.sync(posts[2], posts[3], 'hold')
+  t.mock.timers.tick(1000)
+  assert.deepEqual(nodes.map(node => node.preload), ['metadata'])
+  queue.sync(posts[2], undefined, 'healthy')
+  nodes[0].dispatchEvent(new Event('error'))
+  t.mock.timers.tick(349)
+  queue.sync(posts[2], posts[3], 'hold')
+  t.mock.timers.tick(1000)
+  assert.deepEqual(nodes.map(node => node.loads), [1])
+  queue.clear()
+})
+
+test('a held startup cannot fill an empty queue or schedule work after close', async t => {
+  const { nodes, scheduler, emit } = await restoringQueue(t, 'before', false)
+  emit('progress')
+  t.mock.timers.tick(500)
+  assert.equal(nodes.length, 0)
+  scheduler.clear()
+  emit('playing')
+  t.mock.timers.tick(500)
+  assert.equal(nodes.length, 0)
+})

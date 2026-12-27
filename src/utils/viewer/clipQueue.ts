@@ -8,17 +8,26 @@ export type ClipTransfer = Pick<Slot, 'node' | 'src'> & { origin: 'preload'; rea
 export type VideoSelection = ClipTransfer | { node: HTMLVideoElement; origin: 'current' } |
   { node: HTMLVideoElement; origin: 'authorized'; resumeAt?: number }
 
-export type PlaybackBudget = 'blocked' | 'limited' | 'unmeasured' | 'healthy'
+export type PlaybackBudget = 'blocked' | 'hold' | 'limited' | 'unmeasured' | 'healthy'
 
 export function watchPlayback(node: HTMLVideoElement, set: (level: PlaybackBudget, spare: boolean) => void,
   playback?: Playback) {
   const controller = new AbortController()
   const media = playback ?? observeMedia(node, controller.signal)
+  let holding = media.blocked || media.seeking
   function update(event?: string) {
     // Loop wraparound also fires seeking. Preserve the current queue until
     // the new position is known unless there is real playback pressure.
-    if (event && media.seeking && !media.blocked && event !== 'emptied') return
+    if (event && !holding && media.seeking && !media.blocked && event !== 'emptied') return
     const buffer = media.buffer
+    // A restored clip can already be fully local when loadeddata reaches
+    // the scheduler, before playing clears the initial wait. Keep matching
+    // work without authorizing new downloads. Never re-enter on a later stall.
+    if (holding) {
+      if (event !== 'emptied' && (media.seeking || (media.blocked && event !== 'waiting')) &&
+        node.loop && node.readyState === 4 && buffer?.loop) return set('hold', false)
+      holding = false
+    }
     // With unknown ranges we can prepare the nearest clip after actual
     // progress, but never infer spare capacity for more distant requests.
     if (!media.blocked && media.moving && node.readyState === 4 && !buffer) return set('unmeasured', false)
@@ -126,13 +135,14 @@ export function createClipQueue(show: (frame?: ClipFrame) => void, ready: (id?: 
     // first frame. After repeated fast moves only, refill up to two
     // metadata slots so the requests do not start at the next release.
     if (budget === 'pending' && !near && !rapid) return clear()
-    const healthy = budget === 'healthy' || budget === 'swipe' || budget === 'pending'
-    const second = healthy && clipSource(extra)
+    const keepSecond = budget === 'healthy' || budget === 'swipe' || budget === 'pending' || budget === 'hold'
+    const second = keepSecond && clipSource(extra)
     if (far && !borrowed && (far.id !== extra?.id || far.src !== second || !second)) {
       release(far)
       far = undefined
     }
     if (extra && second && !far) far = claim(extra.id, second)
+    if (budget === 'hold') return
     if (budget === 'blocked') {
       if (near && near.node.readyState < 2) {
         release(near)

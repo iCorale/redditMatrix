@@ -1222,10 +1222,21 @@ test('[A1 A6] a user gesture before the first frame preserves the raw timing out
 
 async function resumeOnAuthorizedElement(t, mode) {
   const next = { data: { ...clip.data, name: 't3_next', url: 'https://images.example/second.mp4' } }
-  const { page, brief, copy } = await measured(t, [clip, next, ...rows(42)])
+  const following = mode === 'neighbors' ? ['c', 'd', 'e'].map(id => ({
+    data: { ...clip.data, name: 't3_ahead' + id, url: 'https://images.example/ahead-' + id + '.mp4' }
+  })) : []
+  const { page, brief, copy } = await measured(t, [clip, next, ...following, ...rows(42)])
   await page.route('**/*.mp4', serveTone)
   await page.addInitScript(mode => {
     localStorage.setItem('redditMatrix:sound', '1')
+    if (mode === 'neighbors') {
+      window.predicted = []
+      const src = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'src')
+      Object.defineProperty(HTMLMediaElement.prototype, 'src', { ...src, set(url) {
+        src.set.call(this, url)
+        if (url.includes('/ahead-')) window.predicted.push({ node: this, url })
+      } })
+    }
     const play = HTMLMediaElement.prototype.play
     HTMLMediaElement.prototype.play = function () {
       window.authorized ??= this
@@ -1281,7 +1292,9 @@ async function resumeOnAuthorizedElement(t, mode) {
   await rail.focus()
   await page.keyboard.press('Shift+ArrowRight')
   await rail.locator('.preview').waitFor({ state: 'detached' })
+  if (following.length) await page.waitForFunction(() => window.predicted.length >= 3)
   const position = await page.locator('.player video').evaluate(video => {
+    if (window.predicted) window.before = window.predicted.slice()
     window.refuse = true
     return video.currentTime
   })
@@ -1290,6 +1303,20 @@ async function resumeOnAuthorizedElement(t, mode) {
   await page.keyboard.press('Space')
   return { page, panel, rail, position, copy }
 }
+
+test('[A4 A6] restoring a cached clip on the authorized element keeps the next three predictions', async t => {
+  const { page, position } = await resumeOnAuthorizedElement(t, 'neighbors')
+  await page.waitForFunction(at => window.authorized === document.querySelector('.player video') &&
+    window.authorized.src.endsWith('second.mp4') && window.authorized.currentTime > at + 0.7, position)
+  const state = await page.evaluate(() => ({
+    files: window.before.map(p => p.url.split('/').pop()).sort(),
+    retained: window.before.every(p => p.node.src === p.url && p.node.paused && !p.node.isConnected),
+    assigned: window.predicted.slice(window.before.length).map(p => p.url.split('/').pop())
+  }))
+  assert.deepEqual(state.files, ['ahead-c.mp4', 'ahead-d.mp4', 'ahead-e.mp4'])
+  assert.deepEqual(state.assigned, [])
+  assert.equal(state.retained, true)
+})
 
 for (const mode of ['native', 'early']) test('[A1 A4 A6] a late switch to the authorized element keeps the chosen frame and speed, ' + mode, async t => {
   const { page, panel, position, copy } = await resumeOnAuthorizedElement(t, mode)

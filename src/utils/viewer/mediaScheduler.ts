@@ -103,7 +103,8 @@ export function createMediaScheduler(show: (frame?: ClipFrame) => void, resolved
     const [first, second] = videos
     const pending = window.current?.embedUrl && !unplayable && !ready && !failed
     const available = !!window.current?.embedUrl || current.photoAvailable
-    const eligible = available && !failed && buffer !== 'blocked'
+    const restricted = buffer === 'blocked' || buffer === 'hold'
+    const eligible = available && !failed && !restricted
     // The small next cover need not wait for this video's first frame.
     prepare(eligible || (pending && ahead?.embedUrl) ? ahead : undefined)
     if (!failed) lookup(window.lookups)
@@ -126,14 +127,15 @@ export function createMediaScheduler(show: (frame?: ClipFrame) => void, resolved
       if ((pending || !available) && (!swipe || swipe === ahead) && !failed)
         predict(first, second, 'pending', false, replenish)
       else if (failed || !available) predict()
+      else if (budget === 'hold') predict(first, second, 'hold')
       else if (first !== ahead && budget !== 'healthy') predict(first, undefined, 'blocked')
       else predict(first, !sound || room ? second : undefined, budget, room, rapidPosts)
     }
     if (!crossing) {
-      const keep = pending || !available || expand
+      const keep = pending || !available || expand || budget === 'hold'
       clips.plan(keep && !failed && (!preview || swipe === first) ? videos : [], expand)
     }
-    if (failed || buffer === 'blocked') gallery.clear()
+    if (failed || restricted) gallery.clear()
     else {
       const extra = budget === 'healthy' ? photos.filter(item => item !== ahead) : []
       gallery.sync(catalog, index, travel.images, eligible, extra, travel.intent, travel.rapid)
