@@ -1214,11 +1214,11 @@ test('[A1 A6] a user gesture before the first frame preserves the raw timing out
   assert.equal(await sheet.locator('.chart').count(), 0)
 })
 
-test('[A1 A4 A6] a late switch to the authorized element keeps the chosen frame and speed, only within the post', async t => {
+async function resumeOnAuthorizedElement(t, mode) {
   const next = { data: { ...clip.data, name: 't3_next', url: 'https://images.example/second.mp4' } }
   const { page, brief, copy } = await measured(t, [clip, next, ...rows(42)])
   await page.route('**/*.mp4', serveTone)
-  await page.addInitScript(() => {
+  await page.addInitScript(mode => {
     localStorage.setItem('redditMatrix:sound', '1')
     const play = HTMLMediaElement.prototype.play
     HTMLMediaElement.prototype.play = function () {
@@ -1230,12 +1230,31 @@ test('[A1 A4 A6] a late switch to the authorized element keeps the chosen frame 
     const request = HTMLVideoElement.prototype.requestVideoFrameCallback
     HTMLVideoElement.prototype.requestVideoFrameCallback = function (fn) {
       return request.call(this, (now, metadata) => {
-        if (window.refuse && this === window.authorized && this.src.endsWith('second.mp4') && this.readyState >= 2 && !this.seeking)
-          window.firstPosition ??= metadata.mediaTime
+        const restoring = window.refuse && this === window.authorized && this.src.endsWith('second.mp4') && this.readyState >= 2
+        if (restoring && mode === 'change' && !window.deliverRestored) {
+          window.deliverRestored = () => this.requestVideoFrameCallback(fn)
+          return
+        }
+        // WebKit may submit the file's first frame during the initial seek.
+        // Replay that ordering on both engines as well as testing native timing.
+        const inject = mode === 'early' && restoring && !window.injected
+        if (inject) {
+          window.injected = true
+          Object.defineProperty(this, 'seeking', { configurable: true, value: true })
+          metadata = { ...metadata, mediaTime: 0 }
+        }
+        const sample = { time: metadata.mediaTime, seeking: this.seeking, position: this.currentTime }
         fn(now, metadata)
+        if (inject) delete this.seeking
+        if (restoring) queueMicrotask(() => {
+          const covering = !!document.querySelector('.img-wrap.covering')
+          window.early ??= { ...sample, covering, preview: !!document.querySelector('.img-wrap canvas') }
+          if (!covering) window.firstPosition ??= sample.time
+          if (!sample.seeking) window.settledPosition ??= sample.time
+        })
       })
     }
-  })
+  }, mode)
   await enableDeep(page)
   await page.locator('#card-0 .img').tap()
   await brief.tap()
@@ -1261,13 +1280,27 @@ test('[A1 A4 A6] a late switch to the authorized element keeps the chosen frame 
     return video.currentTime
   })
   assert.ok(position >= 5)
+  if (mode === 'data') await page.evaluate(() => { window.authorized.requestVideoFrameCallback = undefined })
   await page.keyboard.press('Space')
-  await page.waitForFunction(() => window.firstPosition !== undefined && window.authorized.currentTime > 0.1)
+  return { page, panel, rail, position, copy }
+}
+
+for (const mode of ['native', 'early']) test('[A1 A4 A6] a late switch to the authorized element keeps the chosen frame and speed, ' + mode, async t => {
+  const { page, panel, position, copy } = await resumeOnAuthorizedElement(t, mode)
+  await page.waitForFunction(() => window.firstPosition !== undefined && window.settledPosition !== undefined &&
+    window.authorized.currentTime > 0.1)
   const state = await page.evaluate(() => ({
-    first: window.firstPosition, position: window.authorized.currentTime,
+    early: window.early, first: window.firstPosition, settled: window.settledPosition, position: window.authorized.currentTime,
     rate: window.authorized.playbackRate, muted: window.authorized.muted
   }))
+  t.diagnostic(JSON.stringify({ position, state }))
+  if (mode === 'early') assert.equal(state.early.time, 0)
+  if (state.early.time < position - 0.2) {
+    assert.equal(state.early.covering, true, JSON.stringify({ position, state }))
+    assert.equal(state.early.preview, true, JSON.stringify({ position, state }))
+  }
   assert.ok(Math.abs(state.first - position) < 0.2 && state.position >= position - 0.08, JSON.stringify({ position, state }))
+  assert.ok(Math.abs(state.settled - position) < 0.2, JSON.stringify({ position, state }))
   assert.equal(state.rate, 1.5)
   assert.equal(state.muted, false)
   const text = await copy()
@@ -1281,6 +1314,30 @@ test('[A1 A4 A6] a late switch to the authorized element keeps the chosen frame 
   await page.waitForFunction(() => document.querySelector('.player video')?.currentTime > 0.1)
   const returned = await page.locator('.player video').evaluate(v => v.currentTime)
   assert.ok(returned < 2, String(returned))
+})
+
+test('[A1 A4 A6] a pending authorized handoff yields to a newer position on the timeline', async t => {
+  const { page, rail, copy } = await resumeOnAuthorizedElement(t, 'change')
+  await page.waitForFunction(() => window.deliverRestored && window.authorized.currentTime >= 5 && !window.authorized.seeking)
+  await page.waitForSelector('.img-wrap.covering > canvas.slide')
+  await rail.focus()
+  await page.keyboard.press('Shift+ArrowLeft')
+  await page.waitForFunction(() => !window.authorized.seeking && window.authorized.currentTime < 3)
+  await page.evaluate(() => window.deliverRestored())
+  await page.waitForSelector('.img-wrap.covering', { state: 'detached' })
+  await page.waitForFunction(() => !window.authorized.paused && window.authorized.currentTime > 0.1)
+  assert.ok(await page.evaluate(() => window.authorized.currentTime < 3 && window.authorized.playbackRate === 1.5))
+  assert.match(await copy(), /^#1 .*定位 2 次/m)
+})
+
+test('[A1 A4 A6] a pending authorized handoff can finish without presentation callbacks', async t => {
+  const { page, position, copy } = await resumeOnAuthorizedElement(t, 'data')
+  await page.waitForFunction(() => document.querySelector('.player video') === window.authorized &&
+    window.authorized.readyState >= 2 && !window.authorized.seeking && !window.authorized.paused &&
+    !document.querySelector('.img-wrap.covering,.loading-poster,.clip-spinner'))
+  const actual = await page.evaluate(() => window.authorized.currentTime)
+  assert.ok(actual >= position - 0.08 && actual < position + 2, JSON.stringify({ actual, position }))
+  assert.match(await copy(), /^#1 .*定位 1 次/m)
 })
 
 test('[A1 A6] a committed keyboard seek counts even before the player delivers its first frame', async t => {

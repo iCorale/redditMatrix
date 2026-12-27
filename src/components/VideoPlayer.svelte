@@ -59,7 +59,7 @@
   const departures = new WeakSet<HTMLVideoElement>()
   const videoEl = $derived(selection?.node ?? document.createElement('video'))
   let playAttempt = 0
-  let source: { node: HTMLVideoElement; events: AbortController } | undefined
+  let source: { node: HTMLVideoElement; events: AbortController; resumeAt: number } | undefined
   let playback = $state.raw<Playback>()
   let meter = $state.raw<ReturnType<ViewerDiagnostics['bind']>>()
   let mounted = false
@@ -326,6 +326,7 @@
   function seekTo(target: number, committed = true) {
     const video = videoEl
     if (!source || !Number.isFinite(target)) return
+    source.resumeAt = 0
     meter?.interrupt('seek')
     playAttempt++
     const time = mediaTime(target)
@@ -340,6 +341,7 @@
 
   function beginTimelineDrag() {
     if (!source) return
+    source.resumeAt = 0
     meter?.interrupt('seek')
     hold.cancel()
     meter?.seeking('preview')
@@ -495,12 +497,17 @@
     if (!src || ended) return
 
     const events = new AbortController()
-    const owner = source = { node, events }
+    const owner = source = { node, events, resumeAt: 0 }
     const options = { signal: events.signal }
     const currentBinding = () => source === owner && node === videoEl && id === clipId && src === videoUrl
     const frames = typeof node.requestVideoFrameCallback === 'function'
     const decoded = () => {
-      if (currentBinding() && (node.readyState >= 2 || !frames)) markDecoded(node)
+      if (!currentBinding() || (node.readyState < 2 && frames)) return
+      if (!frames && owner.resumeAt) {
+        if (node.seeking || node.readyState < 2) return
+        owner.resumeAt = 0
+      }
+      markDecoded(node)
     }
     node.addEventListener('loadedmetadata', noteVideoSize, options)
     node.addEventListener('loadeddata', decoded, options)
@@ -531,8 +538,10 @@
       prepareLoad(node)
       if (retry && node.src === src) node.load()
       else node.src = src
-      if (!retry && selection?.origin === 'authorized' && selection.resumeAt && isFinite(selection.resumeAt))
-        currentTime = node.currentTime = selection.resumeAt
+      if (!retry && selection?.origin === 'authorized' && selection.resumeAt && isFinite(selection.resumeAt)) {
+        owner.resumeAt = currentTime = node.currentTime = selection.resumeAt
+        if (!frames) node.addEventListener('seeked', decoded, options)
+      }
     }
     const media = playback = observeMedia(node, events.signal)
     media.subscribe(() => { starved = media.since !== undefined }, events.signal)
@@ -541,14 +550,20 @@
     meter = measure?.bind(id, node, media, retry || !mounted ? 'current' : selection?.origin ?? 'new',
       { target: rate, locked: rateLocked, sound: soundOn })
     mounted = false
-    if (node.readyState >= 2) markDecoded(node)
+    if (node.readyState >= 2) decoded()
     noteVideoSize()
     if (frames) {
       let frameId = node.requestVideoFrameCallback(trackFrame)
       events.signal.addEventListener('abort', () => node.cancelVideoFrameCallback(frameId), { once: true })
       function trackFrame(_now: number, metadata: VideoFrameCallbackMetadata) {
         if (!currentBinding()) return
-        if (node.readyState >= 2) {
+        // During an initial seek WebKit can submit frame zero before the
+        // requested frame. Keep the captured picture over that submission.
+        // A paused player may deliver its only correct frame before seeked.
+        const wrongPosition = owner.resumeAt && node.seeking &&
+          (!metadata || Math.abs(metadata.mediaTime - owner.resumeAt) >= 0.08)
+        if (node.readyState >= 2 && !wrongPosition) {
+          owner.resumeAt = 0
           if (readyId !== id) meter?.present('presented')
           if (metadata && !draggingTimeline) {
             visit?.frame(node, metadata.mediaTime)
