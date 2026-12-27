@@ -1371,3 +1371,45 @@ test('[A1 A6] a committed keyboard seek counts even before the player delivers i
   assert.match(text, /首帧前干预（定位）/)
   assert.match(text, /有效 0\/1/)
 })
+
+test('[A1 A6] deep sound readings match the real output and restart when the same clip is unmuted again', async t => {
+  const { page, brief, down, copy } = await measured(t, videoFeed)
+  const independent = process.env.MATRIX_BROWSER === 'webkit' && process.platform !== 'linux'
+  await page.route('**/tone.mp4', serveTone)
+  await enableDeep(page)
+  await page.locator('#card-0 .img').tap()
+  await brief.tap()
+  await down()
+  const video = page.locator('.player video')
+  await page.waitForFunction(() => document.querySelector('.player video')?.currentTime > 0.2)
+  let previous = 0
+  for (const speed of [1.5, 2]) {
+    await page.getByRole('button', { name: '打开声音', exact: true }).tap()
+    if (independent) await page.getByTitle(/声音 \d+/).waitFor()
+    assert.equal(await video.evaluate(v => !v.muted && (!v.audioTracks || v.audioTracks[0]?.enabled)), true)
+    const native = await copy()
+    assert.match(native, /请求静音→开声 · 原生静音关 · 输出原生/)
+    assert.doesNotMatch(native, /输出原生.* · 接管 \d+/)
+    await page.getByLabel('播放速度').selectOption({ label: speed + '×' })
+    await page.waitForFunction(speed => document.querySelector('.player video')?.playbackRate === speed, speed)
+    const state = await video.evaluate(v => ({ muted: v.muted, enabled: v.audioTracks?.[0]?.enabled }))
+    const text = await copy()
+    assert.ok(text.includes('目标 1×→' + speed + '× · 实际 ' + speed + '×'))
+    if (independent) {
+      assert.deepEqual(state, { muted: true, enabled: false })
+      const timing = text.match(/输出独立音轨 · 准备 (\d+) · 已备 (\d+) · 接管 (\d+)/)
+      assert.ok(timing, text)
+      const [prepare, ready, takeover] = timing.slice(1).map(Number)
+      assert.ok(prepare > previous && ready >= prepare && takeover >= ready, JSON.stringify({ previous, prepare, ready, takeover }))
+      assert.ok(text.includes('累计接管 ' + (previous ? 2 : 1) + ' 次'))
+      previous = takeover
+    } else {
+      assert.equal(state.muted, false)
+      assert.match(text, /原生静音关 · 输出原生/)
+      assert.doesNotMatch(text, /输出独立音轨|累计接管/)
+    }
+    await page.getByRole('button', { name: '静音', exact: true }).tap()
+    assert.equal(await video.evaluate(v => v.muted && (!v.audioTracks || v.audioTracks[0]?.enabled)), true)
+    assert.match(await copy(), /请求静音 · 原生静音开 · 输出静音/)
+  }
+})
