@@ -1,4 +1,5 @@
 import type { Attempt } from './diagnostics'
+import { observeMedia, type Playback } from './playback'
 
 type Counters = { dropped: number; total: number }
 
@@ -15,17 +16,21 @@ function read(node: HTMLVideoElement): Counters | undefined {
 // A reset starts a fresh segment even if the next reading passes the old high.
 // Reading again at the same counter values never adds the same frames twice.
 export function observePlayback(node: HTMLVideoElement, revealed: () => boolean,
-  changed: (patch: Partial<Attempt>) => void, prior?: Attempt) {
+  changed: (patch: Partial<Attempt>) => void, prior?: Attempt, shared?: Playback) {
   const controller = new AbortController()
-  const options = { signal: controller.signal }
+  const { signal } = controller
+  const media = shared ?? observeMedia(node, signal)
   let visible = !document.hidden
+  let onTop = revealed()
+  let suspended = !visible
   let last = visible ? read(node) : undefined
   let dropped = prior?.dropped ?? 0, presented = prior?.presented ?? 0
   let measured = prior?.presented !== undefined, reset = prior?.qualityReset ?? false
+  let measuredHere = false
   let stalls = prior?.stalls ?? 0, stallMs = prior?.stallMs ?? 0
+  let frameWaits = prior?.frameWaits ?? 0, frameWaitMs = prior?.frameWaitMs ?? 0
   let seeks = prior?.seeks ?? 0, seekMs = prior?.seekMs ?? 0
-  let stallAt: number | undefined, seekAt: number | undefined
-  let stalledPosition = 0
+  let waitAt: number | undefined, seekAt: number | undefined
 
   function quality() {
     const now = visible ? read(node) : undefined
@@ -34,7 +39,7 @@ export function observePlayback(node: HTMLVideoElement, revealed: () => boolean,
       if (lost >= 0 && total >= lost) {
         dropped += lost
         presented += total
-        measured = true
+        measuredHere = measured = true
       } else reset = true
     }
     last = now
@@ -42,23 +47,50 @@ export function observePlayback(node: HTMLVideoElement, revealed: () => boolean,
   }
 
   function snapshot(now = performance.now()) {
+    const pending = waitAt === undefined ? 0 : Math.max(0, now - waitAt)
     return {
       ...quality(), stalls, seeks,
-      stallMs: Math.round(stallMs + (stallAt === undefined ? 0 : now - stallAt)),
-      seekMs: Math.round(seekMs + (seekAt === undefined ? 0 : now - seekAt))
+      frameWaits, frameWaitMs: Math.round(frameWaitMs + (onTop ? 0 : pending)),
+      stallMs: Math.round(stallMs + (onTop ? pending : 0)),
+      seekMs: Math.round(seekMs + (seekAt === undefined ? 0 : Math.max(0, now - seekAt)))
     }
   }
 
-  function endWait() {
-    if (stallAt === undefined) return
-    stallMs += performance.now() - stallAt
-    stallAt = undefined
-    changed({ stallMs: Math.round(stallMs) })
+  function endWait(now = performance.now()) {
+    if (waitAt === undefined) return
+    const ms = Math.max(0, now - waitAt)
+    waitAt = undefined
+    if (onTop) {
+      stallMs += ms
+      changed({ stallMs: Math.round(stallMs) })
+    } else {
+      frameWaitMs += ms
+      changed({ frameWaitMs: Math.round(frameWaitMs) })
+    }
+  }
+
+  function checkWait() {
+    if (!visible || suspended || media.since === undefined || node.paused || node.seeking || seekAt !== undefined) {
+      if (waitAt !== undefined) endWait()
+      return
+    }
+    if (waitAt !== undefined) return
+    // Never include time before the first valid presentation, the latest
+    // foreground interval or a user seek, even if waiting started earlier.
+    waitAt = performance.now()
+    changed(onTop ? { stalls: ++stalls } : { frameWaits: ++frameWaits })
+  }
+
+  function reveal() {
+    if (onTop) return
+    endWait()
+    onTop = true
+    checkWait()
   }
 
   function endSeek() {
     if (seekAt === undefined) return
-    seekMs += performance.now() - seekAt
+    seekMs += Math.max(0, performance.now() - seekAt)
     seekAt = undefined
     changed({ seekMs: Math.round(seekMs) })
   }
@@ -73,37 +105,35 @@ export function observePlayback(node: HTMLVideoElement, revealed: () => boolean,
     changed({ seeks: ++seeks })
   }
 
-  node.addEventListener('waiting', () => {
-    if (!visible || node.paused || node.seeking || seekAt !== undefined || stallAt !== undefined || !revealed()) return
-    stalledPosition = node.currentTime
-    stallAt = performance.now()
-    changed({ stalls: ++stalls })
-  }, options)
-  for (const event of ['playing', 'pause', 'ended', 'seeking']) node.addEventListener(event, endWait, options)
-  node.addEventListener('timeupdate', () => {
-    // WebKit can recover without emitting playing.
-    if (stallAt !== undefined && !node.seeking && node.readyState >= 3 && node.currentTime > stalledPosition) endWait()
-  }, options)
-  node.addEventListener('emptied', () => {
-    last = undefined
-    reset = true
-    endWait()
-    endSeek()
-  }, options)
+  media.subscribe(event => {
+    // Returning to the tab alone is not evidence of another stall.
+    if (visible && (event === 'waiting' || media.since === undefined)) suspended = false
+    if (event === 'emptied') {
+      last = undefined
+      reset = true
+      endSeek()
+    }
+    checkWait()
+  }, signal)
+  checkWait()
 
   function visibility(hidden: boolean) {
     if (visible === !hidden) return
     if (hidden) {
+      suspended = true
       endWait()
       endSeek()
       quality()
     }
     visible = !hidden
     last = visible ? read(node) : undefined
+    if (visible && media.since === undefined) suspended = false
   }
 
   return {
-    node, snapshot, visibility, seek, endSeek,
+    node, snapshot, visibility, seek, endSeek, endWait, reveal,
+    get measured() { return measuredHere },
+    get revealed() { return onTop },
     stop(until?: number) {
       controller.abort()
       return snapshot(until)

@@ -1,4 +1,5 @@
 import type { RegionTimes } from '../photo/decode'
+import type { VideoTrace, VideoPhase } from './videoTrace'
 
 // Real-device measurement. Samples hold timings and geometry, never media
 // identifiers, addresses or titles, so a copied report is safe to share.
@@ -46,6 +47,12 @@ export interface Attempt {
   revealed?: number
   revealBackground?: boolean
   spinner: boolean
+  /** One prompt is counted in the phase in which it first appeared. */
+  frameSpinners?: number
+  bufferSpinners?: number
+  phase?: VideoPhase
+  mutedFallback?: boolean
+  trace?: VideoTrace
   /** Animation frames over 50 ms during the first second. */
   longFrames: number
   worstFrame: number
@@ -68,9 +75,16 @@ export interface Attempt {
   seeks?: number
   seekMs?: number
   stallMs?: number
+  /** Foreground wait between presentation and removal of its own cover. */
+  frameWaits?: number
+  frameWaitMs?: number
   /** Buffering episodes after the cover left, excluding seeking. */
   stalls: number
-  sound?: { ready?: number; background?: boolean; changes: number; fallback: Record<string, number>; jumps: number }
+  sound?: {
+    prepare?: number; ready?: number; takeover?: number; background?: boolean
+    changes: number; fallback: Record<string, number>; jumps: number; following?: number
+    failure?: string; failedAt?: number
+  }
   outcome?: 'failed' | 'unavailable'
   /** Image only: how far its preparation got before the switch. */
   stage?: 'idle' | 'download' | 'decode' | 'ready'
@@ -191,10 +205,23 @@ export function attention(sample: Sample) {
   if (sample.outcome) issues.push(OUTCOME_LABEL[sample.outcome])
   if (sample.stalls) issues.push('卡顿')
   if (sample.spinner) issues.push('转圈')
+  if (sample.frameSpinners || sample.bufferSpinners) issues.push('缓冲提示')
+  if (sample.mutedFallback || sample.trace?.mutedFallbacks) issues.push('退静音')
+  if (sample.phase === 'manual' || sample.trace?.prompt) issues.push('需点按')
+  if (sample.sound?.failure) issues.push('音轨失败')
   if (sample.longFrames) issues.push('长帧')
   if (sample.dropped) issues.push('丢帧')
   if (sample.failure) issues.push('直读失败')
   return issues.join('、')
+}
+
+export function playbackLabel(attempt: Attempt) {
+  if (attempt.playbackFailed || attempt.outcome || !attempt.phase) return
+  const status = {
+    loading: '等待画面', playing: '播放中', buffering: '正在缓冲', manual: '等待点按',
+    paused: '已暂停', seeking: '正在定位', waiting: attempt.frameSource === 'data' ? '就绪，等待播放' : '已出帧，等待播放'
+  }[attempt.phase]
+  return attempt.mutedFallback ? status + ' · 已退静音' : status
 }
 
 export function resultLabel(sample: Sample, live: boolean) {
@@ -263,17 +290,18 @@ function describeLookup(sample: Sample) {
 
 export function soundCounts(samples: NonNullable<Sample['sound']>[]) {
   const reasons = new Map<string, number>()
-  let changes = 0, jumps = 0, fallback = 0
+  let changes = 0, jumps = 0, following = 0, fallback = 0
   for (const sound of samples) {
     changes += sound.changes
     jumps += sound.jumps
+    following += sound.following ?? 0
     for (const [key, count] of Object.entries(sound.fallback)) {
       reasons.set(key, (reasons.get(key) ?? 0) + count)
       fallback += count
     }
   }
   const why = [...reasons].map(([key, count]) => key + ' ' + count).join(' ')
-  return `降级 ${fallback}/${changes}${why ? `（${why}）` : ''} 硬跳 ${jumps}`
+  return `降级 ${fallback}/${changes}${why ? `（${why}）` : ''} 硬跳 ${jumps}（跟随 ${following}，接管后 ${jumps - following}）`
 }
 
 function describeAttempt(sample: Attempt) {
@@ -293,8 +321,14 @@ function describeAttempt(sample: Attempt) {
   const details = describeDetails(sample)
   if (details) parts.push(details)
   if (sample.sound) parts.push(sample.sound.ready === undefined ? '声音未备' : '声音 ' + sample.sound.ready, soundCounts([sample.sound]))
+  if (sample.sound?.failure) parts.push(`音轨失败 ${sample.sound.failure}（${sample.sound.failedAt}）`)
   if (sample.stalls) parts.push(`卡 ${sample.stalls}`)
   if (sample.spinner) parts.push('转圈')
+  if (sample.frameSpinners) parts.push(`首帧后提示 ${sample.frameSpinners}`)
+  if (sample.bufferSpinners) parts.push(`缓冲提示 ${sample.bufferSpinners}`)
+  if (sample.frameWaits) parts.push(`撤前等待 ${sample.frameWaits} 次·${sample.frameWaitMs ?? 0} ms`)
+  if (sample.phase === 'manual') parts.push('等待点按')
+  if (sample.mutedFallback) parts.push('已退静音')
   if (sample.longFrames) parts.push(`长帧 ${sample.longFrames}·${sample.worstFrame}`)
   if (sample.presented) parts.push(`丢 ${sample.dropped ?? 0}/${sample.presented}`)
   if (sample.outcome) parts.push(OUTCOME_LABEL[sample.outcome])

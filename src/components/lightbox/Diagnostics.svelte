@@ -1,7 +1,7 @@
 <script lang="ts">
   import Pulse from '~icons/mdi/pulse'
   import { lens } from '../GlassLens.svelte'
-  import { attention, describeSample, KIND_LABEL, latest, resultLabel } from '@utils/viewer/diagnostics'
+  import { attention, describeSample, KIND_LABEL, latest, playbackLabel, resultLabel } from '@utils/viewer/diagnostics'
   import type { ViewerDiagnostics } from './measurement.svelte'
   import ReportDialog from './ReportDialog.svelte'
   import type { ClipboardSession } from './clipboard'
@@ -51,8 +51,10 @@
             <small>{attempt.failure ? '直读失败 ' + attempt.failure : attempt.pixels ? attempt.pixels + ' MP · ' + (attempt.format ?? '') : '等待原图信息'}
               {attempt.details?.length ? ' · 细节 ' + attempt.detailCount + ' 块' : ''}</small>
           {:else}
+            {@const status = playbackLabel(attempt)}
             <div>封面移除 <b>{ms(attempt.revealed)}</b></div>
             <small>已缓冲 {attempt.ahead ?? '—'} s · 长帧 {attempt.longFrames} 次</small>
+            {#if status}<small>{status}</small>{/if}
           {/if}
         </div>
       {:else}
@@ -148,7 +150,7 @@
     --glass-floor: 70%;
     margin-top: 4px;
     border-radius: var(--radius-m);
-    width: 232px;
+    width: var(--measure-width);
     text-align: center;
   }
   .live { padding: 10px 14px; color: color-mix(in srgb, var(--foreground-color) 82%, var(--background-color)); }
@@ -182,7 +184,6 @@
     /* Move the actions beside the readings so they keep full-height taps
        without covering the title and timeline of a short screen. */
     section {
-      width: 232px;
       display: grid;
       grid-template-columns: minmax(0, 1fr) 68px;
     }

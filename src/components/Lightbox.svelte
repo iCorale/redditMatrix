@@ -367,7 +367,7 @@
     return delayFeedback(() => {
       if (id !== current?.id || !pendingMedia || !canSignal || document.hidden) return
       spinnerFor = id
-      if (!embedUrl || waitingVideo) diagnostics?.mark(id, 'spinner')
+      diagnostics?.mark(id, 'spinner')
     })
   })
 
@@ -381,7 +381,7 @@
 
   // Local diagnostics only. Never log media identifiers, addresses or titles.
   // A late recorder starts empty. Only go() can begin a complete sample.
-  const diagnostics = $derived(tools?.createViewerDiagnostics(!!visit))
+  const diagnostics = $derived(tools?.createViewerDiagnostics(visit?.summary))
   $effect(() => diagnostics?.finish)
   // A keyed preview that already loaded during the drag won't fire load again.
   function paintedPoster(id: string) {
@@ -402,9 +402,9 @@
       if (import.meta.env.DEV)
         console.debug('[viewer]', { event, preparedAtRelease: sample.prepared, elapsedMs: Math.round(performance.now() - sample.at) })
       if (sample.video && lookup.slug && tools) diagnostics?.note(sample.id, tools.lookupResult(lookup.slug))
-      const source = sample.video && !outcome ? event === 'video-frame' ? 'presented' : 'data' : undefined
-      diagnostics?.mark(sample.id, outcome ?? 'frame', source)
-      if (sample.video && player && !outcome) diagnostics?.watch(sample.id, player.surface())
+      // The binding records its own presentation synchronously, including
+      // subsequent authorization replacements in this very same attempt.
+      if (!sample.video || outcome) diagnostics?.mark(sample.id, outcome ?? 'frame')
       handoff = undefined
     }
     if (!sample.video) {
@@ -422,14 +422,6 @@
     // The player rejects early metadata callbacks. Share its first valid
     // presentation with the stage instead of running another frame loop.
     if (player.status.ready) report(frames ? 'video-frame' : 'video-ready')
-  })
-
-  // A late autoplay denial can replace a promoted node after its first
-  // frame. Follow the authorized surface without starting a new attempt.
-  $effect(() => {
-    if (!diagnostics || !player?.status.ready) return
-    const node = player.surface(), id = current.id
-    untrack(() => diagnostics?.watch(id, node))
   })
 
   export function isRevealingGrid() {
@@ -1041,6 +1033,7 @@
 
   .overlay {
     --lb-btn: var(--float-face);
+    --measure-width: 232px;
     --face-inset: 0px;
     --lb-top: calc(10px + env(safe-area-inset-top));
     --lb-right: calc(12px + env(safe-area-inset-right));
@@ -1149,6 +1142,18 @@
   .hint.refining { animation-delay: 400ms; animation-fill-mode: backwards; }
 
   @media (orientation: landscape) and (max-height: 420px) {
+    /* The video's title and rail live on its own full-bleed surface.
+       Use the space above them, beside an expanded measurement panel. */
+    .has-timeline {
+      .resume-video, .clip-spinner {
+        grid-row: 1 / -1;
+        margin-block: 0 calc(2.5 * var(--tap) + env(safe-area-inset-bottom));
+      }
+      &:has(:global(.diagnostics:not(.hidden) section)) {
+        .resume-video, .clip-spinner { margin-inline-start: var(--measure-width); }
+      }
+      &:has(.resume-video, .clip-spinner) { --title-lines: 1; }
+    }
     .feedback { --status-offset: calc(var(--tap) + 4px); }
     .notices { gap: 4px; }
     .hint { padding-block: var(--space-xs); }
@@ -1156,6 +1161,12 @@
   }
   @media (orientation: landscape) and (max-height: 360px) {
     .overlay:has(:global(.diagnostics section)) { --title-lines: 1; }
+    .has-timeline:has(:global(.diagnostics:not(.hidden) section)) :global(.story .title) {
+      margin-inline-start: var(--measure-width);
+    }
+  }
+  @media (orientation: portrait) and (max-height: 600px) {
+    .has-timeline:has(:global(.diagnostics section)):has(.resume-video, .clip-spinner) { --title-lines: 1; }
   }
 
   @keyframes hintIn {

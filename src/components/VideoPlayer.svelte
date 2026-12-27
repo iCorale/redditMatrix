@@ -34,7 +34,7 @@
     visit?: DeepVisit
     audio: AudioSession
     nextVideo: () => HTMLVideoElement | undefined
-    measure?: Pick<ViewerDiagnostics, 'soundFor' | 'playbackError' | 'seeking' | 'detach'>
+    measure?: Pick<ViewerDiagnostics, 'soundFor' | 'playbackError' | 'seeking' | 'detach' | 'bind'>
     onretry: () => void
     soundOn: boolean
     rate: number
@@ -61,6 +61,8 @@
   let playAttempt = 0
   let source: { node: HTMLVideoElement; events: AbortController } | undefined
   let playback = $state.raw<Playback>()
+  let meter = $state.raw<ReturnType<ViewerDiagnostics['bind']>>()
+  let mounted = false
   let blocked = $state(false)
   let wantsPlay = $state(true)
   let starved = $state(false)
@@ -195,14 +197,21 @@
       const name = (error as DOMException | null)?.name
       if (node.error || name === 'NotSupportedError' || name === 'EncodingError') return onVideoError()
       if (name === 'AbortError' && !node.paused) return
+      if (name === 'NotAllowedError') meter?.refused(audible)
       if (name === 'NotAllowedError' && audible && !soundtrack?.active) {
-        if (ondenied(node)) return
+        if (ondenied(node)) {
+          if (visit) visit.summary.replacements++
+          return
+        }
         // Preserve the preference for every subsequent post.
         blocked = true
         applySound(node, false)
+        meter?.muted()
+        if (visit) visit.summary.mutedFallbacks++
         return start(node)
       }
       prompt = name === 'NotAllowedError' ? 'permission' : name === 'AbortError' ? 'interrupted' : 'unknown'
+      meter?.denied(prompt)
       pause()
     }
     try { void node.play().catch(failed) }
@@ -221,6 +230,10 @@
       return
     }
     if (!wantsPlay || paused) {
+      if (prompt) {
+        meter?.manual()
+        if (visit) visit.summary.manual++
+      }
       if (blocked) toggleSound()
       start(video)
     } else {
@@ -237,7 +250,10 @@
     if (!videoEl.paused) return
     paused = true
     hold.cancel()
-    if (!timelineActive && started) wantsPlay = false
+    if (!timelineActive && started && wantsPlay) {
+      meter?.interrupt('pause')
+      wantsPlay = false
+    }
   }
 
   function onTime() {
@@ -302,6 +318,7 @@
   function seekTo(target: number, committed = true) {
     const video = videoEl
     if (!source || !Number.isFinite(target)) return
+    meter?.interrupt('seek')
     playAttempt++
     const time = mediaTime(target)
     clearSeekFeedback()
@@ -314,6 +331,7 @@
 
   function beginTimelineDrag() {
     if (!source) return
+    meter?.interrupt('seek')
     hold.cancel()
     measure?.seeking(videoEl, false)
     draggingTimeline = true
@@ -402,7 +420,10 @@
 
   function markDecoded(node: HTMLVideoElement) {
     decodedId = current.id
-    if (typeof node.requestVideoFrameCallback !== 'function') readyId = current.id
+    if (typeof node.requestVideoFrameCallback !== 'function' && readyId !== current.id) {
+      readyId = current.id
+      meter?.present('data')
+    }
   }
 
   function syncViewport() {
@@ -419,7 +440,8 @@
     node.playsInline = node.loop = true
     node.preload = 'auto'
     host.prepend(node)
-    if (visit) visit.summary.videos++
+    mounted = true
+    visit?.mountedVideo(node)
     return () => {
       if (!departures.has(node)) {
         node.remove()
@@ -439,6 +461,7 @@
     if (!source) return
     const { node, events } = source
     measure?.detach(node, until)
+    meter = undefined
     events.abort()
     source = undefined
     playback = undefined
@@ -503,6 +526,9 @@
     media.subscribe(() => { starved = media.since !== undefined }, events.signal)
     applySound(node)
     speed.set(node, rate)
+    meter = measure?.bind(id, node, media, retry || !mounted ? 'current' : selection?.origin ?? 'new',
+      { target: rate, locked: rateLocked, sound: soundOn })
+    mounted = false
     if (node.readyState >= 2) markDecoded(node)
     noteVideoSize()
     if (frames) {
@@ -511,9 +537,11 @@
       function trackFrame(_now: number, metadata: VideoFrameCallbackMetadata) {
         if (!currentBinding()) return
         if (node.readyState >= 2) {
+          if (readyId !== id) meter?.present('presented')
           if (metadata && !draggingTimeline) {
             visit?.frame(node, metadata.mediaTime)
             media.frame(metadata.mediaTime)
+            if (wantsPlay && !timelineActive) meter?.frame?.(metadata.mediaTime)
           }
           decodedId = readyId = id
           if (!node.paused && !node.seeking && !draggingTimeline) currentTime = node.currentTime
@@ -544,6 +572,16 @@
     else speed.set(node, target)
   })
 
+  $effect(() => {
+    const active = meter
+    if (!active) return
+    const phase = timelineActive ? 'seeking' : prompt ? 'manual' : !wantsPlay ? 'paused'
+      : !ready ? 'loading' : starved ? 'buffering' : 'waiting'
+    const selected = { target: hold.active ? 2 : rate, locked: rateLocked, sound: soundOn }
+    const muted = blocked
+    untrack(() => active.state(phase, selected, muted))
+  })
+
   export function surface() { return videoEl }
   export function retire(keep: boolean, until?: number) {
     const node = videoEl
@@ -561,6 +599,7 @@
   }
 
   function pause() {
+    meter?.interrupt('pause')
     playAttempt++
     wantsPlay = false
     paused = true

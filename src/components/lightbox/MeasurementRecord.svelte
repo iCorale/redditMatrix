@@ -1,6 +1,6 @@
 <script lang="ts">
   import { attention, describeSample, KIND_LABEL, resultLabel, SCOPE_LABEL, type Sample } from '@utils/viewer/diagnostics'
-  import { describePatch } from '@utils/viewer/report'
+  import { describePatch, playbackLines } from '@utils/viewer/report'
 
   let { sample }: { sample: Sample } = $props()
   const flagged = $derived(attention(sample))
@@ -21,6 +21,10 @@
   <div>{describeSample(sample)}</div>
   {#if open}
     {#each [sample, sample.retry] as attempt, index (index)}
+      {#if attempt?.trace}
+        {#if index}<small>最近重试播放</small>{/if}
+        {#each playbackLines(attempt.trace) as line, i (i)}<p>{line}</p>{/each}
+      {/if}
       {#if attempt?.details}
         {#if index}<small>最近重试细节</small>{/if}
         {#each attempt.details as patch, i (patch.ordinal)}

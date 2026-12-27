@@ -1,4 +1,5 @@
 import type { ClipCounts } from './clipQueue'
+import type { Interruption } from './videoTrace'
 
 // A visit spans the grid, the overlay and the return to the grid. The saved
 // data is bounded and never contains a post, a DOM reference or a URL.
@@ -27,6 +28,14 @@ export type VisitSummary = ClipCounts & {
   photos: number
   releasedPhotos: number
   videos: number
+  distinctVideos: number
+  replacements: number
+  mutedFallbacks: number
+  manual: number
+  videoSwitches: number
+  frameAdvances: number
+  clockAdvances: number
+  interrupted: Partial<Record<Interruption, number>>
   releasedVideos: number
 }
 
@@ -43,8 +52,11 @@ export function createVisit(info: VisitStart) {
   const summary: VisitSummary = {
     ...info, viewport: viewport(), number: ++serial, state: 'opening',
     drags: 0, animations: 0, rates: 0, created: 0, taken: 0, ready: 0, unused: 0,
-    photos: 0, releasedPhotos: 0, videos: 0, releasedVideos: 0
+    photos: 0, releasedPhotos: 0, videos: 0, releasedVideos: 0,
+    distinctVideos: 0, replacements: 0, mutedFallbacks: 0, manual: 0,
+    videoSwitches: 0, frameAdvances: 0, clockAdvances: 0, interrupted: {}
   }
+  const seen = new WeakSet<HTMLVideoElement>()
   const elapsed = () => Math.round(performance.now() - at)
   let origin: number | undefined
   let closing = 0
@@ -170,6 +182,12 @@ export function createVisit(info: VisitStart) {
 
   return {
     summary, drag, animate, stopAnimation, rate, frame, resetFrames, returned, interrupt,
+    mountedVideo(node: HTMLVideoElement) {
+      summary.videos++
+      if (seen.has(node)) return
+      seen.add(node)
+      summary.distinctVideos++
+    },
     loaded() { if (summary.state === 'opening') summary.moduleMs = elapsed() },
     failed() { finish(); summary.state = 'failed' },
     mounted(top?: number) {

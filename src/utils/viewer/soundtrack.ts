@@ -48,7 +48,11 @@ async function soundtrackBytes(src: string, signal: AbortSignal) {
   return download(src, signal)
 }
 
-export type SoundEvent = { type: 'prepare' | 'ready' | 'change' | 'jump'; reason?: string }
+export type SoundEvent = {
+  type: 'prepare' | 'ready' | 'change' | 'jump' | 'takeover' | 'failure'
+  reason?: string
+  following?: boolean
+}
 
 // Each audible source owns its requests, messages and pending speed. A
 // promoted or reused element starts a fresh lifetime even for the same URL.
@@ -109,6 +113,7 @@ export function createSoundtrack(video: Media, audio: AudioSession, speed: Retur
       restore()
       video.muted = false
     }
+    measure?.({ type: 'failure', reason })
   }
 
   function latency() {
@@ -151,7 +156,7 @@ export function createSoundtrack(video: Media, audio: AudioSession, speed: Retur
       error -= Math.round(error / video.duration) * video.duration
       large = Math.abs(error) > 0.3 ? large + 1 : 0
       if (large >= 10) {
-        measure?.({ type: 'jump' })
+        measure?.({ type: 'jump', following: !ours })
         sync(true)
       } else node?.port.postMessage({ type: 'trim', value: 1 + Math.max(-0.1, Math.min(0.1, error)) })
     }
@@ -260,6 +265,7 @@ export function createSoundtrack(video: Media, audio: AudioSession, speed: Retur
       gain!.gain.setValueAtTime(0, now)
       gain!.gain.linearRampToValueAtTime(1, now + 0.010)
       video.muted = true
+      measure?.({ type: 'takeover' })
       speed.settle()
       silenced = Array.from(video.audioTracks).filter(track => track.enabled)
       for (const track of silenced) track.enabled = false

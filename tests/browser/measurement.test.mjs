@@ -1019,3 +1019,165 @@ test('[A4 A6] a metadata-only frame cannot finish either the meter or the cover'
   await page.getByTitle(/^直链 .*帧 \d+ 撤 \d+/).waitFor()
   assert.match(await copy(), /帧源 · 播放器有效帧 1/)
 })
+
+for (const manual of [false, true]) {
+  test('[A1 A4 A6 A8] deep report separates promoted, authorized and muted playback, manual=' + manual, async t => {
+    const next = { data: { ...clip.data, name: 't3_secret', url: 'https://images.example/second.mp4' } }
+    const { page, brief, live, copy, report, down } = await measured(t, [clip, next, ...rows(50)])
+    await page.route('**/*.mp4', serveTone)
+    await page.addInitScript(manual => {
+      localStorage.setItem('redditMatrix:sound', '1')
+      const play = HTMLMediaElement.prototype.play
+      window.commands = []
+      HTMLMediaElement.prototype.play = function () {
+        window.first ??= this
+        if (this.src.endsWith('/second.mp4')) {
+          window.commands.push([this === window.first, this.muted])
+          if (window.commands.length <= (manual ? 3 : 2))
+            return Promise.reject(new DOMException('denied', 'NotAllowedError'))
+        }
+        return play.call(this)
+      }
+    }, manual)
+    await enableDeep(page)
+    await page.locator('#card-0 .img').tap()
+    await brief.tap()
+    await page.waitForFunction(() => window.first?.currentTime > 0.2)
+    const panel = page.locator('.overlay')
+    const at = clientY => [{ clientX: 180, clientY, identifier: 0 }]
+    await panel.dispatchEvent('touchstart', { touches: at(560) })
+    await panel.dispatchEvent('touchmove', { touches: at(250) })
+    await page.waitForSelector('.page canvas.slide')
+    await panel.dispatchEvent('touchend', { changedTouches: at(250) })
+    if (manual) {
+      await live.getByText(/等待点按/).waitFor()
+      assert.equal(await page.locator('.clip-spinner').count(), 0)
+      assert.match(await copy(), /自动前进中断（等待点按）/)
+      await page.getByRole('button', { name: '点按播放', exact: true }).tap()
+    } else await live.getByText(/播放中 · 已退静音/).waitFor()
+    await page.waitForFunction(() => {
+      const video = document.querySelector('.player video')
+      return video === window.first && video.src.endsWith('/second.mp4') && video.currentTime > 0.35
+    })
+    await live.getByText(/播放中/).waitFor()
+    assert.deepEqual(await page.evaluate(() => window.commands), [[false, false], [true, false], [true, true],
+      ...manual ? [[true, false]] : []])
+    assert.equal(await page.evaluate(() => localStorage.getItem('redditMatrix:sound')), '1')
+    assert.equal(await page.locator('.player video').evaluate(v => v.muted), !manual)
+    const quick = await copy()
+    assert.match(quick, /帧源 · 播放器有效帧 1/)
+    assert.match(quick, /预热接管 → 改用授权元素.*第 2 段帧前进 \d+ ms/)
+    assert.match(quick, /改用授权元素 1 · 退静音 1 · 手动恢复 [01]/)
+    assert.match(quick, /第 1 段 · 预热接管 \d+ · 帧 — · 撤 —/)
+    assert.match(quick, /第 2 段 · 授权元素 \d+ · 帧 \d+ · 撤 \d+/)
+    assert.equal((quick.match(/开声被拒 1 次/g) ?? []).length, 2)
+    assert.equal((quick.match(/静音被拒 1 次/g) ?? []).length, +manual)
+    assert.match(quick, manual ? /输出原生/ : /输出静音/)
+    assert.match(quick, manual ? /自动帧前进 0\/1/ : /自动帧前进 1\/1/)
+    if (manual) assert.match(quick, /权限拒绝 · 手动恢复 1 次/)
+    assert.doesNotMatch(quick, /t3_|images\.example|second\.mp4|Tone|secret|^#2 /m)
+    const sheet = await report()
+    const line = quick.split('\n').find(line => line.includes('预热接管 → 改用授权元素')).trim()
+    await sheet.locator('details:not(.visits details) summary').tap()
+    await sheet.getByText(line, { exact: true }).waitFor()
+    await sheet.getByRole('radiogroup', { name: '切换范围' }).getByRole('radio', { name: '帖内' }).tap()
+    await sheet.getByText('没有符合筛选条件的记录').waitFor()
+    const n = await page.evaluate(() => window.writes.length)
+    await sheet.getByText('复制完整报告').tap()
+    await page.waitForFunction(n => window.writes.length > n, n)
+    assert.ok((await page.evaluate(() => window.writes.at(-1))).includes(line))
+    await sheet.getByLabel('关闭报告').tap()
+    await down()
+    await page.waitForSelector('[data-photo].visible[alt="sky0"]')
+    await page.goBack()
+    await page.waitForSelector('#card-2 .img:focus')
+    await page.getByRole('button', { name: '换帖测量' }).tap()
+    await sheet.locator('.visits').getByText(/已返回/).waitFor()
+    const summary = await sheet.locator('.visits').innerText()
+    assert.match(summary, /前台不同元素 2 · 在场 0 · 改用授权元素 1 · 退静音 1/)
+    assert.match(summary, /视频 3\/3/)
+    assert.match(summary, manual ? /换帖视频首试 1 · 帧前进 0/ : /换帖视频首试 1 · 帧前进 1/)
+    assert.doesNotMatch(summary, /待测|在场 -|在途 -/)
+    assert.match(summary, /预热视频 1，接管 1，已备 1，未用释放 0，在途 0/)
+    assert.match(summary, manual ? /手动恢复 1/ : /手动恢复 0/)
+  })
+}
+
+test('[A1 A6] deep measurement counts clock-only progress separately from frame ranks', async t => {
+  const { page, brief, down, report, copy } = await measured(t, videoFeed)
+  await page.addInitScript(() => { HTMLVideoElement.prototype.requestVideoFrameCallback = undefined })
+  await page.route('**/tone.mp4', serveTone)
+  await enableDeep(page)
+  await page.locator('#card-0 .img').tap()
+  await brief.tap()
+  await down()
+  await page.waitForFunction(() => document.querySelector('.player video')?.currentTime > 1)
+  const text = await copy()
+  assert.match(text, /时钟前进 1\/1 · 中位 \/ P95 \d+\/\d+/)
+  assert.match(text, /第 1 段 .*就绪 \d+ · 撤 \d+ · 时钟前进 \d+/)
+  assert.match(text, /自动帧前进 0\/1/)
+  assert.match(text, /数据就绪回退 1/)
+  const sheet = await report()
+  await sheet.getByText(/时钟前进 1\/1/).waitFor()
+  await sheet.getByText('有效 0 / 1').waitFor()
+  assert.equal(await sheet.locator('.chart').count(), 0)
+})
+
+test('[A1 A4 A6] recovery, readings and video title stay separate on small screens with enlarged text', async t => {
+  const video = { data: {
+    ...clip.data, title: '浅海与云 · 加载按钮要避开详情、影片标题和播放进度', author: 'editor',
+    score: 1200, num_comments: 34, created_utc: 1700000000
+  } }
+  const { page, start, down, brief } = await measured(t, [...rows(1), video, ...rows(40, 'lake')])
+  await page.route('**/tone.mp4', serveTone)
+  await page.addInitScript(() => {
+    const play = HTMLMediaElement.prototype.play
+    HTMLMediaElement.prototype.play = function () {
+      if (window.resume) return play.call(this)
+      // Deliver a late rejection with a real picture and title on screen.
+      // Chromium may never present a frame for a refused paused element.
+      return play.call(this).then(() => new Promise((_, reject) => {
+        window.deny = () => reject(new DOMException('denied', 'NotAllowedError'))
+      }))
+    }
+  })
+  await start()
+  await down()
+  await page.getByTitle(/^直链 .*帧 \d+ 撤 \d+/).waitFor()
+  await page.waitForFunction(() => !!window.deny)
+  await page.evaluate(() => window.deny())
+  await page.locator('.resume-video button').waitFor()
+  const inspect = async (width, height, font) => {
+    await page.setViewportSize({ width, height })
+    await page.evaluate(px => { document.documentElement.style.fontSize = px + 'px' }, font)
+    await afterPaint(page)
+    const boxes = await page.evaluate(() => {
+      const rect = selector => {
+        const el = document.querySelector(selector)
+        if (!el) return
+        const { top, bottom, left, right, width, height } = el.getBoundingClientRect()
+        return { selector, top, bottom, left, right, width, height,
+          hit: el.contains(document.elementFromPoint(left + width / 2, top + height / 2)) }
+      }
+      return ['.resume-video button', '.story .title', '.story .foot', '.details', '.diagnostics section'].map(rect).filter(Boolean)
+    })
+    assert.ok(boxes.length >= 4)
+    assert.ok(boxes[0].height >= 44 && boxes[0].hit)
+    for (const [i, a] of boxes.entries()) {
+      assert.ok(a.top >= 0 && a.bottom <= height, JSON.stringify(a))
+      for (const b of boxes.slice(i + 1)) {
+        assert.ok(a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top,
+          JSON.stringify({ width, height, font, a, b }))
+      }
+    }
+  }
+  await inspect(568, 320, 20)
+  await inspect(568, 320, 24)
+  await inspect(320, 568, 24)
+  await inspect(667, 375, 20)
+  await brief.tap()
+  await inspect(568, 320, 20)
+  await page.evaluate(() => { window.resume = true })
+  await page.locator('.resume-video button').tap()
+  await page.waitForFunction(() => document.querySelector('.player video')?.currentTime > 0.2)
+})

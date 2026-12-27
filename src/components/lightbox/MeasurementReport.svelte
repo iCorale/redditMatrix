@@ -70,7 +70,7 @@
     <div class="mode">
       <SegmentedChoice label="采集模式" options={modes} value={measurement.startVisit ? 'deep' : 'normal'}
         onchange={value => measurement.setDepth(value === 'deep' ? startVisit : undefined)} />
-      <p>{measurement.startVisit ? '额外记录开图、手势、变速、资源和返回。刷新或关闭测量后回到日常模式。' : '记录换帖与图集切换。遇到开图慢、变速回退时可选深度诊断。'}</p>
+      <p>{measurement.startVisit ? '另记开图、手势、视频前进、声音、变速、资源和返回。刷新或关闭测量后回到日常模式。' : '记录换帖与图集切换。遇到开图慢、变速回退时可选深度诊断。'}</p>
     </div>
   {/if}
   {#if visits.length}
@@ -138,6 +138,7 @@
         {#if stats.kind !== 'image'}
           <small>卡顿 {stats.stalls} 次 · {stats.stallMs} ms　定位 {stats.seeks} 次</small>
           {#if stats.presented}<small>丢帧 {stats.dropped} / {stats.presented}</small>{/if}
+          {#each stats.playback as line (line)}<small>{line}</small>{/each}
         {/if}
         {#if stats.outcomes}<small class="flagged">{stats.outcomes}</small>{/if}
       </section>

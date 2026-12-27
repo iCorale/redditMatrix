@@ -2,12 +2,13 @@ import assert from 'node:assert/strict'
 import { after, before, test } from 'node:test'
 import { createModuleServer } from './support/modules.mjs'
 
-let server, probes, reports, playback, visits
+let server, probes, reports, playback, visits, progress
 before(async () => {
   server = await createModuleServer()
   probes = await server.ssrLoadModule('/src/components/lightbox/measurement.svelte.ts')
   reports = await server.ssrLoadModule('/src/utils/viewer/report.ts')
   playback = await server.ssrLoadModule('/src/utils/viewer/videoMetrics.ts')
+  progress = await server.ssrLoadModule('/src/utils/viewer/playback.ts')
   visits = await server.ssrLoadModule('/src/utils/viewer/deepVisit.ts')
 })
 after(() => server?.close())
@@ -401,4 +402,354 @@ test('a foreground long frame survives hiding while the hidden gap and late call
   assert.equal(reports.groupStats([recorder.snapshot()])[0].times.length, 0)
   assert.equal(clock.frames.size, 0)
   recorder.finish()
+})
+
+const selected = { target: 2, locked: true, sound: true }
+function surface(recorder, origin = 'preload', overrides = {}, existing) {
+  const node = existing ?? Object.assign(new EventTarget(), {
+    paused: false, seeking: false, readyState: 4, playbackRate: 2, currentTime: 1, muted: false,
+    duration: 10, requestVideoFrameCallback() { throw Error('the recorder must not request a frame') },
+    buffered: { length: 1, start: () => 0, end: () => 6 }, ...overrides
+  })
+  const events = new AbortController()
+  const media = progress.observeMedia(node, events.signal)
+  const meter = recorder.bind('clip', node, media, origin, selected)
+  const sound = recorder.soundFor('clip')
+  return {
+    node, media, meter, sound,
+    event(type) { node.dispatchEvent(new Event(type)) },
+    frame(time) { media.frame(time); meter.frame?.(time) },
+    detach() { recorder.detach(node); events.abort() }
+  }
+}
+
+function videoMeasurement(deep = true) {
+  const recorder = probes.createViewerDiagnostics(deep)
+  recorder.begin('clip', performance.now(), context, clip)
+  return recorder
+}
+
+test('waiting that predates the meter is split at reveal, independent from spinner and same-position events', t => {
+  const clock = environment(t)
+  const rec = videoMeasurement()
+  const p = surface(rec)
+  p.event('waiting')
+  clock.advance(240)
+  rec.mark('clip', 'spinner')
+  clock.advance(40)
+  p.meter.present('presented')
+  clock.advance(30)
+  p.event('timeupdate')
+  rec.mark('clip', 'revealed')
+  clock.advance(70)
+  p.event('waiting')
+  p.event('timeupdate')
+  p.frame(1)
+  p.frame(1)
+  clock.advance(20)
+  p.frame(1.2)
+  clock.advance(80)
+  let s = rec.snapshot()
+  assert.deepEqual([s.frameWaits, s.frameWaitMs, s.stalls, s.stallMs], [1, 30, 1, 90])
+  assert.deepEqual([s.spinner, s.frameSpinners, s.bufferSpinners], [true, undefined, undefined])
+  assert.equal(s.trace.advance.at, 400)
+  p.event('waiting')
+  clock.advance(221)
+  rec.mark('clip', 'spinner')
+  p.meter.interrupt('pause')
+  p.node.paused = true
+  p.event('pause')
+  clock.advance(300)
+  s = rec.snapshot()
+  assert.deepEqual([s.stalls, s.stallMs, s.bufferSpinners], [2, 311, 1])
+  assert.equal(s.trace.interrupted, undefined)
+  rec.finish()
+})
+
+test('deep motion requires increasing consecutive presentations from the same active surface', t => {
+  const clock = environment(t)
+  const rec = videoMeasurement()
+  const p = surface(rec)
+  p.meter.present('presented')
+  p.frame(7.5)
+  p.frame(7.5)
+  p.frame(0.03)
+  p.event('seeking')
+  p.frame(8)
+  p.event('seeked')
+  p.frame(8.2)
+  p.node.currentTime = 9
+  p.event('timeupdate')
+  p.node.paused = true
+  p.event('pause')
+  p.frame(8.4)
+  p.node.paused = false
+  p.frame(8.6)
+  assert.equal(rec.snapshot().trace.advance, undefined)
+  clock.advance(50)
+  p.frame(8.8)
+  const s = rec.snapshot()
+  assert.equal(s.frame, 0)
+  assert.deepEqual(s.trace.advance, { at: 50, kind: 'frame', origin: 'preload', segment: 1 })
+  assert.deepEqual(s.trace.last.buffer, { media: 5, playable: 2.5, loop: false })
+  rec.visibility(true)
+  assert.equal(rec.snapshot().trace.interrupted, undefined)
+  rec.finish()
+})
+
+for (const early of [true, false]) test('an authorized replacement owns its own reveal, advance and quality, early motion=' + early, t => {
+  const clock = environment(t)
+  const rec = videoMeasurement()
+  let first = 10, second = 300
+  const a = surface(rec, 'preload', { getVideoPlaybackQuality: () => ({ droppedVideoFrames: 0, totalVideoFrames: first }) })
+  a.meter.present('presented')
+  a.frame(0)
+  clock.advance(10)
+  if (early) a.frame(0.02)
+  first += 4
+  a.detach()
+  clock.advance(35)
+  const b = surface(rec, 'authorized', { getVideoPlaybackQuality: () => ({ droppedVideoFrames: 0, totalVideoFrames: second }) })
+  b.meter.present('presented')
+  b.frame(4)
+  first += 200
+  a.meter.frame(10)
+  a.meter.denied('permission')
+  a.meter.manual()
+  a.meter.present('data')
+  a.sound({ type: 'ready' })
+  second += 6
+  const previous = rec.snapshot()
+  assert.equal(previous.trace.advance?.at, early ? 10 : undefined)
+  assert.equal(previous.trace.last.advance, undefined)
+  assert.equal(previous.sound, undefined)
+  assert.equal(previous.trace.manual, undefined)
+  assert.equal(previous.trace.interrupted, undefined)
+  assert.equal(previous.presented, 10)
+  clock.advance(10)
+  rec.mark('clip', 'revealed')
+  b.frame(4.2)
+  second += 5
+  b.detach()
+  const s = rec.snapshot()
+  assert.equal(s.presented, 15)
+  assert.equal(previous.trace.last.presented, 6)
+  assert.equal(s.trace.replacements, 1)
+  assert.equal(s.trace.count, 2)
+  assert.equal(s.frameSource, 'presented')
+  assert.deepEqual([s.trace.first.frame, s.trace.first.revealed, s.trace.first.presented], [0, undefined, 4])
+  assert.deepEqual([s.trace.last.frame, s.trace.last.revealed, s.trace.last.presented], [45, 55, 11])
+  assert.equal(s.trace.advance.segment, early ? 1 : 2)
+  assert.equal(s.trace.last.advance.at, 55)
+  rec.finish()
+})
+
+test('data-ready fallback uses two foreground clock samples and never requests presentation', t => {
+  const clock = environment(t)
+  const rec = videoMeasurement()
+  const p = surface(rec, 'new', { requestVideoFrameCallback: undefined, buffered: { length: 0 } })
+  p.meter.present('data')
+  assert.equal(p.meter.frame, undefined)
+  p.event('timeupdate')
+  p.event('timeupdate')
+  p.event('seeking')
+  p.node.currentTime = 5
+  p.event('seeked')
+  p.event('timeupdate')
+  assert.equal(rec.snapshot().trace.advance, undefined)
+  clock.advance(60)
+  p.node.currentTime = 5.4
+  p.event('timeupdate')
+  assert.equal(rec.snapshot().trace.last.buffer, undefined)
+  assert.deepEqual(rec.snapshot().trace.advance, { at: 60, kind: 'clock', origin: 'new', segment: 1 })
+  rec.finish()
+})
+
+test('every intervention cuts short the first automatic advance, including before a video is bound', t => {
+  environment(t)
+  for (const why of ['pause', 'seek', 'background', 'manual', 'closed', 'switch', 'failed']) {
+    const rec = videoMeasurement()
+    const p = surface(rec)
+    p.meter.present('presented')
+    p.frame(0)
+    if (why === 'closed') rec.finish()
+    else if (why === 'switch') rec.begin('other', 0, context, photo)
+    else if (why === 'failed') rec.playbackError('clip')
+    else if (why === 'background') {
+      rec.visibility(true)
+      p.frame(1)
+      rec.visibility(false)
+    } else if (why === 'manual') {
+      p.meter.denied('permission')
+      p.meter.interrupt('pause')
+      p.meter.manual()
+    } else p.meter.interrupt(why)
+    p.frame(2)
+    const sample = ['closed', 'switch'].includes(why) ? probes.records.snapshot().at(-1) : rec.snapshot()
+    assert.equal(sample.trace.interrupted, why)
+    assert.equal(sample.trace.advance, undefined, why)
+    if (why === 'manual') assert.equal(sample.trace.manual, 1)
+    rec.finish()
+  }
+  const lookup = videoMeasurement()
+  lookup.visibility(true)
+  lookup.visibility(false)
+  lookup.mark('clip', 'failed')
+  assert.equal(lookup.snapshot().trace.interrupted, 'background')
+  lookup.finish()
+})
+
+test('muted fallback stays on one segment, sound output is distinct from the native mute flag and clock', t => {
+  const clock = environment(t)
+  const rec = videoMeasurement()
+  const p = surface(rec)
+  p.meter.present('presented')
+  clock.advance(40)
+  p.node.muted = true
+  p.meter.muted()
+  p.meter.state('waiting', selected, true)
+  const muted = rec.snapshot()
+  assert.deepEqual([muted.trace.count, muted.trace.mutedFallbacks, muted.trace.last.output], [1, 1, 'muted'])
+  p.node.muted = false
+  p.meter.state('waiting', selected, false)
+  clock.advance(40)
+  p.sound({ type: 'prepare' })
+  clock.advance(60)
+  p.sound({ type: 'ready' })
+  p.sound({ type: 'jump', following: true })
+  assert.equal(rec.snapshot().trace.last.output, 'native')
+  clock.advance(20)
+  p.node.muted = true
+  p.sound({ type: 'takeover' })
+  p.meter.state('playing', { ...selected, target: 1, locked: false }, false)
+  assert.equal(rec.snapshot().trace.last.actual, 2)
+  clock.advance(100)
+  p.node.playbackRate = 1.001
+  p.event('ratechange')
+  p.sound({ type: 'jump', following: false })
+  const s = rec.snapshot()
+  assert.deepEqual([s.sound.prepare, s.sound.ready, s.sound.takeover, s.sound.jumps, s.sound.following], [80, 140, 160, 2, 1])
+  assert.equal(s.trace.last.output, 'independent')
+  assert.equal(s.trace.last.muted, true)
+  assert.equal(s.trace.last.actual, 1.001)
+  assert.equal(s.trace.last.appliedAt, 260)
+  p.node.muted = false
+  p.sound({ type: 'failure', reason: '处理器失败' })
+  assert.equal(rec.snapshot().trace.last.output, 'native')
+  assert.equal(rec.snapshot().sound.failure, '处理器失败')
+  assert.equal(s.trace.last.output, 'independent')
+  rec.finish()
+})
+
+test('retrying on the same node and undo after clear restore values, never the old binding', t => {
+  const clock = environment(t)
+  const rec = videoMeasurement()
+  const p = surface(rec)
+  p.meter.present('presented')
+  p.frame(0)
+  rec.playbackError('clip')
+  assert.ok(rec.retry('clip'))
+  const q = surface(rec, 'current', {}, p.node)
+  q.meter.present('presented')
+  p.meter.frame(1)
+  p.meter.denied('unknown')
+  q.frame(0.1)
+  q.frame(0.2)
+  const retry = rec.snapshot()
+  assert.equal(retry.trace.interrupted, 'failed')
+  assert.equal(retry.retry.trace.advance.at, 0)
+  assert.equal(retry.retry.trace.interrupted, undefined)
+  probes.records.clear(rec)
+  clock.advance(200)
+  p.meter.muted()
+  q.meter.manual()
+  q.sound({ type: 'prepare' })
+  probes.records.undo()
+  const saved = probes.records.snapshot().at(-1)
+  assert.equal(saved.retry.trace.manual, undefined)
+  assert.equal(saved.retry.sound, undefined)
+  assert.equal(saved.trace.mutedFallbacks, undefined)
+  assert.doesNotMatch(JSON.stringify(saved), /clip|currentTime|playbackRate|children|AbortController/)
+})
+
+test('ordinary measurement records playback status but no per-segment history, deep visits count distinct elements', t => {
+  environment(t)
+  const rec = videoMeasurement(false)
+  const p = surface(rec)
+  p.meter.present('presented')
+  p.meter.state('waiting', selected, false)
+  assert.equal(rec.snapshot().phase, 'waiting')
+  assert.equal(p.meter.frame, undefined)
+  p.frame(0)
+  p.frame(0.1)
+  assert.equal(rec.snapshot().phase, 'playing')
+  assert.equal(rec.snapshot().trace, undefined)
+  rec.finish()
+  const visit = visits.createVisit(start)
+  visit.mountedVideo(p.node)
+  visit.mountedVideo(new EventTarget())
+  visit.mountedVideo(p.node)
+  assert.equal(visit.summary.videos, 3)
+  assert.equal(visit.summary.distinctVideos, 2)
+  visit.interrupt()
+})
+
+test('deep visit totals outlive the row window and retries, preserving genuine zero and incomplete causes', t => {
+  environment(t)
+  const visit = visits.createVisit(start)
+  const rec = probes.createViewerDiagnostics(visit.summary)
+  const history = []
+  for (let i = 0; i < 50; i++) {
+    rec.begin('clip', 0, context, clip)
+    const p = surface(rec)
+    p.meter.present('presented')
+    p.frame(0)
+    if (i === 0) {
+      p.meter.denied('permission')
+      p.meter.manual()
+      p.frame(0.1)
+    } else if (i === 1) {
+      rec.playbackError('clip')
+      rec.retry('clip')
+      const q = surface(rec)
+      q.meter.present('presented')
+      q.frame(0)
+      q.frame(0.1)
+    }
+    p.frame(0.2)
+    p.frame(0.3)
+    rec.finish()
+    history.push(probes.records.snapshot().at(-1))
+  }
+  const v = visit.summary
+  assert.equal(probes.records.snapshot().length, 40)
+  assert.deepEqual([v.videoSwitches, v.frameAdvances, v.clockAdvances, v.interrupted], [50, 48, 0, { manual: 1, failed: 1 }])
+  const report = reports.diagnosticsReport(history.slice(0, 3), 'test', [v])
+  assert.match(report, /自动帧前进 1\/3 · 中位 \/ P95 0\/0 ms/)
+  assert.match(report, /未完成 · 等待点按 1 · 失败 1/)
+  assert.match(report, /换帖视频首试 50 · 帧前进 48 · 时钟前进 0/)
+  assert.match(report, /恢复后第 1 段帧前进 0 ms/)
+  assert.match(report, /最近重试播放/)
+  visit.interrupt()
+})
+
+test('only first and last binding and a single advance survive repeated replacements', t => {
+  environment(t)
+  const rec = videoMeasurement()
+  for (let i = 0; i < 100; i++) {
+    const p = surface(rec, i ? 'authorized' : 'preload')
+    p.meter.present('presented')
+    if (i === 3) {
+      p.frame(0)
+      p.frame(0.1)
+    }
+    p.detach()
+  }
+  const s = rec.snapshot()
+  assert.deepEqual([s.trace.count, s.trace.first.origin, s.trace.last.origin], [100, 'preload', 'authorized'])
+  assert.equal(s.trace.advance.segment, 4)
+  assert.equal(s.trace.replacements, 99)
+  assert.equal((JSON.stringify(s.trace).match(/soundAtStart/g) ?? []).length, 2)
+  assert.match(reports.diagnosticsReport([s], 'test'), /共 100 段.*第 4 段帧前进 0 ms/)
+  rec.finish()
 })

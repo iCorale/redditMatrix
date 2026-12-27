@@ -1,4 +1,5 @@
 import type { VisitSummary } from './deepVisit'
+import type { VideoTrace } from './videoTrace'
 import {
   describeSample, KIND_LABEL, SCOPE_LABEL, LOOKUP_LABEL, OUTCOME_LABEL, PATH_LABEL, REASON_LABEL, round, slowest, soundCounts,
   type DetailSample, type Sample
@@ -35,6 +36,81 @@ function spread(group: Sample[], key: Metric) {
   const values = readings(group, key)
   const middle = percentile(values, 0.5)
   return middle === undefined ? '-' : `${middle}/${percentile(values, 0.9)}`
+}
+
+const interruptedBy = {
+  pause: '暂停', seek: '定位', background: '后台', closed: '关闭', switch: '换帖', failed: '失败', manual: '等待点按'
+}
+const source = { preload: '预热接管', authorized: '授权元素', current: '沿用当前元素', new: '新建元素' }
+const output = { muted: '静音', independent: '独立音轨', native: '原生' }
+const prompt = { permission: '权限拒绝', interrupted: '播放中止', unknown: '未分类失败' }
+
+function describeSegment(segment: NonNullable<VideoTrace['last']>, index: number) {
+  const s = segment
+  const b = s.buffer
+  const rate = (target: number, locked: boolean) => target + '×' + (locked ? '锁定' : '')
+  const target = rate(s.target, s.locked), initial = rate(s.initialTarget, s.initialLock)
+  const advance = s.frameSource === 'data' ? '时钟前进' : '帧前进'
+  const speed = initial === target ? target : initial + '→' + target
+  return [
+    `第 ${index} 段 · ${source[s.origin]} ${s.at} · ${s.frameSource === 'data' ? '就绪' : '帧'} ${s.frame ?? '—'} · 撤 ${s.revealed ?? '—'} · ${advance} ${s.advance?.at ?? '—'}`
+      + (s.presented === undefined ? '' : ` · 丢 ${s.dropped}/${s.presented}`),
+    `目标 ${speed} · 实际 ${s.actual}×（${s.appliedAt}）· `
+      + (b ? `接管时缓冲 ${round(b.media)} s，可播 ${round(b.playable)} s${b.loop ? '（完整循环）' : ''}` : '接管时缓冲未知'),
+    [
+      (s.soundAtStart ? '请求开声' : '请求静音') + (s.soundAtStart === s.sound ? '' : s.sound ? '→开声' : '→静音'),
+      s.audibleDenied && `开声被拒 ${s.audibleDenied} 次`, s.silentDenied && `静音被拒 ${s.silentDenied} 次`,
+      `原生静音${s.muted ? '开' : '关'}`, `输出${output[s.output]}`,
+      s.prepare !== undefined && `准备 ${s.prepare}`, s.ready !== undefined && `已备 ${s.ready}`,
+      s.takeover !== undefined && `接管 ${s.takeover}`, s.fallback && `降级原因 ${s.fallback}`
+    ].filter(Boolean).join(' · ')
+  ]
+}
+
+export function playbackLines(trace?: VideoTrace) {
+  if (!trace) return []
+  const { first, last, advance, count, interrupted } = trace
+  const path = first && [source[first.origin], count > 2 && `共 ${count} 段`,
+    count > 1 && last && '改用' + source[last.origin]].filter(Boolean).join(' → ')
+  const progress = advance && `第 ${advance.segment} 段${advance.kind === 'frame' ? '帧' : '时钟'}前进 ${advance.at} ms`
+  return [
+    [path, interrupted ? `自动前进中断（${interruptedBy[interrupted]}）` : progress ?? '等待前进',
+      interrupted && progress && '恢复后' + progress,
+      trace.mutedFallbacks && `退静音 ${trace.mutedFallbacks} 次`, trace.prompt && prompt[trace.prompt],
+      trace.manual && `手动恢复 ${trace.manual} 次`
+    ].filter(Boolean).join(' · '),
+    ...first ? describeSegment(first, 1) : [],
+    ...last && count > 1 ? describeSegment(last, count) : []
+  ]
+}
+
+// Clock samples, interrupted attempts and progress after a gesture are
+// useful evidence, but none of them belongs in the automatic frame ranks.
+function playbackSummary(group: Sample[]) {
+  const traces = group.flatMap(sample => sample.trace ?? [])
+  if (!traces.length) return []
+  const incomplete = new Map<string, number>()
+  const frames: number[] = [], clocks: number[] = []
+  let manual = 0, muted = 0, replacements = 0
+  for (const trace of traces) {
+    manual += trace.manual ?? 0
+    muted += trace.mutedFallbacks ?? 0
+    replacements += trace.replacements ?? 0
+    if (!trace.interrupted && trace.advance) {
+      if (trace.advance.kind === 'frame') frames.push(trace.advance.at)
+      else clocks.push(trace.advance.at)
+    } else {
+      const why = trace.interrupted ? interruptedBy[trace.interrupted] : '待测'
+      incomplete.set(why, (incomplete.get(why) ?? 0) + 1)
+    }
+  }
+  const ranks = (values: number[]) => `${values.length}/${traces.length} · 中位 / P95 ${percentile(values, 0.5) ?? '—'}/${percentile(values, 0.95) ?? '—'} ms`
+  return [
+    `自动帧前进 ${ranks(frames)}`,
+    ...clocks.length ? [`时钟前进 ${ranks(clocks)}`] : [],
+    ...incomplete.size ? ['未完成 · ' + [...incomplete].map(([reason, n]) => reason + ' ' + n).join(' · ')] : [],
+    `改用授权元素 ${replacements} · 退静音 ${muted} · 手动恢复 ${manual}`
+  ]
 }
 
 export function describePatch(patch: DetailSample, index: number) {
@@ -158,6 +234,12 @@ export function groupStats(samples: readonly Sample[]) {
     const stats = frameStats(group)
     const count = (test: (s: Sample) => unknown) => group.filter(test).length
     const sum = (read: (s: Sample) => number | undefined) => group.reduce((n, s) => n + (read(s) ?? 0), 0)
+    const frameWaits = sum(s => s.frameWaits), frameSpinners = sum(s => s.frameSpinners), bufferSpinners = sum(s => s.bufferSpinners)
+    const playback = [
+      ...frameWaits ? [`撤前等待 ${frameWaits} 次 · ${sum(s => s.frameWaitMs)} ms`] : [],
+      ...frameSpinners || bufferSpinners ? [`首帧后提示 ${frameSpinners} · 缓冲提示 ${bufferSpinners}`] : [],
+      ...playbackSummary(group)
+    ]
     const outcomes = [
       ['等待中', count(s => s.frame === undefined && !s.outcome && !s.ended)],
       ['已中断', count(s => s.frame === undefined && !s.outcome && s.ended)],
@@ -174,7 +256,7 @@ export function groupStats(samples: readonly Sample[]) {
       ['最近重试失败', count(s => s.retry?.outcome || s.retry?.playbackFailed)]
     ].filter(([, n]) => n).map(([label, n]) => label + ' ' + n).join(' · ')
     return {
-      ...stats, key, kind, group, scope: SCOPE_LABEL[context?.scope ?? 'post'],
+      ...stats, key, kind, group, playback, scope: SCOPE_LABEL[context?.scope ?? 'post'],
       p95: percentile(stats.times, 0.95), max: stats.times.length ? Math.max(...stats.times) : undefined,
       outcomes, prepared: count(s => s.prepared), spinners: count(s => s.spinner),
       stalls: sum(s => s.stalls), stallMs: sum(s => s.stallMs), seeks: sum(s => s.seeks),
@@ -199,7 +281,7 @@ function summaryLines(samples: readonly Sample[]) {
       ...stats.seeks ? [`定位 ${stats.seeks} 次·${stats.seekMs} ms`] : [],
       ...outcomes ? [outcomes] : []
     ]
-    return [scope + ' · ' + describeGroup(stats), line.join('，')]
+    return [scope + ' · ' + describeGroup(stats), line.join('，'), ...stats.playback]
   })
 }
 
@@ -216,7 +298,10 @@ export function diagnosticsReport(samples: readonly Sample[], environment: strin
       + '灯箱平时显示由原文件生成的适屏画面，解=生成它的毫秒，括号里是分块解码器的等=排队、载=启动并载入文件、算=解码计算、编=编码成图片。'
       + '浏览器=改由浏览器解码整图的毫秒，括号里是原因。直读失败=读不到原文件的原因·图床，之后由浏览器自己下载解码。'
       + '细节=每次请求局部细节到绘制提交的毫秒（首块、最慢、块数，含适屏自动补细节）。',
-    ...samples.some(sample => sample.sound || sample.retry?.sound) ? ['声音=换帖到音轨备好的毫秒数，降级=临时关音轨次数/开声变速次数，硬跳=重新对位次数。'] : [],
+    ...samples.some(sample => sample.trace) ? [
+      '深度诊断按首试统计。前进取同段连续两帧媒体时间增加时的第二次回调，无帧回调时单列时钟。干预后的前进只供排查。各段耗时从本次尝试开始，缓冲和可播按接管时实际速率折算。手动恢复按点按次数计。'
+    ] : [],
+    ...samples.some(sample => sample.sound || sample.retry?.sound) ? ['声音=换帖到音轨备好的毫秒数，降级=临时关音轨次数/开声变速次数，硬跳=重新对位次数，跟随期间增益为零。接管记录输出切换，不测量实际听感。'] : [],
     ...samples.some(sample => sample.details?.length || sample.retry?.details?.length) ? [
       '逐块明细按完成顺序排列。日常保留首块和最近 15 块，深度保留首块和最近 63 块，总数和最慢值覆盖全部。倍率按屏幕物理像素与原图像素之比计算，中心为请求时可见区域的横、纵百分比。'
       + 'JPEG 调度去程到 Worker 开始处理，含首次启动，回程含位图传回和主线程等待。载入含实例化与文件复制，准备含解码器初始化，跳行为跳至采样起行的耗时，'
@@ -227,6 +312,8 @@ export function diagnosticsReport(samples: readonly Sample[], environment: strin
     '',
     ...samples.flatMap(sample => [
       (sample.sequence === undefined ? '' : '#' + sample.sequence + ' ') + describeSample(sample),
+      ...playbackLines(sample.trace).map(line => '  ' + line),
+      ...sample.retry?.trace ? ['  最近重试播放', ...playbackLines(sample.retry.trace).map(line => '  ' + line)] : [],
       ...sample.details?.map(describePatch) ?? [],
       ...sample.retry?.details?.length ? ['  最近重试细节', ...sample.retry.details.map(describePatch)] : []
     ]),
@@ -238,6 +325,8 @@ export function describeVisit(v: VisitSummary) {
   const status = { opening: '打开中', active: '浏览中', closing: '返回中', returned: '已返回',
     cancelled: '已取消', interrupted: '已中断', failed: '打开失败' }
   const back = v.backstep
+  const interrupted = Object.entries(v.interrupted ?? {})
+  const pending = v.videoSwitches - v.frameAdvances - v.clockAdvances - interrupted.reduce((n, [, count]) => n + count, 0)
   return [
     `访问 #${v.number} · ${v.start === 'tap' ? '点选' : '历史恢复'}${v.kind === 'image' ? '图片' : '视频'} · ${status[v.state]} · ${v.viewport}`,
     [
@@ -251,7 +340,14 @@ export function describeVisit(v: VisitSummary) {
     `拖动 ${v.drags} 次，响应最慢 ${v.dragMs ?? '—'} ms · 动画 ${v.animations} 次，最大帧间隔 ${v.gap ?? '—'} ms`,
     `变速 ${v.rates} 次` + (back ? `，最大回退 ${back.ms} ms（${back.from.toFixed(3)}→${back.to.toFixed(3)} s，${back.fromRate}→${back.toRate}×）` : '')
       + (v.noFrameSignal ? ' · 无帧回调，无法判断回退' : ''),
-    `预热视频 ${v.created}，接管 ${v.taken}，已备 ${v.ready}，未用释放 ${v.unused}`,
-    `节点释放 / 挂载　图片 ${v.releasedPhotos}/${v.photos} · 视频 ${v.releasedVideos}/${v.videos}`
+    `预热视频 ${v.created}，接管 ${v.taken}，已备 ${v.ready}，未用释放 ${v.unused}，在途 ${v.created - v.taken - v.unused}`,
+    `节点释放 / 挂载　图片 ${v.releasedPhotos}/${v.photos} · 视频 ${v.releasedVideos}/${v.videos}`,
+    `前台不同元素 ${v.distinctVideos} · 在场 ${v.videos - v.releasedVideos} · 改用授权元素 ${v.replacements} · 退静音 ${v.mutedFallbacks} · 手动恢复 ${v.manual}`,
+    ...v.videoSwitches ? [
+      `换帖视频首试 ${v.videoSwitches} · 帧前进 ${v.frameAdvances} · 时钟前进 ${v.clockAdvances}`
+        + (pending ? ` · 待测 ${pending}` : ''),
+      ...interrupted.length ? ['未完成 · ' + interrupted.map(([why, n]) =>
+        interruptedBy[why as keyof typeof interruptedBy] + ' ' + n).join(' · ')] : []
+    ] : []
   ]
 }
