@@ -57,7 +57,7 @@ function describeSegment(segment: NonNullable<VideoTrace['last']>, index: number
   return [
     `第 ${index} 段 · ${source[s.origin]} ${s.at} · ${s.frameSource === 'data' ? '就绪' : '帧'} ${s.frame ?? '—'} · 撤 ${s.revealed ?? '—'} · ${advance} ${s.advance?.at ?? '—'}`
       + (s.presented === undefined ? '' : ` · 丢 ${s.dropped}/${s.presented}`),
-    `目标 ${speed} · 实际 ${s.actual}×（${s.appliedAt}）· `
+    `目标 ${speed} · 实际 ${s.actual}× · 确认于 ${s.appliedAt} ms · `
       + (b ? `接管时缓冲 ${round(b.media)} s，可播 ${round(b.playable)} s${b.loop ? '（完整循环）' : ''}` : '接管时缓冲未知'),
     [
       (s.soundAtStart ? '请求开声' : '请求静音') + (s.soundAtStart === s.sound ? '' : s.sound ? '→开声' : '→静音'),
@@ -69,13 +69,14 @@ function describeSegment(segment: NonNullable<VideoTrace['last']>, index: number
   ]
 }
 
-export function playbackLines(trace?: VideoTrace) {
+export function playbackLines(trace?: VideoTrace, retry = false) {
   if (!trace) return []
   const { first, last, advance, count, interrupted } = trace
   const path = first && [source[first.origin], count > 2 && `共 ${count} 段`,
     count > 1 && last && '改用' + source[last.origin]].filter(Boolean).join(' → ')
   const progress = advance && `第 ${advance.segment} 段${advance.kind === 'frame' ? '帧' : '时钟'}前进 ${advance.at} ms`
   return [
+    retry ? '最近重试播放 · 从重试起算（ms）' : '首试播放 · 从换帖起算（ms）',
     [path, interrupted ? `自动前进中断（${interruptedBy[interrupted]}）` : progress ?? '等待前进',
       interrupted && progress && '恢复后' + progress,
       trace.mutedFallbacks && `退静音 ${trace.mutedFallbacks} 次`, trace.prompt && prompt[trace.prompt],
@@ -316,7 +317,7 @@ export function diagnosticsReport(samples: readonly Sample[], environment: strin
     ...samples.flatMap(sample => [
       (sample.sequence === undefined ? '' : '#' + sample.sequence + ' ') + describeSample(sample),
       ...playbackLines(sample.trace).map(line => '  ' + line),
-      ...sample.retry?.trace ? ['  最近重试播放', ...playbackLines(sample.retry.trace).map(line => '  ' + line)] : [],
+      ...playbackLines(sample.retry?.trace, true).map(line => '  ' + line),
       ...sample.details?.map(describePatch) ?? [],
       ...sample.retry?.details?.length ? ['  最近重试细节', ...sample.retry.details.map(describePatch)] : []
     ]),

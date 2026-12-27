@@ -741,6 +741,9 @@ test('deep visit totals outlive the row window and retries, preserving genuine z
   assert.match(report, /换帖视频首试 50 · 帧前进 48 · 时钟前进 0/)
   assert.match(report, /恢复后第 1 段帧前进 0 ms/)
   assert.match(report, /最近重试播放/)
+  assert.equal(report.match(/首试播放 · 从换帖起算（ms）/g)?.length, 3)
+  assert.equal(report.match(/最近重试播放 · 从重试起算（ms）/g)?.length, 1)
+  assert.equal(report.match(/实际 2× · 确认于 0 ms/g)?.length, 4)
   visit.interrupt()
 })
 

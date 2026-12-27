@@ -22,8 +22,9 @@
   {#if open}
     {#each [sample, sample.retry] as attempt, index (index)}
       {#if attempt?.trace}
-        {#if index}<small>最近重试播放</small>{/if}
-        {#each playbackLines(attempt.trace) as line, i (i)}<p>{line}</p>{/each}
+        {#each playbackLines(attempt.trace, index === 1) as line, i (i)}
+          {#if i === 0}<small>{line}</small>{:else}<p>{line}</p>{/if}
+        {/each}
       {/if}
       {#if attempt?.details}
         {#if index}<small>最近重试细节</small>{/if}
