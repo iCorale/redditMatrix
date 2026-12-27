@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { setTimeout as wait } from 'node:timers/promises'
 import { test } from 'node:test'
-import { watchSeekFrame } from '../src/utils/seekFrame.ts'
+import { isResumeFrame, watchSeekFrame } from '../src/utils/seekFrame.ts'
 
 class Video extends EventTarget {
   seeking = true
@@ -16,6 +16,21 @@ class Video extends EventTarget {
     callback(0, { mediaTime, presentationTime })
   }
 }
+
+test('a resumed element rejects queued frame zero on either side of seeked', () => {
+  const video = new Video()
+  video.currentTime = 5.24
+  assert.equal(isResumeFrame(video, 5.24, 0), false)
+  video.paused = true
+  assert.equal(isResumeFrame(video, 5.24, 5.208), true)
+  video.seeking = false
+  assert.equal(isResumeFrame(video, 5.24, 0), false)
+  assert.equal(isResumeFrame(video, 5.24, 5), true)
+  video.paused = false
+  video.currentTime = 0.02
+  assert.equal(isResumeFrame(video, 5.24, 0), true)
+  assert.equal(isResumeFrame(video, 0.02, 0), true)
+})
 
 test('a completed seek holds the target until a new frame is presented', async () => {
   const video = new Video(), events = []

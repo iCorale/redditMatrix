@@ -1248,16 +1248,16 @@ async function resumeOnAuthorizedElement(t, mode) {
     HTMLVideoElement.prototype.requestVideoFrameCallback = function (fn) {
       return request.call(this, (now, metadata) => {
         const restoring = window.refuse && this === window.authorized && this.src.endsWith('second.mp4') && this.readyState >= 2
-        if (restoring && mode === 'change' && !window.deliverRestored) {
+        if (restoring && (mode === 'change' || (mode === 'pause' && window.injected)) && !window.deliverRestored) {
           window.deliverRestored = () => this.requestVideoFrameCallback(fn)
           return
         }
-        // WebKit may submit the file's first frame during the initial seek.
-        // Replay that ordering on both engines as well as testing native timing.
-        const inject = mode === 'early' && restoring && !window.injected
+        // WebKit can deliver frame zero before or after clearing seeking.
+        // Replay both orderings as well as exercising native timing.
+        const inject = ['early', 'queued', 'pause'].includes(mode) && restoring && !window.injected
         if (inject) {
           window.injected = true
-          Object.defineProperty(this, 'seeking', { configurable: true, value: true })
+          Object.defineProperty(this, 'seeking', { configurable: true, value: mode === 'early' })
           metadata = { ...metadata, mediaTime: 0 }
         }
         const sample = { time: metadata.mediaTime, seeking: this.seeking, position: this.currentTime }
@@ -1267,7 +1267,9 @@ async function resumeOnAuthorizedElement(t, mode) {
           const covering = !!document.querySelector('.img-wrap.covering')
           window.early ??= { ...sample, covering, preview: !!document.querySelector('.img-wrap canvas') }
           if (!covering) window.firstPosition ??= sample.time
-          if (!sample.seeking) window.settledPosition ??= sample.time
+          // Record the first visible settled frame. A queued submission
+          // can have seeking=false while the previous picture still covers it.
+          if (!sample.seeking && !covering) window.settledPosition ??= sample.time
         })
       })
     }
@@ -1318,7 +1320,7 @@ test('[A4 A6] restoring a cached clip on the authorized element keeps the next t
   assert.equal(state.retained, true)
 })
 
-for (const mode of ['native', 'early']) test('[A1 A4 A6] a late switch to the authorized element keeps the chosen frame and speed, ' + mode, async t => {
+for (const mode of ['native', 'early', 'queued']) test('[A1 A4 A6] a late switch to the authorized element keeps the chosen frame and speed, ' + mode, async t => {
   const { page, panel, position, copy } = await resumeOnAuthorizedElement(t, mode)
   await page.waitForFunction(() => window.firstPosition !== undefined && window.settledPosition !== undefined &&
     window.authorized.currentTime > 0.1)
@@ -1327,7 +1329,10 @@ for (const mode of ['native', 'early']) test('[A1 A4 A6] a late switch to the au
     rate: window.authorized.playbackRate, muted: window.authorized.muted
   }))
   t.diagnostic(JSON.stringify({ position, state }))
-  if (mode === 'early') assert.equal(state.early.time, 0)
+  if (mode !== 'native') {
+    assert.equal(state.early.time, 0)
+    assert.equal(state.early.seeking, mode === 'early')
+  }
   if (state.early.time < position - 0.2) {
     assert.equal(state.early.covering, true, JSON.stringify({ position, state }))
     assert.equal(state.early.preview, true, JSON.stringify({ position, state }))
@@ -1347,6 +1352,23 @@ for (const mode of ['native', 'early']) test('[A1 A4 A6] a late switch to the au
   await page.waitForFunction(() => document.querySelector('.player video')?.currentTime > 0.1)
   const returned = await page.locator('.player video').evaluate(v => v.currentTime)
   assert.ok(returned < 2, String(returned))
+})
+
+test('[A4 A6] pausing an authorized handoff after a queued zero frame keeps the preview and a way to resume', async t => {
+  const { page, rail, position } = await resumeOnAuthorizedElement(t, 'pause')
+  await page.waitForFunction(() => window.deliverRestored && !window.authorized.seeking)
+  await rail.focus()
+  await page.keyboard.press('Space')
+  const button = page.getByRole('button', { name: '点按播放', exact: true })
+  await button.waitFor()
+  await page.waitForSelector('.img-wrap.covering > canvas.slide')
+  assert.equal(await page.locator('.clip-spinner').count(), 0)
+  assert.ok(await page.evaluate(at => window.authorized.paused && window.authorized.currentTime >= at - 0.08 &&
+    window.early.time === 0 && window.early.covering && window.firstPosition === undefined, position))
+  await page.evaluate(() => window.deliverRestored())
+  await button.tap()
+  await page.waitForFunction(at => window.firstPosition >= at - 0.08 && !window.authorized.paused &&
+    !document.querySelector('.img-wrap.covering, .clip-spinner') && window.authorized.playbackRate === 1.5, position)
 })
 
 test('[A1 A4 A6] a pending authorized handoff yields to a newer position on the timeline', async t => {

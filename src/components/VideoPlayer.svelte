@@ -4,7 +4,7 @@
   import { reducedMotion } from '@utils/motion'
   import SpeedFeedback from './lightbox/SpeedFeedback.svelte'
   import type { Post } from '@utils/feed/model'
-  import { watchSeekFrame } from '@utils/seekFrame'
+  import { isResumeFrame, watchSeekFrame } from '@utils/seekFrame'
   import { createVideoHold } from '@utils/viewer/videoHold.svelte'
   import type { DeepVisit } from '@utils/viewer/deepVisit'
   import type { AudioSession } from '@utils/viewer/audioSession'
@@ -557,12 +557,8 @@
       events.signal.addEventListener('abort', () => node.cancelVideoFrameCallback(frameId), { once: true })
       function trackFrame(_now: number, metadata: VideoFrameCallbackMetadata) {
         if (!currentBinding()) return
-        // During an initial seek WebKit can submit frame zero before the
-        // requested frame. Keep the captured picture over that submission.
-        // A paused player may deliver its only correct frame before seeked.
-        const wrongPosition = owner.resumeAt && node.seeking &&
-          (!metadata || Math.abs(metadata.mediaTime - owner.resumeAt) >= 0.08)
-        if (node.readyState >= 2 && !wrongPosition) {
+        if (node.readyState >= 2 &&
+          (!owner.resumeAt || (metadata && isResumeFrame(node, owner.resumeAt, metadata.mediaTime)))) {
           owner.resumeAt = 0
           if (readyId !== id) meter?.present('presented')
           if (metadata && !draggingTimeline) {

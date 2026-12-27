@@ -1,3 +1,12 @@
+// On a replacement element WebKit can submit frame zero even after seeking
+// clears. Trust a matching frame immediately (it may be the only paused
+// frame), and allow sparse frames or a real loop wrap after the seek.
+export function isResumeFrame(video: HTMLVideoElement, target: number, mediaTime: number) {
+  if (Math.abs(mediaTime - target) < 0.08) return true
+  if (video.seeking) return false
+  return mediaTime !== 0 || video.currentTime + 0.08 < target
+}
+
 /** Observe one committed seek. The caller can replace or cancel it without seeking again. */
 export function watchSeekFrame(video: HTMLVideoElement, target: number, onSlow: () => void, onDone: () => void) {
   const events = new AbortController()
