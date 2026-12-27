@@ -9,7 +9,7 @@
   import { createViewerHints } from './lightbox/hints.svelte'
   import { SOUND_KEY, type AudioSession } from '@utils/viewer/audioSession'
   import { safari } from '@utils/viewer/playbackRate'
-  import { delayFeedback } from '@utils/viewer/playback'
+  import { bufferAt, delayFeedback } from '@utils/viewer/playback'
   import { createMediaScheduler } from '@utils/viewer/mediaScheduler'
   import { createVideoStage } from './lightbox/videoStage.svelte'
   import type { DeepVisit } from '@utils/viewer/deepVisit'
@@ -218,7 +218,8 @@
       from: leaving.embedUrl ? 'video' : 'image',
       viewport: `${viewW}×${viewH}@${pixelRatio}`
     }, tools.handover(target, start, {
-      prepared, node: transfer?.node, ready: transfer?.ready, visible: video ? !!incoming || paintedPoster(target.id) : prepared
+      prepared, ready: transfer?.ready, ahead: transfer && bufferAt(transfer.node)?.media,
+      visible: video ? !!incoming || paintedPoster(target.id) : prepared
     }))
     travel = advance(travel, previous, index, postDelta)
     controls.changed(video)

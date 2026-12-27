@@ -1,5 +1,5 @@
 import { clipFrame, type ClipFrame } from './preload'
-import { bufferAt, observeMedia, playableSeconds, type Playback } from './playback'
+import { observeMedia, playableSeconds, type Playback } from './playback'
 import { clipSource } from './clipSource'
 import type { Post } from '../feed/model'
 
@@ -18,7 +18,7 @@ export function watchPlayback(node: HTMLVideoElement, set: (level: PlaybackBudge
     // Loop wraparound also fires seeking. Preserve the current queue until
     // the new position is known unless there is real playback pressure.
     if (event && media.seeking && !media.blocked && event !== 'emptied') return
-    const buffer = bufferAt(node)
+    const buffer = media.buffer
     // With unknown ranges we can prepare the nearest clip after actual
     // progress, but never infer spare capacity for more distant requests.
     if (!media.blocked && media.moving && node.readyState === 4 && !buffer) return set('unmeasured', false)

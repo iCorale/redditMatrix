@@ -1,6 +1,6 @@
 import type { VideoSelection } from './clipQueue'
 import type { Attempt } from './diagnostics'
-import { bufferAt, type Playback } from './playback'
+import type { Playback } from './playback'
 
 export type VideoPhase = 'loading' | 'waiting' | 'playing' | 'buffering' | 'manual' | 'paused' | 'seeking'
 export type Interruption = 'pause' | 'seek' | 'background' | 'closed' | 'switch' | 'failed' | 'manual'
@@ -56,8 +56,7 @@ function output(node: HTMLVideoElement, independent: boolean) {
   return independent ? 'independent' : node.muted ? 'muted' : 'native'
 }
 
-function buffered(node: HTMLVideoElement) {
-  const buffer = bufferAt(node)
+function buffered(node: HTMLVideoElement, buffer: Playback['buffer']) {
   if (!buffer || !(node.playbackRate > 0)) return
   return { ...buffer, playable: buffer.media / node.playbackRate }
 }
@@ -72,7 +71,7 @@ export function recordSegment(node: HTMLVideoElement, media: Playback, origin: O
   let visible = !document.hidden
   let independent = false
   let last: Segment = {
-    ...initial, origin, at: elapsed(), buffer: buffered(node), actual: node.playbackRate, appliedAt: elapsed(),
+    ...initial, origin, at: elapsed(), buffer: buffered(node, media.buffer), actual: node.playbackRate, appliedAt: elapsed(),
     muted: node.muted, output: output(node, false), soundAtStart: initial.sound,
     initialTarget: initial.target, initialLock: initial.locked
   }

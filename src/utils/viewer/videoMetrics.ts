@@ -1,5 +1,5 @@
 import type { Attempt } from './diagnostics'
-import { observeMedia, type Playback } from './playback'
+import type { Playback } from './playback'
 
 type Counters = { dropped: number; total: number }
 
@@ -15,15 +15,14 @@ function read(node: HTMLVideoElement): Counters | undefined {
 // Keep only positive deltas between consecutive observations of one source.
 // A reset starts a fresh segment even if the next reading passes the old high.
 // Reading again at the same counter values never adds the same frames twice.
-export function observePlayback(node: HTMLVideoElement, revealed: () => boolean,
-  changed: (patch: Partial<Attempt>) => void, prior?: Attempt, shared?: Playback) {
+export function observePlayback(node: HTMLVideoElement, media: Playback,
+  changed: (patch: Partial<Attempt>) => void, prior?: Attempt) {
   const controller = new AbortController()
   const { signal } = controller
-  const media = shared ?? observeMedia(node, signal)
   let visible = !document.hidden
-  let onTop = revealed()
+  let started = false, onTop = false
   let suspended = !visible
-  let last = visible ? read(node) : undefined
+  let last: Counters | undefined
   let dropped = prior?.dropped ?? 0, presented = prior?.presented ?? 0
   let measured = prior?.presented !== undefined, reset = prior?.qualityReset ?? false
   let measuredHere = false
@@ -33,7 +32,7 @@ export function observePlayback(node: HTMLVideoElement, revealed: () => boolean,
   let waitAt: number | undefined, seekAt: number | undefined
 
   function quality() {
-    const now = visible ? read(node) : undefined
+    const now = started && visible ? read(node) : undefined
     if (last && now) {
       const lost = now.dropped - last.dropped, total = now.total - last.total
       if (lost >= 0 && total >= lost) {
@@ -81,6 +80,15 @@ export function observePlayback(node: HTMLVideoElement, revealed: () => boolean,
     changed(onTop ? { stalls: ++stalls } : { frameWaits: ++frameWaits })
   }
 
+  // Controls can commit a seek as soon as metadata arrives. Start quality
+  // and waiting separately, only on this binding's first usable frame.
+  function present() {
+    if (started) return
+    started = true
+    if (visible) last = read(node)
+    checkWait()
+  }
+
   function reveal() {
     if (onTop) return
     endWait()
@@ -106,6 +114,7 @@ export function observePlayback(node: HTMLVideoElement, revealed: () => boolean,
   }
 
   media.subscribe(event => {
+    if (!started) return
     // Returning to the tab alone is not evidence of another stall.
     if (visible && (event === 'waiting' || media.since === undefined)) suspended = false
     if (event === 'emptied') {
@@ -115,7 +124,6 @@ export function observePlayback(node: HTMLVideoElement, revealed: () => boolean,
     }
     checkWait()
   }, signal)
-  checkWait()
 
   function visibility(hidden: boolean) {
     if (visible === !hidden) return
@@ -126,12 +134,12 @@ export function observePlayback(node: HTMLVideoElement, revealed: () => boolean,
       quality()
     }
     visible = !hidden
-    last = visible ? read(node) : undefined
+    last = started && visible ? read(node) : undefined
     if (visible && media.since === undefined) suspended = false
   }
 
   return {
-    node, snapshot, visibility, seek, endSeek, endWait, reveal,
+    snapshot, visibility, seek, endSeek, endWait, present, reveal,
     get measured() { return measuredHere },
     get revealed() { return onTop },
     stop(until?: number) {

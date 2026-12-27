@@ -120,7 +120,11 @@ test('quality snapshots survive a counter reset, interrupted waits and hidden vi
   const node = Object.assign(new EventTarget(), { currentTime: 1, readyState: 4 })
   let total = 10, lost = 2, events = 0
   node.getVideoPlaybackQuality = () => ({ totalVideoFrames: total, droppedVideoFrames: lost })
-  const observer = playback.observePlayback(node, () => true, () => events++)
+  const controller = new AbortController()
+  t.after(() => controller.abort())
+  const observer = playback.observePlayback(node, progress.observeMedia(node, controller.signal), () => events++)
+  observer.present()
+  observer.reveal()
   total = 30
   lost = 4
   node.dispatchEvent(new Event('waiting'))
@@ -154,11 +158,14 @@ test('a failed optional media probe cannot break a switch or invent a zero buffe
   Object.defineProperty(node, 'buffered', { get() { throw Error('unavailable') } })
   node.getVideoPlaybackQuality = () => { throw Error('unavailable') }
   const recorder = probes.createViewerDiagnostics()
-  recorder.begin('clip', 0, context, { ...clip, node })
-  recorder.mark('clip', 'frame', 'presented')
-  recorder.watch('clip', node)
+  const ahead = progress.bufferAt(node)?.media
+  assert.equal(ahead, undefined)
+  recorder.begin('clip', 0, context, { ...clip, ahead })
+  const p = surface(recorder, 'preload', {}, node)
+  p.meter.present('presented')
   assert.equal(recorder.snapshot().ahead, undefined)
   assert.equal(recorder.snapshot().presented, undefined)
+  p.detach()
   recorder.finish()
 })
 
@@ -217,9 +224,11 @@ test('the next synchronous handover does not extend an open buffering episode', 
   const recorder = probes.createViewerDiagnostics()
   const node = new EventTarget()
   recorder.begin('old', 0, context, clip)
-  recorder.mark('old', 'frame', 'presented')
+  const controller = new AbortController()
+  t.after(() => controller.abort())
+  const media = progress.observeMedia(node, controller.signal)
+  recorder.bind('old', node, media, 'new', selected).present('presented')
   recorder.mark('old', 'revealed')
-  recorder.watch('old', node)
   clock.advance(40)
   node.dispatchEvent(new Event('waiting'))
   clock.advance(240)
@@ -516,6 +525,7 @@ for (const early of [true, false]) test('an authorized replacement owns its own 
   a.meter.frame(10)
   a.meter.denied('permission')
   a.meter.manual()
+  a.meter.seeking(true)
   a.meter.present('data')
   a.sound({ type: 'ready' })
   second += 6
@@ -524,6 +534,7 @@ for (const early of [true, false]) test('an authorized replacement owns its own 
   assert.equal(previous.trace.last.advance, undefined)
   assert.equal(previous.sound, undefined)
   assert.equal(previous.trace.manual, undefined)
+  assert.equal(previous.seeks, 0)
   assert.equal(previous.trace.interrupted, undefined)
   assert.equal(previous.presented, 10)
   clock.advance(10)
@@ -839,5 +850,53 @@ test('each new sound track has its own preparation, takeover and fault times on 
   assert.deepEqual(final.sound.failures, { 处理器失败: 1 })
   assert.equal(final.trace.last.output, 'native')
   assert.match(reports.diagnosticsReport([final], 'test'), /累计接管 1 次.*音轨失败 处理器失败 1/)
+  rec.finish()
+})
+
+test('a seek can finish before presentation without starting quality or buffering totals early', t => {
+  const clock = environment(t)
+  const rec = videoMeasurement()
+  let reads = 0
+  const p = surface(rec, 'preload', {
+    getVideoPlaybackQuality() {
+      reads++
+      return { totalVideoFrames: 40, droppedVideoFrames: 6 }
+    }
+  })
+  p.event('waiting')
+  clock.advance(20)
+  p.meter.interrupt('seek')
+  p.meter.seeking(true)
+  clock.advance(80)
+  let pending = rec.snapshot()
+  assert.equal(pending.loadingMs, 100)
+  assert.equal(pending.seeks, 1)
+  assert.equal(pending.seekMs, 80)
+  assert.equal(pending.presented, undefined)
+  assert.equal(reads, 0)
+  p.meter.seeking(false)
+  clock.advance(25)
+  p.meter.present('presented')
+  clock.advance(25)
+  p.event('playing')
+  pending = rec.snapshot()
+  assert.deepEqual([pending.seeks, pending.seekMs, pending.frameWaitMs, pending.stalls], [1, 80, 25, 0])
+  assert.equal(pending.frame, 125)
+  assert.equal(pending.presented, 0)
+  assert.equal(pending.trace.interrupted, 'seek')
+  p.detach()
+  rec.finish()
+})
+
+test('handover snapshots preserve a real zero buffer and round media seconds once', t => {
+  environment(t)
+  const rec = probes.createViewerDiagnostics()
+  for (const [ahead, expected] of [[0, 0], [3.26, 3.3], [undefined, undefined]]) {
+    rec.begin('clip', performance.now(), context, { ...clip, ahead, ready: 2 })
+    const sample = rec.snapshot()
+    assert.equal(sample.ready, 2)
+    assert.equal(sample.ahead, expected)
+    assert.equal('node' in sample, false)
+  }
   rec.finish()
 })

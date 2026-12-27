@@ -1282,3 +1282,35 @@ test('[A1 A4 A6] a late switch to the authorized element keeps the chosen frame 
   const returned = await page.locator('.player video').evaluate(v => v.currentTime)
   assert.ok(returned < 2, String(returned))
 })
+
+test('[A1 A6] a committed keyboard seek counts even before the player delivers its first frame', async t => {
+  const { page, start, down, brief, copy } = await measured(t, videoFeed)
+  await page.route('**/tone.mp4', serveTone)
+  await page.addInitScript(() => {
+    const request = HTMLVideoElement.prototype.requestVideoFrameCallback
+    HTMLVideoElement.prototype.requestVideoFrameCallback = function (fn) {
+      return request.call(this, (now, metadata) => {
+        if (!window.grantFrame && this.matches('.player video')) {
+          window.grantFrame = () => request.call(this, fn)
+          return
+        }
+        fn(now, metadata)
+      })
+    }
+  })
+  await start()
+  await down()
+  await page.waitForFunction(() => window.grantFrame && document.querySelector('.player video')?.currentTime > 0.15)
+  await page.locator('.scrub').focus()
+  await page.keyboard.press('Shift+ArrowRight')
+  await page.waitForFunction(() => {
+    const node = document.querySelector('.player video')
+    return node && !node.seeking && node.currentTime > 5 && !node.paused
+  })
+  await page.evaluate(() => window.grantFrame())
+  await brief.filter({ hasText: /首帧 \d+ ms/ }).waitFor()
+  const text = await copy()
+  assert.match(text, /^#1 .*定位 1 次/m)
+  assert.match(text, /首帧前干预（定位）/)
+  assert.match(text, /有效 0\/1/)
+})

@@ -1,5 +1,5 @@
 import type { AudioSession } from './audioSession'
-import { bufferAt, observeMedia, playableSeconds, type Playback } from './playback'
+import { observeMedia, playableSeconds, type Playback } from './playback'
 import { mediaRate, STOP_MS, type createRateSwitch, type Media } from './playbackRate'
 import workletUrl from './wsola.ts?worker&url'
 
@@ -176,7 +176,7 @@ export function createSoundtrack(video: Media, audio: AudioSession, speed: Retur
     // An existing worklet may follow playback before we have enough
     // evidence to spend bandwidth on a new background download.
     if (!media.running || media.blocked) return
-    const buffer = bufferAt(video)
+    const buffer = media.buffer
     if (buffer ? playableSeconds(video, buffer) < 2 : video.readyState < 4 || !media.moving || video.currentTime <= startTime) {
       idle = undefined
       return

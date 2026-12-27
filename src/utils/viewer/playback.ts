@@ -123,6 +123,7 @@ export function observeMedia(node: HTMLVideoElement, signal: AbortSignal) {
   signal.addEventListener('abort', () => listeners.clear(), { once: true })
 
   return {
+    get buffer() { return bufferAt(node) },
     get playing() { return playing() },
     get seeking() { return seeking || node.seeking },
     get since() { return since },

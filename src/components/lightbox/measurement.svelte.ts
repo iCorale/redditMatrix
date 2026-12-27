@@ -1,15 +1,14 @@
 import type { VisitSummary } from '@utils/viewer/deepVisit'
 import { untrack } from 'svelte'
 import type { SoundEvent } from '@utils/viewer/soundtrack'
-import { bufferAt, type Playback } from '@utils/viewer/playback'
+import type { Playback } from '@utils/viewer/playback'
 import { interrupted, recordSegment, type Interruption, type Origin, type Prompt, type SelectionState, type VideoPhase } from '@utils/viewer/videoTrace'
 import { LONG_FRAME_MS, photoHandover, type Attempt, type DetailSample, type PhotoStages, type Sample, type SwitchContext } from '@utils/viewer/diagnostics'
 import { observePlayback } from '@utils/viewer/videoMetrics'
 
 type Mark = 'content' | 'frame' | 'revealed' | 'spinner' | 'failed' | 'unavailable'
-export type Handover = Pick<Attempt, 'kind' | 'prepared' | 'known' | 'cover' | 'lookup' | 'waited' | 'ready'> & {
+export type Handover = Pick<Attempt, 'kind' | 'prepared' | 'known' | 'cover' | 'lookup' | 'waited' | 'ready' | 'ahead'> & {
   visible: boolean
-  node?: HTMLVideoElement
   photo?: PhotoStages
 }
 
@@ -60,11 +59,6 @@ function empty(kind: Attempt['kind'], deep: boolean): Attempt {
   }
 }
 
-function bufferAhead(node: HTMLVideoElement) {
-  const ahead = bufferAt(node)
-  return ahead && Math.round(ahead.media * 10) / 10
-}
-
 // Keep one record per accepted switch. A manual retry owns a separate
 // clock and can never overwrite the first attempt's timings or outcome.
 export function createViewerDiagnostics(depth: VisitSummary | boolean = false) {
@@ -78,7 +72,7 @@ export function createViewerDiagnostics(depth: VisitSummary | boolean = false) {
   let soundOwner = 0
   let crossedBackground = false
   let video: ReturnType<typeof observePlayback> | undefined
-  let binding: { node: HTMLVideoElement; controller: AbortController; media: Playback; baseline: Partial<Attempt> } | undefined
+  let binding: { node: HTMLVideoElement; controller: AbortController; baseline: Partial<Attempt> } | undefined
   let segment: ReturnType<typeof recordSegment> | undefined
   const current = () => live?.retry ?? live
 
@@ -105,11 +99,11 @@ export function createViewerDiagnostics(depth: VisitSummary | boolean = false) {
 
   function snapshot(until = performance.now()) {
     if (!live) return
-    if (video) return withPatch(live, quality(video.snapshot(until)))
     const active = current()
+    const patch = video && quality(video.snapshot(until))
     if (active && active.frame === undefined && !active.outcome)
-      return withPatch(live, { loadingMs: Math.round(until - at) })
-    return live
+      return withPatch(live, { ...patch, loadingMs: Math.round(until - at) })
+    return patch ? withPatch(live, patch) : live
   }
 
   function stopVideo(until?: number) {
@@ -174,7 +168,7 @@ export function createViewerDiagnostics(depth: VisitSummary | boolean = false) {
       update({ background: true, visibleThrough: active.content === undefined ? 'handoff' : 'content' })
   }
 
-  function begin(next: string, start: number, context: SwitchContext, { visible, node, photo, ...handover }: Handover) {
+  function begin(next: string, start: number, context: SwitchContext, { visible, ahead, photo, ...handover }: Handover) {
     const handoff = Math.round(performance.now() - start)
     finish(start, 'switch')
     id = next
@@ -183,7 +177,7 @@ export function createViewerDiagnostics(depth: VisitSummary | boolean = false) {
       ...empty(handover.kind, deep), ...handover, sequence: ++sequence, context, handoff,
       ...document.hidden ? { background: true } : {},
       ...visible ? { content: 0 } : {},
-      ...node ? { ready: handover.ready ?? node.readyState, ahead: bufferAhead(node) } : {},
+      ...ahead === undefined ? {} : { ahead: Math.round(ahead * 10) / 10 },
       ...handover.kind === 'image' ? photoHandover(photo, at) : {}
     }
     if (visit && live.trace) {
@@ -241,25 +235,18 @@ export function createViewerDiagnostics(depth: VisitSummary | boolean = false) {
     })
   }
 
-  function watch(target: string, node: HTMLVideoElement) {
-    const active = current()
-    if (target !== id || video?.node === node || active?.frame === undefined || active.playbackFailed) return
-    if (binding && binding.node !== node) return
-    if (video) stopVideo()
-    video = observePlayback(node, () => !binding && active.revealed !== undefined, update, active, binding?.media)
-  }
-
   // Called only for the measured switch. The binding is shorter lived than
   // an attempt: authorization can swap elements after a presented preview.
   function bind(target: string, node: HTMLVideoElement, media: Playback, origin: Origin, initial: SelectionState) {
     if (id !== target) return
-    if (binding || video) stopVideo()
+    if (binding) stopVideo()
     const active = current()
     if (!active || active.outcome || active.playbackFailed) return
     const controller = new AbortController()
     const { signal } = controller
     const baseline = { presented: active.presented, dropped: active.dropped }
-    binding = { node, media, controller, baseline }
+    binding = { node, controller, baseline }
+    video = observePlayback(node, media, update, active)
     if (active.trace)
       segment = recordSegment(node, media, origin, initial, active.trace, at, signal, trace => update({ trace }))
     let phase: VideoPhase = 'loading'
@@ -278,7 +265,12 @@ export function createViewerDiagnostics(depth: VisitSummary | boolean = false) {
       present(source: NonNullable<Attempt['frameSource']>) {
         if (signal.aborted) return
         mark(target, 'frame', source)
-        watch(target, node)
+        video?.present()
+      },
+      seeking(committed: boolean) {
+        if (signal.aborted) return
+        if (committed) video?.seek()
+        else video?.endSeek()
       },
       state(next: VideoPhase, selected: SelectionState, muted: boolean) {
         if (signal.aborted) return
@@ -309,13 +301,7 @@ export function createViewerDiagnostics(depth: VisitSummary | boolean = false) {
   }
 
   function detach(node: HTMLVideoElement, until?: number) {
-    if (binding?.node === node || video?.node === node) stopVideo(until)
-  }
-
-  function seeking(node: HTMLVideoElement, active: boolean) {
-    if (video?.node !== node) return
-    if (active) video.seek()
-    else video.endSeek()
+    if (binding?.node === node) stopVideo(until)
   }
 
   function playbackError(target: string) {
@@ -397,7 +383,7 @@ export function createViewerDiagnostics(depth: VisitSummary | boolean = false) {
 
   return {
     get live() { return live },
-    begin, mark, bind, watch, detach, seeking, note, retry, playbackError, soundFor, detail, finish, snapshot, visibility
+    begin, mark, bind, detach, note, retry, playbackError, soundFor, detail, finish, snapshot, visibility
   }
 }
 

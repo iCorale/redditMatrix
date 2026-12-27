@@ -34,7 +34,7 @@
     visit?: DeepVisit
     audio: AudioSession
     nextVideo: () => HTMLVideoElement | undefined
-    measure?: Pick<ViewerDiagnostics, 'soundFor' | 'playbackError' | 'seeking' | 'detach' | 'bind'>
+    measure?: Pick<ViewerDiagnostics, 'soundFor' | 'playbackError' | 'detach' | 'bind'>
     onretry: () => void
     soundOn: boolean
     rate: number
@@ -290,7 +290,7 @@
   }
 
   function settleSeek(video: HTMLVideoElement, time: number) {
-    measure?.seeking(video, false)
+    meter?.seeking(false)
     currentTime = video.currentTime
     const intent = seekIntent
     wantsPlay = intent === 'play' || intent === 'resume'
@@ -330,7 +330,7 @@
     playAttempt++
     const time = mediaTime(target)
     clearSeekFeedback()
-    measure?.seeking(video, committed)
+    meter?.seeking(committed)
     // A pending play can leave the native element paused until data arrives.
     seekIntent ??= wantsPlay ? 'play' : 'pause'
     seekAttempts = 0
@@ -342,7 +342,7 @@
     if (!source) return
     meter?.interrupt('seek')
     hold.cancel()
-    measure?.seeking(videoEl, false)
+    meter?.seeking(false)
     draggingTimeline = true
     followTarget = null
     followIssued = -1
