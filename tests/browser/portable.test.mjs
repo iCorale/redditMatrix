@@ -4101,3 +4101,38 @@ for (const choice of ['retry', 'next']) {
     assert.deepEqual(await page.evaluate(() => window.starts), [false, true])
   })
 }
+
+test('[A6] turning on sound after a muted load failure cannot authorize the failed element', async t => {
+  const { page, open } = await fixture(t, () => [phoneClip('error'), ...rows(1), phoneClip('next'), ...rows(40, 'later')])
+  await page.route('**/*.mp4', serveTone)
+  await page.addInitScript(() => {
+    window.starts = []
+    const play = HTMLMediaElement.prototype.play
+    HTMLMediaElement.prototype.play = function () {
+      window.original ??= this
+      window.starts.push([this.src.split('/').pop(), this === window.original, this.muted])
+      if (this.src.endsWith('error.mp4')) return Promise.reject(new DOMException('failed', 'NotSupportedError'))
+      if (!this.muted) return Promise.reject(new DOMException('denied', 'NotAllowedError'))
+      return play.call(this)
+    }
+    const load = HTMLMediaElement.prototype.load
+    HTMLMediaElement.prototype.load = function () {
+      if (!this.isConnected && this.src.endsWith('next.mp4')) window.predicted = this
+      return load.call(this)
+    }
+  })
+  await open()
+  await page.locator('#card-0 .img').click()
+  await page.getByRole('button', { name: '重新加载', exact: true }).waitFor()
+  await page.keyboard.press('m')
+  assert.equal(await page.evaluate(() => localStorage.getItem('redditMatrix:sound')), '1')
+  await page.keyboard.press('ArrowDown')
+  await page.waitForSelector('[data-photo].visible[alt="sky0"]')
+  await page.waitForFunction(() => window.predicted?.readyState >= 2)
+  await page.keyboard.press('ArrowDown')
+  await page.waitForFunction(() => document.querySelector('.player video')?.currentTime > 0.1)
+  assert.deepEqual(await page.evaluate(() => window.starts), [
+    ['error.mp4', true, true], ['next.mp4', false, false], ['next.mp4', false, true]
+  ])
+  assert.equal(await page.locator('.player video').evaluate(v => v === window.predicted), true)
+})

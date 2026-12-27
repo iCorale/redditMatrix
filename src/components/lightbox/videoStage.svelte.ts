@@ -44,7 +44,9 @@ export function createVideoStage(view: View) {
     const node = player?.surface()
     // Sound may already be on when opening the viewer. A later preview
     // presenting a frame (even without an audio track) proves nothing about sound.
-    if (view.sound && !player?.status.blocked) soundPlayer ??= node
+    // Changing the preference on an error screen cannot grant permission
+    // to a retired element that has never played with sound.
+    if (view.sound && player?.status.playback && !player.status.blocked) soundPlayer ??= node
 
     const sliding = animate && !!leaving.embedUrl
     const keep = sliding && node && node.readyState >= 2 && (!target.embedUrl || (!view.sound && transfer))
