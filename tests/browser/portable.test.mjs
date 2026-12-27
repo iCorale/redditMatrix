@@ -2290,6 +2290,49 @@ test('video predictions ignore browser connection preferences and transfer on sw
   assert.equal(requests.filter(name => name === 'two.mp4').length, 1)
 })
 
+for (const paused of [false, true]) test('[A4 A6] capture the last video frame before changing its play state, paused=' + paused, async t => {
+  const { page, open } = await fixture(t, () => [phoneClip('one'), phoneClip('two'), ...rows(40)], true)
+  await page.route('**/*.mp4', serveTone)
+  await page.addInitScript(() => {
+    localStorage.setItem('redditMatrix:sound', '1')
+    const proto = HTMLMediaElement.prototype, load = proto.load
+    proto.load = function () {
+      if (this.src.endsWith('two.mp4')) window.nextClip = this
+      return load.call(this)
+    }
+  })
+  await open()
+  await page.locator('#card-0 .img').tap()
+  await page.waitForFunction(() => window.nextClip?.readyState >= 2 && document.querySelector('.player video')?.currentTime > 0.2)
+  if (paused) await page.getByRole('button', { name: '暂停', exact: true }).tap()
+  await page.evaluate(() => {
+    const previous = document.querySelector('.player video')
+    const trace = window.transfer = []
+    const ctx = CanvasRenderingContext2D.prototype, draw = ctx.drawImage
+    ctx.drawImage = function (node, ...args) {
+      if (node === previous) trace.push(['capture', node.paused])
+      return draw.call(this, node, ...args)
+    }
+    // The old host still owns the video when the handoff releases its
+    // source. Waiting for reactive unmount can block the next preview.
+    const remove = previous.removeAttribute
+    previous.removeAttribute = function (name) {
+      if (name === 'src') trace.push(['release', this.paused, this.isConnected])
+      return remove.call(this, name)
+    }
+    const play = HTMLMediaElement.prototype.play
+    HTMLMediaElement.prototype.play = function () {
+      if (this === window.nextClip) trace.push(['play', previous.paused, previous.hasAttribute('src')])
+      if (this === previous) trace.push(['restarted'])
+      return play.call(this)
+    }
+  })
+  await dragViewer(page, [180, 560], [180, 180])
+  await page.waitForFunction(() => window.nextClip === document.querySelector('.player video') && window.nextClip.currentTime > 0.1)
+  assert.deepEqual(await page.evaluate(() => window.transfer),
+    [['capture', paused], ['release', true, true], ['play', true, false]])
+})
+
 test('continuous video swipes reuse the second prediction and keep a reverse preview', async t => {
   const { page, requests, playing } = await clipSequence(t, bufferedLoop, ['one', 'two', 'three', 'four', 'five'])
   await page.waitForTimeout(800)

@@ -595,16 +595,19 @@
     start(node)
   }
 
+  function clearSource(node: HTMLVideoElement) {
+    if (!node.hasAttribute('src')) return
+    node.removeAttribute('src')
+    node.load()
+  }
+
   $effect(() => {
     const node = videoEl, id = clipId, src = videoUrl
     if (ended || !id) return
     untrack(() => bindSource(node, id, src))
     return () => {
       stopBinding()
-      if (!departures.has(node) && node.hasAttribute('src')) {
-        node.removeAttribute('src')
-        node.load()
-      }
+      if (!departures.has(node)) clearSource(node)
     }
   })
 
@@ -634,6 +637,7 @@
       node.muted = true
       return node
     }
+    clearSource(node)
   }
   export function cancelDrag() { timeline?.cancel() }
   export function endSession() {

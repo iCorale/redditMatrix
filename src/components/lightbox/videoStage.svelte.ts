@@ -50,12 +50,13 @@ export function createVideoStage(view: View) {
 
     const sliding = animate && !!leaving.embedUrl
     const keep = sliding && node && node.readyState >= 2 && (!target.embedUrl || (!view.sound && transfer))
+    // WebKit can block drawImage after pause(). Copy the live frame first,
+    // then stop this binding and free its source before the next preview.
+    const frame = leaving.embedUrl ? clipFrame(leaving.id, node) : undefined
     departing = player?.retire(!!keep, at)
     if (departing) slot = 1 - slot
 
-    // Capture before changing the selection, which changes player.surface().
     const previous = returning
-    const frame = leaving.embedUrl ? clipFrame(leaving.id, node) : undefined
     outgoing = sliding && !departing ? frame ?? incoming : undefined
     returning = outgoing ?? frame
     // An unpromoted player already owns its element. Keep that distinction
@@ -72,8 +73,8 @@ export function createVideoStage(view: View) {
     // Permission can also be denied on resume, after the viewer has sought.
     // This position belongs only to the handoff within this post.
     const resumeAt = node.currentTime
-    view.player?.retire(false)
     incoming = clipFrame(view.id, node) ?? incoming
+    view.player?.retire(false)
     selection = { node: soundPlayer, origin: 'authorized', resumeAt }
     return true
   }
