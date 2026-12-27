@@ -752,6 +752,9 @@ test('deep visit totals outlive the row window and retries, preserving genuine z
   const report = reports.diagnosticsReport(history.slice(0, 3), 'test', [v])
   assert.match(report, /自动帧前进 1\/3 · 中位 \/ P95 0\/0 ms/)
   assert.match(report, /未完成 · 等待点按 1 · 失败 1/)
+  // The same reason in group and visit totals is historical even when
+  // the user has resumed. It only interrupted the automatic measurement.
+  assert.equal(report.match(/自动前进未完成 · 等待点按 1 · 失败 1/g)?.length, 2)
   assert.match(report, /换帖视频首试 50 · 帧前进 48 · 时钟前进 0/)
   assert.match(report, /恢复后第 1 段帧前进 0 ms/)
   assert.match(report, /最近重试播放/)

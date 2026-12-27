@@ -40,6 +40,7 @@ function spread(group: Sample[], key: Metric) {
   return middle === undefined ? '-' : `${middle}/${percentile(values, 0.9)}`
 }
 
+const incompleteProgress = '自动前进未完成 · '
 const interruptedBy = {
   pause: '暂停', seek: '定位', background: '后台', closed: '关闭', switch: '换帖', failed: '失败', manual: '等待点按'
 }
@@ -111,7 +112,7 @@ function playbackSummary(group: Sample[]) {
   return [
     `自动帧前进 ${ranks(frames)}`,
     ...clocks.length ? [`时钟前进 ${ranks(clocks)}`] : [],
-    ...incomplete.size ? ['未完成 · ' + [...incomplete].map(([reason, n]) => reason + ' ' + n).join(' · ')] : [],
+    ...incomplete.size ? [incompleteProgress + [...incomplete].map(([reason, n]) => reason + ' ' + n).join(' · ')] : [],
     `改用授权元素 ${replacements} · 退静音 ${muted} · 手动恢复 ${manual}`
   ]
 }
@@ -350,7 +351,7 @@ export function describeVisit(v: VisitSummary) {
     ...v.videoSwitches ? [
       `换帖视频首试 ${v.videoSwitches} · 帧前进 ${v.frameAdvances} · 时钟前进 ${v.clockAdvances}`
         + (pending ? ` · 待测 ${pending}` : ''),
-      ...interrupted.length ? ['未完成 · ' + interrupted.map(([why, n]) =>
+      ...interrupted.length ? [incompleteProgress + interrupted.map(([why, n]) =>
         interruptedBy[why as keyof typeof interruptedBy] + ' ' + n).join(' · ')] : []
     ] : []
   ]
