@@ -27,7 +27,7 @@
 | A3 灯箱进出 | 开图、换帖、关闭，卡片可见、有焦点、高亮 | 中段开图后横屏直接关闭。对比关图惯性和首帧前反向滚动。邻图尺寸迟到。打开途中取消，不能晚弹出 | [网格](../tests/browser/grid.test.mjs)、[返回与中断](../tests/browser/resilience.test.mjs)、[导航](../tests/browser/navigation.test.mjs) |
 | A4 连续图集 | 换到第二张，换帖再回，关闭重开 | 末帖翻页失败后反复横滑。翻页补入新图后封面不变。轻点后立即打开菜单，混用键盘和触屏 | [图集与手势](../tests/browser/portable.test.mjs)、[帖子索引](../tests/viewer.test.mjs) |
 | A5 大图细节 | 横竖屏看大图，缩放、1:1、平移、缩回、换图 | 第二次按住下拖后取消，再上滑换帖。切后台再回 | [单指缩放](../tests/browser/portable.test.mjs)、[大图](../tests/browser/resilience.test.mjs)、[回退](../tests/photo-fallback.test.mjs) |
-| A6 视频播放 | 拖动、换帖、清屏、长按倍速，图片与视频来回滑 | 连拖两次让旧帧晚到。定位中暂停、片尾松手、取消拖动。拒绝有声播放。缓冲恢复时缺少 playing 事件 | [帧时序](../tests/seek-frame.test.mjs)、[拖动](../tests/video-scrub.test.mjs)、[浏览器](../tests/browser/portable.test.mjs) |
+| A6 视频播放 | 拖动、换帖、清屏、长按倍速，图片与视频来回滑 | 连拖两次让旧帧晚到。定位中暂停、片尾松手、取消拖动。开声后备、静音也被拒、点按恢复。缓冲恢复时缺少 playing 事件 | [帧时序](../tests/seek-frame.test.mjs)、[拖动](../tests/video-scrub.test.mjs)、[浏览器](../tests/browser/portable.test.mjs) |
 | A7 弱网 | 依次模拟失败、重复页、空页 | 重排、跳跃、横滑不重试，上滑只重试一次 | [翻页](../tests/browser/portable.test.mjs)、[离线](../tests/browser/resilience.test.mjs)、[超时](../tests/browser/web.test.mjs) |
 | A8 返回与恢复 | 首页 → 网格 → 图集第二张 → 两次后退 → 两次前进 → 下一帖 → 关闭，全程只请求一次列表 | 动画未完就反向。搜索或报告打开时分别前进、后退。恢复前滚动。存储失败和双标签编辑 | [连续路径](../tests/browser/portable.test.mjs)、[历史](../tests/browser/navigation.test.mjs)、[存储](../tests/browser/web.test.mjs) |
 | 控件外观 | 按压边缘、滑出、快速反向、键盘折返、窄屏放大文字 | 增强对比度、减少动效、横竖屏、两个标签页同时打开 | [控件](../tests/browser/controls.test.mjs) |
@@ -46,7 +46,11 @@
 | A1、A3、A4、A5、A6、A8 | 同一视频的两帖往返时封面跟随当前帖。开声回退后旧播放器不能结算首帧。图片节点替换时旧事件不覆盖新图。列表回收保留暂停位置，桌面双向跨 720 px 复查焦点、清屏、锁速和换帖后空格的作用目标 | [来源与工具栏](../tests/browser/lightbox.test.mjs)、[节点与列表回收](../tests/browser/web.test.mjs)、[首帧](../tests/browser/portable.test.mjs) |
 | A3、A4、A8 | 轻点后马上开菜单，Tab、方向键和 Esc 只改变当前层。复制时换帖或从另一入口复制，迟到的成功和失败都不更新提示 | [控件](../tests/browser/controls.test.mjs)、[复制](../tests/browser/navigation.test.mjs) |
 | A4、A5、A6、A7 | 窄屏看图集，展开测量，旋转并重试。弱网下图像失败、分页、长标题、视频工具和边界提示互不遮挡 | [可见范围](../tests/browser/web.test.mjs)、[短横屏](../tests/browser/portable.test.mjs)、[重试](../tests/browser/resilience.test.mjs) |
-| A6 | 定位中改变播放意图，分别测试片尾取消与松手。缓冲恢复后，确认播放已前进才恢复预测 | [视频](../tests/browser/portable.test.mjs)、[音轨](../tests/soundtrack.test.mjs) |
+| A6 | 定位中改变播放和声音选择，分别测试片尾取消与松手。循环三次不应重建预热。断流恢复时，若没有 playing，确认播放已在有效缓冲内前进才恢复预测 | [视频](../tests/browser/portable.test.mjs)、[音轨](../tests/soundtrack.test.mjs) |
+| A1、A6 | 暂停后快进，分别拦住定位事件和新画面。慢提示期间改倍速、点播放和暂停、关闭声音。只计一次定位，恢复前不能自启。画面以片中计时图和帧回调核对。换目标、后台、无轨和缓冲缺口不恢复旧任务 | [帧与时序](../tests/seek-frame.test.mjs)、[声音与测量](../tests/browser/measurement.test.mjs) |
+| A1、A4、A6 | 首帧前提交定位或暂停，画面出现后再开声并模拟拒播。授权元素从原位置继续，返回同一帖从头播放。重放定位结束前、后的片头帧，暂停和重新定位均可操作。完整缓存时检查后三条不重载。核对定位次数、受干预样本、已备和不同元素数 | [测量操作](../tests/browser/measurement.test.mjs)、[换源](../tests/measurement.test.mjs) |
+| A4、A6 | 列表缺图，灯箱显示已解析封面。首帧前滑走，回拖取消再返回。检查离场节点、回拖与出帧后截图像素，列表和地址查询次数不变 | [手机交互](../tests/browser/portable.test.mjs) |
+| A4、A6 | 接续时先送片头帧，再定位或立即滑向图片、视频。早于新定位提交、晚于新定位回调的画面不得撤盖。反拖等到新片头已预热，确认退场、回拖和松手后的预览仍是离开时看见的画面，新播放从头开始 | [交接期间的反向操作](../tests/browser/measurement.test.mjs) |
 
 按[设计规范](DESIGN.md)核对适用的按压、滑出、悬停、选中、禁用、焦点与等待状态。图标和普通按钮的命中范围保持不动，强调按钮的文字在主题色两端都能读清。分段选择要试反向切换，输入框要试输入法确认、删除和撤销。开关重载后保留选择，滑块要试预览、取消、重置与失焦。加载、空列表、双重失败、引导和撤销提示要分别核对出现时机、相互避让、结束条件和重试对象。
 
@@ -91,6 +95,9 @@ pnpm run review
 | 图片与视频来回滑 | `a mixed album and video round trip`、`mixed feed prepares a video across two photos` |
 | 视频预取与让位 | `on a slow network every swipe finds the next clips`、`a starved current video defers predictions`、`a second swipe takes over a pending prediction`、`cancelling a reverse drag preserves` |
 | 封面与首帧交接 | `a delayed video cover survives release`、`late frames cannot clear a newer cover`、`an animated video swipe counts visible waiting` |
+| 断流和恢复 | `a stall after reveal`、`pausing before data`、`three natural returns`、`keyboard seek during autoplay recovery`、`a stalled paused seek`、`a new selection cannot inherit a press` |
+| 播放与测量 | `a late switch to the authorized element`、`a committed keyboard seek counts`、`a user gesture before the first frame`、`deep measurement counts clock-only progress` |
+| 封面与控件 | `the waiting cover cannot hide active playback buttons`、`a blocked clip leaves space for pagination`、`the paging ring paints over a held video cover` |
 | 图集预取与缓存 | `touch gallery downloads five ahead`、`the next warmed JPEG reaches 1:1`、`a promoted gallery neighbour retains` |
 | 1:1 平移 | `reversing a diagonal 1:1 pan`、`a diagonal pan without a JPEG row index`、`EXIF rotation survives JPEG pans` |
 | 换帖测量 | `the feed controls measurement`、`measurement stays compact`、`ordinary lightbox skips measurement code` |
@@ -123,9 +130,12 @@ pnpm run review
 - 灯箱里打开更多菜单，旋转屏幕再转回，工具背后不残留旧图。
 - 点返回、更多、播放和清屏按钮可见边缘外约 4px，应照常触发。在杂乱照片上确认 36px 按钮仍好找。
 - 长按倍速并下滑锁定，「2x」和锁图标完整可见，消失后简报回到原位。
+- 首帧前暂停，再点「点按播放」。在短横屏、大字和清屏后检查按钮、长标题、作者信息、测量简报及底部进度。底部播放键、速度、声音和进度条应实际可见，不能只测点击命中。右拖取消后恢复。按住时换帖再松手不会触发新帖。静音也被拒时仍可操作。
+- 分别在首帧前、出帧后和撤封面后停住数据。连续等待从停稳起满 220 毫秒只出现一个提示。拖动和暂停后提示撤掉，重新停稳重新计时。逐帧确认已出的画面不闪黑、封面不盖回。核对首帧、撤盖、前进和卡顿分段。
 - iPhone Safari 开声播放人声，扬声器和蓝牙耳机各录一次。长按 2×、松手、选 1.5× 再回 1×，听够 3 秒再换速。画面不退，进度不停，声音不断、不重叠、不变调。静音再做一遍。
 - 打开视频立刻长按，快速松手、连按、改速，以最后一次为准。开测量后换到下一条视频，看报告里的声音准备耗时、降级原因和硬跳次数。未备好可短暂断音，备好后再变速应连续。
 - 改动开声或后台下载后，开声连续下滑 8 条视频，每条停 1.5–4 秒，慢网也走一遍。起播不应比改动前慢，用报告里的视频首帧对比。
+- Safari 和目标 WKWebView 各跑一次正常网络和一次 8 Mbps、80 毫秒、每条停留 4 秒的对照。分开记录已备、首帧、实际前进、峰值内存与关闭后回落。定位后遇到开声拒播时，画面和声音从所选位置继续。失败页改静音后重试不可发声。
 - 接管后拖动、取消、暂停再播，听一次循环接缝。锁速后上下换帖，经过图片再回视频，旧帖不漏声，新帖能出声。关声再开也要有声。
 - 拨到静音键开启再试听。锁屏解锁、接听来电再返回，恢复播放后确认有声、音画同步。
 - 用 320px 窄屏、放大字号和横屏安全区检查文字是否被裁。
