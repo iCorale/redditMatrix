@@ -2017,7 +2017,13 @@ test('[A6] video taps pause and resume once without hiding the toolbar or the pl
   await check(true)
 })
 
-test('[A4 A6] a resolved poster stays with an unstarted clip on departure, cancelled drag and return', async t => {
+test('[A4 A6] a resolved poster stays with an unstarted clip on departure, cancelled drag and return',
+  t => checkPosterReturn(t, false))
+
+test('[A4 A6] a visible error cover survives departure and return after playback has started',
+  t => checkPosterReturn(t, true))
+
+async function checkPosterReturn(t, afterError) {
   const clip = redgifsClip('colors')
   delete clip.data.thumbnail
   const poster = 'https://images.example/blue.svg'
@@ -2030,15 +2036,26 @@ test('[A4 A6] a resolved poster stays with an unstarted clip on departure, cance
   })
   const gate = Promise.withResolvers()
   t.after(() => gate.resolve())
+  let allowPlayback = afterError
   await page.route('**/colors.mp4', async route => {
-    await gate.promise
+    if (!allowPlayback) await gate.promise
     await route.fulfill({ path: 'tests/browser/white.mp4', contentType: 'video/mp4' })
   })
   await open()
   await page.locator('#card-0 .img').tap()
+  const blue = { x: 80, y: 422, rgb: [0, 0, 255] }
+  if (afterError) {
+    await page.waitForFunction(() => {
+      const video = document.querySelector('.player video')
+      return video && !video.paused && video.currentTime > 0.12 && !document.querySelector('.loading-poster, .img-wrap.covering')
+    })
+    await checkPixels(page, [{ ...blue, rgb: [255, 255, 255] }])
+    allowPlayback = false
+    await page.locator('.player video').dispatchEvent('error')
+    await page.waitForSelector('.detail-error[role="alert"]')
+  }
   await page.waitForSelector('.loading-poster.painted')
   await page.emulateMedia({ reducedMotion: 'no-preference' })
-  const blue = { x: 80, y: 422, rgb: [0, 0, 255] }
   await checkPixels(page, [blue])
   await page.evaluate(() => {
     const old = document.querySelector('.loading-poster')
@@ -2073,7 +2090,7 @@ test('[A4 A6] a resolved poster stays with an unstarted clip on departure, cance
   await checkPixels(page, [{ ...blue, rgb: [255, 255, 255] }])
   assert.equal(lookups, 1)
   assert.equal(calls.length, 1)
-})
+}
 
 test('a Redgifs swipe preloads the next resolved file and promotes it without a second transfer', async t => {
   const { page, open } = await fixture(t, () => [redgifsClip('firstgif'), redgifsClip('whitegif'), ...rows(40)], true)
