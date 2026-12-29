@@ -12,6 +12,9 @@ function fixture(t) {
   t.after(() => rmSync(cwd, { recursive: true, force: true }))
   const env = { HOME: cwd, PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: '1', GITHUB_STEP_SUMMARY: join(cwd, 'summary.md') }
   const git = (...args) => execFileSync('git', args, { cwd, env, stdio: 'pipe' })
+  // The outer workflow's MATRIX_BASE belongs to a different Git repository.
+  const recommend = (...args) => execFileSync(process.execPath,
+    [resolve('scripts/check-scenes.mjs'), '--changed', ...args], { cwd, env, encoding: 'utf8' })
   const write = (path, source) => writeFileSync(join(cwd, path), source)
   const commit = () => {
     git('add', '.')
@@ -26,7 +29,7 @@ function fixture(t) {
   }
   git('init', '-q')
   for (const dir of ['tests', 'docs', 'src', 'scripts']) mkdirSync(join(cwd, dir))
-  return { git, write, commit, check, cwd }
+  return { git, write, commit, check, recommend, cwd, env }
 }
 
 test('standards compares the work tree to a commit, including staged and new tests, without blocking review', t => {
@@ -103,18 +106,18 @@ test('moving a test beyond the runner globs, editing deploy checks and zoom budg
 })
 
 test('invalid arguments and missing revisions fail the check', t => {
-  const { cwd, write, commit } = fixture(t)
+  const { cwd, env, write, commit } = fixture(t)
   write('README.md', 'fixture')
   commit()
   for (const args of [['--base'], ['--base', 'missing'], ['--base', '--help'], ['--unknown']]) {
-    const { status, stderr } = spawnSync(process.execPath, [script, ...args], { cwd, encoding: 'utf8' })
+    const { status, stderr } = spawnSync(process.execPath, [script, ...args], { cwd, env, encoding: 'utf8' })
     assert.equal(status, 1)
     assert.match(stderr, /验收标准检查失败/)
   }
 })
 
 test('a local restore cannot hide a staged assertion change or test deletion', t => {
-  const { cwd, write, git, commit, check } = fixture(t)
+  const { write, git, commit, check, recommend } = fixture(t)
   const original = "test('[A7] paging', () => assert.equal(n, 3))"
   write('tests/page.test.mjs', original)
   write('tests/deleted.test.mjs', "test('other', () => {})")
@@ -129,7 +132,8 @@ test('a local restore cannot hide a staged assertion change or test deletion', t
   assert.match(report, /断言.*page\.test/)
   assert.match(report, /测试删除.*deleted\.test/)
   assert.doesNotMatch(report, /场景标签移除/)
-  const changed = execFileSync(process.execPath, [resolve('scripts/check-scenes.mjs'), '--changed'], { cwd, encoding: 'utf8' })
+  const changed = recommend()
+  assert.match(changed, /相对 HEAD 的改动/)
   assert.match(changed, /暂存区/)
   assert.match(changed, /page\.test/)
   assert.match(changed, /deleted\.test/)
@@ -167,7 +171,7 @@ test('browser checks include pixels and observable conditions but ignore changes
 })
 
 test('recommendations and standards use the task start across commits, with explicit overrides', t => {
-  const { cwd, git, write, commit, check } = fixture(t)
+  const { cwd, git, write, commit, check, recommend } = fixture(t)
   write('.gitignore', '/summary.md\n/reports/\n')
   write('README.md', 'initial')
   commit()
@@ -178,8 +182,6 @@ test('recommendations and standards use the task start across commits, with expl
   write('reports/handoff.json', JSON.stringify({ base, tasks: [{ name: '交互' }] }))
   assert.match(check(), /产品行为.*UX\.md/)
   assert.doesNotMatch(check('--base', 'HEAD'), /产品行为.*UX\.md/)
-  const recommend = (...args) => execFileSync(process.execPath,
-    [resolve('scripts/check-scenes.mjs'), '--changed', ...args], { cwd, env: { ...process.env, MATRIX_BASE: '' }, encoding: 'utf8' })
   assert.match(recommend(), /check:index/)
   assert.doesNotMatch(recommend('--base', 'HEAD'), /check:index/)
 })

@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { test } from 'node:test'
+import { stripVTControlCharacters } from 'node:util'
 import { browserCases, criticalTracker, plan, recommend, testTitles, units } from '../scripts/scenes.mjs'
 
 test('scene prefixes allow adjoining titles and leave unrelated brackets alone', t => {
@@ -153,8 +154,8 @@ test('the runner distinguishes a passing parameter from skipped and unexecuted c
     writeFileSync(join(cwd, file), source)
   }
   // Exercise the real CLI and Node event stream without building or opening browsers.
-  const cli = (...args) => spawnSync(process.execPath, [resolve('scripts/check-scenes.mjs'), 'A1', ...args], {
-    cwd, encoding: 'utf8', env: { ...process.env, NODE_TEST_CONTEXT: undefined }
+  const cli = (args = [], color = '0') => spawnSync(process.execPath, [resolve('scripts/check-scenes.mjs'), 'A1', ...args], {
+    cwd, encoding: 'utf8', env: { ...process.env, NODE_TEST_CONTEXT: undefined, NO_COLOR: undefined, FORCE_COLOR: color }
   })
   write('scripts/build.mjs', '')
   for (const name of units.A1) write('tests/' + name + '.test.mjs', '')
@@ -168,12 +169,15 @@ test('the runner distinguishes a passing parameter from skipped and unexecuted c
       'for (const skip of ' + JSON.stringify(values) + ") test('[A1 A8] old automatic defaults give way to Best and Today ' + skip, { skip }, () => {})")
   }
   sorting([true, false])
-  const list = cli('--list')
+  const list = cli(['--list'])
   assert.equal(list.status, 0, list.stderr)
   assert.match(list.stdout, /chromium.*old automatic defaults/)
-  const passed = cli()
-  assert.equal(passed.status, 0, passed.stdout + passed.stderr)
-  assert.match(passed.stdout, /通过 1.*跳过 1/)
+  // A terminal can color individual counts even when the CLI is piped.
+  for (const color of ['0', '1']) {
+    const passed = cli([], color)
+    assert.equal(passed.status, 0, passed.stdout + passed.stderr)
+    assert.match(stripVTControlCharacters(passed.stdout), /关键用例通过.*old automatic defaults.*通过 1 失败 0 跳过 1$/m)
+  }
   sorting([true])
   const skipped = cli()
   assert.equal(skipped.status, 1)
