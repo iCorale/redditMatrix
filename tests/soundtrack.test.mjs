@@ -276,6 +276,16 @@ test('a ready processor with a blocked context still uses native fallback', asyn
   assert.equal(video.audioTracks[0].enabled, true)
   assert.equal(video.playbackRate, 2)
   assert.equal(events.at(-1).reason, '音频未运行')
+  ctx.state = 'running'
+  ctx.dispatchEvent(new Event('statechange'))
+  assert.equal(video.muted, false)
+  assert.equal(events.some(event => event.type === 'takeover'), false)
+  track.set(1.5)
+  t.mock.timers.tick(100)
+  assert.equal(video.playbackRate, 1.5)
+  assert.equal(video.muted, true)
+  assert.equal(video.audioTracks[0].enabled, false)
+  assert.equal(events.filter(event => event.type === 'takeover').length, 1)
 })
 
 test('enabling sound with a late response from the same URL cannot revive an abandoned request', async t => {

@@ -46,6 +46,7 @@ test('standards compares the work tree to a commit, including staged and new tes
   write('tests/three.test.mjs', "test('three', t => t.todo('later'))")
   write('src/grid.ts', 'export const MAX_PIXELS = 10')
   write('scripts/size-baseline.json', '{}')
+  write('scripts/failures.mjs', 'export default null')
   const report = check()
   assert.match(report, /测试删除.*old\.test/)
   assert.match(report, /测试删除.*moved\.test/)
@@ -55,6 +56,7 @@ test('standards compares the work tree to a commit, including staged and new tes
   assert.match(report, /skip.*three\.test/)
   assert.doesNotMatch(report, /^::error::|docs\/UX/m)
   assert.match(report, /预算.*size-baseline/)
+  assert.match(report, /检查流程.*failures/)
   assert.match(report, /预算.*grid\.ts/)
   assert.match(report, /独立复核/)
   assert.match(check('--base', 'HEAD^'), /产品行为.*UX\.md/)
@@ -162,4 +164,22 @@ test('browser checks include pixels and observable conditions but ignore changes
     assert.match(report, new RegExp('浏览器验证条件.*' + name + '\\.test'))
   }
   assert.doesNotMatch(report, /delay\.test/)
+})
+
+test('recommendations and standards use the task start across commits, with explicit overrides', t => {
+  const { cwd, git, write, commit, check } = fixture(t)
+  write('.gitignore', '/summary.md\n/reports/\n')
+  write('README.md', 'initial')
+  commit()
+  const base = git('rev-parse', 'HEAD').toString().trim()
+  write('docs/UX.md', 'changed in the task')
+  commit()
+  mkdirSync(join(cwd, 'reports'))
+  write('reports/handoff.json', JSON.stringify({ base, tasks: [{ name: '交互' }] }))
+  assert.match(check(), /产品行为.*UX\.md/)
+  assert.doesNotMatch(check('--base', 'HEAD'), /产品行为.*UX\.md/)
+  const recommend = (...args) => execFileSync(process.execPath,
+    [resolve('scripts/check-scenes.mjs'), '--changed', ...args], { cwd, env: { ...process.env, MATRIX_BASE: '' }, encoding: 'utf8' })
+  assert.match(recommend(), /check:index/)
+  assert.doesNotMatch(recommend('--base', 'HEAD'), /check:index/)
 })

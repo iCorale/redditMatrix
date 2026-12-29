@@ -4,9 +4,15 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { test } from 'node:test'
+import { browserCases, units } from '../scripts/scenes.mjs'
 import { checkHandoff } from '../scripts/check-handoff.mjs'
 
 const platform = { skip: process.platform === 'win32' }
+
+function handoff(cwd, ...args) {
+  return spawnSync(process.execPath, [resolve('scripts/check-handoff.mjs'), ...args],
+    { cwd, encoding: 'utf8', env: { PATH: process.env.PATH } })
+}
 
 function workspace(t) {
   const cwd = mkdtempSync(join(tmpdir(), 'matrix-review-test-'))
@@ -38,6 +44,10 @@ if [ "$2" = validate ]; then
     replace) DURING=cancel node "$CLI" || exit 0 ;;
     cancel) kill -TERM $$ ;;
   esac
+fi
+if [ "$2" = test:coverage ] && [ -f tests/partial.test.mjs ]; then node --test tests/partial.test.mjs; fi
+if [ "$2" = test:chromium ] && [ -f tests/browser/listing.test.mjs ]; then
+  MATRIX_BROWSER=chromium node --test tests/browser/listing.test.mjs
 fi
 if [ "$2" = build ]; then touch "$3/built"; fi
 if [ "$2" = report:ux ] && [ -f "$MATRIX_TEST_BUILD/built" ]; then
@@ -113,6 +123,10 @@ test('handoff requires all declared tasks, the same content and an independent r
   const tasks = ['导航', '搜索'].map(name => ({ name, status: 'passed', evidence: 'main and reverse' }))
   save({ tasks })
   const { report } = review('')
+  assert.throws(verify, /导航.*输入/)
+  const bindings = () => JSON.parse(handoff(cwd, '--status').stdout).tasks
+  for (const [index, task] of tasks.entries()) task.input = bindings()[index].input
+  save({ tasks })
   assert.throws(verify, /独立复核/)
   const independent = { status: 'passed', input: signature(report), evidence: 'another reviewer' }
   const completed = { tasks, independent }
@@ -137,7 +151,19 @@ test('handoff requires all declared tasks, the same content and an independent r
   independent.input = signature(review('').report)
   assert.throws(verify, /独立复核记录/)
   save(completed)
+  assert.throws(verify, /导航.*输入/)
+  const current = bindings()
+  tasks[0].input = current[0].input
+  tasks[1].reuse = { from: tasks[1].input, input: current[1].input, reason: '  ' }
+  save(completed)
+  assert.throws(verify, /搜索.*沿用/)
+  tasks[1].reuse.reason = '复核新文件只涉及导航，搜索撤销路径和依赖未变'
+  save(completed)
   verify()
+  // A late result must not inherit the justification for a different source version.
+  save({ tasks: [tasks[0], { ...tasks[1], input: 'f'.repeat(64), evidence: '旧要求' }], independent })
+  assert.throws(verify, /搜索.*沿用/)
+  save(completed)
   // Staging and then committing identical bytes must preserve a valid review.
   git('add', 'src/new.ts')
   verify()
@@ -178,4 +204,100 @@ test('a slower review cannot replace a newer interrupted run', platform, t => {
   assert.equal(result.status, 1, result.stderr)
   assert.match(read('reports/review.md'), /^## Reddit Matrix · 审查未结束/)
   assert.doesNotMatch(read('summary.md'), /自动检查通过/)
+})
+
+test('task start survives interruption, committed edits and late evidence for a previous requirement', platform, t => {
+  const { cwd, git, read, invoke } = workspace(t)
+  const file = 'reports/handoff.json'
+  const save = data => writeFileSync(join(cwd, file), JSON.stringify(data))
+  const status = () => JSON.parse(handoff(cwd, '--status').stdout)
+  writeFileSync(join(cwd, 'README.md'), 'existing')
+  git('add', 'README.md')
+  writeFileSync(join(cwd, 'extra.md'), 'untracked')
+  assert.equal(handoff(cwd, '--init', '快速返回', '导航', '搜索').status, 0)
+  const plan = JSON.parse(read(file))
+  assert.equal(plan.base, git('rev-parse', 'HEAD').toString().trim())
+  assert.ok(plan.original['README.md'] && plan.original['extra.md'])
+  assert.equal(handoff(cwd, '--init', '覆盖旧任务', '提交').status, 1)
+  assert.deepEqual(JSON.parse(read(file)), plan)
+  assert.equal(status().tasks.every(task => task.state === 'pending'), true)
+  git('commit', '-qm', 'existing files')
+  writeFileSync(join(cwd, 'README.md'), 'another change')
+  assert.equal(status().original['README.md'], 'changed')
+  assert.equal(status().original['extra.md'], 'same')
+  assert.equal(invoke({ GITHUB_ACTIONS: '', MATRIX_BASE: '' }).status, 0)
+  assert.ok(read('steps').includes('--base ' + plan.base))
+  assert.equal(invoke({ GITHUB_ACTIONS: '', MATRIX_BASE: 'HEAD' }).status, 1)
+  assert.doesNotMatch(read('reports/review.md'), /核验输入 /)
+  for (const task of plan.tasks) task.revision = 1
+  save(plan)
+  const previous = status()
+  plan.goal = '返回结果时保留搜索词'
+  plan.revision++
+  plan.tasks[1].revision++
+  for (const [i, task] of plan.tasks.entries()) {
+    Object.assign(task, { input: previous.tasks[i].input, status: 'passed', evidence: '先前的验收' })
+  }
+  save(plan)
+  const next = status()
+  assert.notEqual(previous.input, next.input)
+  assert.deepEqual(next.tasks.map(task => task.state), ['passed', 'stale'])
+  assert.equal(next.review, 'stale')
+  assert.equal(next.independent, 'pending')
+})
+
+test('parser tasks require an actual passing suite and bind the script contents', platform, t => {
+  const { cwd, invoke, read } = workspace(t)
+  mkdirSync(join(cwd, 'tests'))
+  const parser = join(cwd, 'external.js')
+  const suite = join(cwd, 'tests/partial.test.mjs')
+  const { status } = handoff(cwd, '--init', '解析器', '列表')
+  assert.equal(status, 0)
+  const plan = JSON.parse(read('reports/handoff.json'))
+  plan.tasks[0].requiresParser = true
+  writeFileSync(join(cwd, 'reports/handoff.json'), JSON.stringify(plan))
+  assert.equal(invoke().status, 1)
+  assert.match(read('reports/review.md'), /MATRIX_PARSER/)
+  assert.doesNotMatch(read('reports/review.md'), /核验输入 /)
+  const run = () => invoke({ MATRIX_PARSER: parser })
+  writeFileSync(parser, 'version one')
+  assert.equal(run().status, 1) // No tests discovered
+  writeFileSync(suite, "import { test } from 'node:test'\ntest('works', () => {})\ntest.skip('not run', () => {})")
+  assert.equal(run().status, 1)
+  assert.match(read('reports/review.md'), /解析器.*通过 1.*跳过 1/)
+  writeFileSync(suite, "import { test } from 'node:test'\ntest('works', () => {})")
+  assert.equal(run().status, 0)
+  const report = read('reports/review.md')
+  assert.match(report, /解析器.*[a-f0-9]{64}.*通过 1.*跳过 0/)
+  const original = report.match(/核验输入 .([a-f0-9]{64})/)[1]
+  writeFileSync(parser, 'version two')
+  assert.equal(run().status, 0)
+  assert.ok(!read('reports/review.md').includes(original))
+})
+
+test('a full review checks actual critical results for the requested scenes on their assigned engines', platform, t => {
+  const { cwd, read, invoke } = workspace(t)
+  mkdirSync(join(cwd, 'tests/browser'), { recursive: true })
+  for (const file of new Set(browserCases().map(item => item.file))) writeFileSync(join(cwd, file), '')
+  for (const name of units.A8) writeFileSync(join(cwd, 'tests/' + name + '.test.mjs'), '')
+  assert.equal(handoff(cwd, '--init', '旧设置', '排序').status, 0)
+  const plan = JSON.parse(read('reports/handoff.json'))
+  plan.scenes = ['A8']
+  writeFileSync(join(cwd, 'reports/handoff.json'), JSON.stringify(plan))
+  function review(values) {
+    writeFileSync(join(cwd, 'tests/browser/listing.test.mjs'),
+      "import { test } from 'node:test'\ntest('[A8] other', () => {})\n" +
+      'for (const skip of ' + JSON.stringify(values) + ") test('[A1 A8] old automatic defaults give way to ' + skip, { skip }, () => {})")
+    return invoke()
+  }
+  for (const values of [[], [true]]) {
+    assert.equal(review(values).status, 1)
+    assert.match(read('reports/review.md'), /chromium.*D08.*通过 0/)
+    assert.match(read('reports/review.md'), /关键用例.*D08.*(?:未运行|全部跳过)/)
+    assert.doesNotMatch(read('reports/review.md'), /核验输入 /)
+  }
+  const ok = review([false, true])
+  assert.equal(ok.status, 0, ok.stderr)
+  assert.match(read('reports/review.md'), /chromium.*D08.*通过 1.*跳过 1/)
+  assert.match(read('reports/review.md'), /核验输入 /)
 })

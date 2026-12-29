@@ -1,5 +1,5 @@
 import { existsSync, readFileSync } from 'node:fs'
-import { matchesGlob } from 'node:path'
+import { matchesGlob, resolve } from 'node:path'
 import ts from 'typescript'
 import pkg from '../package.json' with { type: 'json' }
 
@@ -55,28 +55,72 @@ export function testTitles(file) {
 export function browserCases() {
   const cases = []
   for (const [file, engine] of engines) {
-    for (const { tags, name } of testTitles(file)) if (tags.length) cases.push({ engine, file, tags, name })
+    for (const { tags, name } of testTitles(file)) cases.push({ engine, file, tags, name })
   }
   return cases
+}
+
+// Only cross-module regressions that must actually run in the selected scenes.
+// Check the package's engine assignment, not just the existence of a matching title.
+const critical = [
+  ['A1 A8', 'chromium', 'listing', 'old automatic defaults give way', 'D08 忽略旧自动默认值，保留手动排序'],
+  ['A1 A3', 'webkit', 'navigation', 'a late refresh cannot interrupt the first viewer import', 'D15 迟到的刷新不能打断首次开图'],
+  ['A2 A7', 'chromium', 'interactions', 'UX short local jumps', 'D04 短列表往返两端不多取一页'],
+  ['A4 A7', 'webkit', 'portable', 'a pending page shows the lightbox spinner', 'D03 仅末帖等待时转圈，失败后停止'],
+  ['A4 A7', 'webkit', 'portable', 'touch gallery never retries a failed page', 'D03、D05 横滑不重试，上滑沿用原游标重试一次'],
+  ['A4 A6', 'webkit', 'portable', 'a visible error cover survives departure', 'D13 播放出错后拖走再返回，保留离场封面']
+]
+
+function validateScene(id) {
+  if (!Object.hasOwn(units, id)) throw Error('未知场景 ' + id + '，请选择 A1–A8')
 }
 
 export function plan(ids, cases = browserCases()) {
   if (!ids.length) throw Error('用法 pnpm run check:scene A1 [A2 … A8] [--list]')
   const files = new Set()
   for (const id of ids) {
-    if (!Object.hasOwn(units, id)) throw Error('未知场景 ' + id + '，请选择 A1–A8')
+    validateScene(id)
     if (!cases.some(item => item.tags.includes(id))) throw Error(id + ' 未匹配浏览器用例')
     for (const file of units[id].map(unitPath)) {
       if (!existsSync(file)) throw Error(id + ' 缺少单元测试 ' + file)
       files.add(file)
     }
   }
+  const required = new Map()
+  for (const [labels, engine, suite, prefix, behavior] of critical) {
+    const tags = labels.split(' ')
+    if (!tags.some(id => ids.includes(id))) continue
+    const file = 'tests/browser/' + suite + '.test.mjs'
+    const label = file + ' · [' + labels + '] ' + prefix
+    const matches = cases.filter(item => item.file === file && item.name.startsWith(prefix))
+    if (!matches.length) throw Error('缺少关键用例 ' + label)
+    if (matches.length > 1) throw Error('关键用例前缀有歧义 ' + label)
+    const [item] = matches
+    if (item.engine !== engine) throw Error('关键用例内核应为 ' + engine + ' · ' + label)
+    if (!tags.every(id => item.tags.includes(id))) throw Error('关键用例标签不全 ' + label)
+    required.set(item, behavior)
+  }
   const selected = cases.filter(item => item.tags.some(id => ids.includes(id)))
+    .map(item => required.has(item) ? { ...item, required: required.get(item) } : item)
   return {
     node: [...files],
     webkit: selected.filter(item => item.engine === 'webkit'),
     chromium: selected.filter(item => item.engine === 'chromium')
   }
+}
+
+// One engine per tracker. Use the same file/title prefixes as --list. A template
+// can yield many events, and another file can contain the same title.
+export function criticalTracker(cases) {
+  const patterns = cases.map(item => new RegExp('^\\[' + item.tags.join(' ') + '\\]\\s*' + RegExp.escape(item.name)))
+  const required = cases.flatMap((item, i) => item.required
+    ? [{ item, pattern: patterns[i], passed: 0, skipped: 0, failed: 0 }] : [])
+  function record(result, status) {
+    for (const row of required) {
+      if (resolve(row.item.file) === result.file && row.pattern.test(result.name)) row[status]++
+    }
+  }
+  return { patterns, required, record }
 }
 
 // Hints only. Changes outside known areas must stay visible to the reviewer.
@@ -116,8 +160,12 @@ const areas = [
   ['A8', 'utils/{history,navigation.svelte}.ts', 'store/visits.ts', 'assets/sw.js']
 ]
 
-export function recommend(paths) {
-  const ids = new Set()
+export function recommend(paths, intent = [], handoff = []) {
+  const ids = new Set([...intent, ...handoff])
+  for (const id of ids) validateScene(id)
+  const reasons = []
+  if (intent.length) reasons.push('用户指定 → ' + [...new Set(intent)].join(' '))
+  if (handoff.length) reasons.push('交接记录 → ' + [...new Set(handoff)].join(' '))
   const tests = []
   const review = []
   for (const path of paths) {
@@ -129,8 +177,10 @@ export function recommend(paths) {
     }
     const matches = areas.filter(([, ...patterns]) => patterns.some(pattern =>
       matchesGlob(path, pattern.startsWith('tools/') || pattern.startsWith('assets/') ? pattern : 'src/' + pattern)))
-    for (const [labels] of matches) for (const id of labels.split(' ')) ids.add(id)
-    if (!matches.length) review.push(path)
+    const related = new Set(matches.flatMap(([labels]) => labels.split(' ')))
+    for (const id of related) ids.add(id)
+    if (related.size) reasons.push(path + ' → ' + [...related].sort().join(' '))
+    else review.push(path)
   }
-  return { ids: [...ids].sort(), tests, review: review.length > 0, other: review }
+  return { ids: [...ids].sort(), reasons, tests, review: review.length > 0, other: review }
 }

@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { test } from 'node:test'
-import { browserCases, plan, recommend, testTitles, units } from '../scripts/scenes.mjs'
+import { browserCases, criticalTracker, plan, recommend, testTitles, units } from '../scripts/scenes.mjs'
 
 test('scene prefixes allow adjoining titles and leave unrelated brackets alone', t => {
   const dir = mkdtempSync(join(tmpdir(), 'matrix-titles-'))
@@ -36,6 +36,48 @@ test('every scene selects real unit and browser tests, shared cases run once in 
   assert.throws(() => plan(['A7', 'A1'], cases.filter(item => !item.tags.includes('A7'))), /A7/)
 })
 
+test('critical browser cases are reachable from the code that owns each behavior', () => {
+  const cases = browserCases()
+  for (const [path, engine, file, prefix] of [
+    ['store/ordering.svelte.ts', 'chromium', 'listing', 'old automatic defaults'],
+    ['components/Lightbox.svelte', 'webkit', 'portable', 'a pending page shows the lightbox spinner'],
+    ['components/lightbox/session.svelte.ts', 'webkit', 'navigation', 'a late refresh cannot interrupt the first viewer import'],
+    ['store/listing.svelte.ts', 'webkit', 'navigation', 'a late refresh cannot interrupt the first viewer import'],
+    ['store/jump.svelte.ts', 'chromium', 'interactions', 'UX short local jumps'],
+    ['utils/viewer/posts.ts', 'webkit', 'portable', 'touch gallery never retries'],
+    ['utils/feed/paging.ts', 'webkit', 'portable', 'touch gallery never retries'],
+    ['components/lightbox/videoStage.svelte.ts', 'webkit', 'portable', 'a visible error cover survives']
+  ]) {
+    const selected = plan(recommend(['src/' + path]).ids, cases)[engine]
+    const matched = selected.filter(item => item.file === 'tests/browser/' + file + '.test.mjs' && item.name.startsWith(prefix))
+    assert.equal(matched.length, 1, path)
+    assert.ok(matched[0].required, path)
+  }
+})
+
+test('a missing, ambiguous, mistagged or reassigned critical case fails its scene only', () => {
+  const cases = browserCases()
+  const spinner = cases.find(item => item.name.startsWith('a pending page shows the lightbox spinner'))
+  const rest = cases.filter(item => item !== spinner)
+  assert.throws(() => plan(['A4'], rest), /缺少.*spinner/)
+  assert.throws(() => plan(['A4'], [...cases, { ...spinner, name: spinner.name + ' again' }]), /歧义.*spinner/)
+  assert.throws(() => plan(['A4'], [...rest, { ...spinner, tags: ['A7'] }]), /标签.*spinner/)
+  assert.throws(() => plan(['A4'], [...rest, { ...spinner, engine: 'chromium' }]), /内核.*spinner/)
+  assert.doesNotThrow(() => plan(['A5'], rest))
+})
+
+test('a passing title in another file cannot mask a failed critical case', () => {
+  const item = { file: 'tests/browser/portable.test.mjs', name: 'retry (once) + ', tags: ['A7'], required: true }
+  const { patterns, required, record } = criticalTracker([item])
+  const result = { file: resolve(item.file), name: '[A7] retry (once) + touch' }
+  assert.ok(patterns[0].test(result.name))
+  record({ ...result, file: resolve('tests/browser/web.test.mjs') }, 'passed')
+  record({ ...result, name: '[A7] retry once' }, 'passed')
+  record(result, 'failed')
+  assert.equal(required[0].passed, 0)
+  assert.equal(required[0].failed, 1)
+})
+
 test('changed paths suggest all relevant scenes or a visible fallback, including unknown modules', () => {
   assert.deepEqual(recommend(['src/utils/feed/retry.ts']).ids, ['A7'])
   assert.deepEqual(recommend(['src/store/listing.svelte.ts', 'src/utils/feed/model.ts']).ids, ['A1', 'A2', 'A4', 'A7'])
@@ -49,6 +91,11 @@ test('changed paths suggest all relevant scenes or a visible fallback, including
   assert.deepEqual(fix.ids, ['A7'])
   assert.equal(fix.review, false)
   assert.deepEqual(fix.tests, ['node · tests/state.test.mjs', 'webkit · tests/browser/portable.test.mjs'])
+  const merged = recommend(['src/store/ordering.svelte.ts', 'src/unknown.ts'], ['A7', 'A4', 'A4'])
+  assert.deepEqual(merged.ids, ['A1', 'A4', 'A7'])
+  assert.deepEqual(merged.reasons, ['用户指定 → A7 A4', 'src/store/ordering.svelte.ts → A1'])
+  assert.deepEqual(merged.other, ['src/unknown.ts'])
+  assert.throws(() => recommend([], ['A9']), /未知场景/)
 })
 
 test('the CLI lists matched names without starting browsers and rejects empty or partly invalid requests', () => {
@@ -59,9 +106,75 @@ test('the CLI lists matched names without starting browsers and rejects empty or
   assert.equal(list.status, 0, list.stderr)
   assert.match(list.stdout, /chromium.*listing.test.mjs/)
   assert.match(list.stdout, /webkit.*touch gallery never retries/)
-  for (const args of [[], ['A4', 'A9'], ['--changed', '--base', 'missing-ref']]) {
+  for (const args of [[], ['A4', 'A9'], ['--changed', 'A9'], ['--changed', '--base', 'missing-ref']]) {
     assert.equal(cli(...args).status, 1)
   }
+})
+
+test('recommendations merge handoff scenes, explicit intent and changed paths in an isolated checkout', t => {
+  const cwd = mkdtempSync(join(tmpdir(), 'matrix-scene-changes-'))
+  t.after(() => rmSync(cwd, { recursive: true, force: true }))
+  const env = { HOME: cwd, PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: '1' }
+  const run = (bin, ...args) => execFileSync(bin, args, { cwd, env, encoding: 'utf8' })
+  const cli = (...args) => run(process.execPath, resolve('scripts/check-scenes.mjs'), '--changed', ...args)
+  run('git', 'init', '-q')
+  writeFileSync(join(cwd, '.gitignore'), 'reports\ntests\ntools\n')
+  run('git', 'add', '.gitignore')
+  run('git', '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'fixture')
+  for (const name of ['tests', 'tools']) symlinkSync(resolve(name), join(cwd, name), 'junction')
+  mkdirSync(join(cwd, 'reports'))
+  writeFileSync(join(cwd, 'reports/handoff.json'), JSON.stringify({ scenes: ['A2', 'A7'], tasks: [{ name: '跳跃' }] }))
+  const clean = cli()
+  assert.match(clean, /改动共 0 个路径/)
+  assert.match(clean, /pnpm run check:scene A2 A7\n/)
+  mkdirSync(join(cwd, 'src/store'), { recursive: true })
+  writeFileSync(join(cwd, 'src/store/ordering.svelte.ts'), '')
+  const changed = cli('A4', '--base', 'HEAD', 'A7')
+  assert.match(changed, /指定.*A4.*A7/)
+  assert.match(changed, /交接.*A2.*A7/)
+  assert.match(changed, /ordering.svelte.ts.*A1/)
+  assert.match(changed, /pnpm run check:scene A1 A2 A4 A7\n/)
+  assert.match(changed, /docs\/ACCEPTANCE.md#任务索引/)
+  assert.match(changed, /D03.*末帖/)
+  assert.match(changed, /webkit.*portable.test.mjs.*a pending page shows the lightbox spinner/)
+  assert.match(changed, /pnpm run check:standards --base HEAD/)
+})
+
+test('the runner distinguishes a passing parameter from skipped and unexecuted critical cases', t => {
+  const cwd = mkdtempSync(join(tmpdir(), 'matrix-scene-run-'))
+  t.after(() => rmSync(cwd, { recursive: true, force: true }))
+  const write = (file, source) => {
+    mkdirSync(join(cwd, dirname(file)), { recursive: true })
+    writeFileSync(join(cwd, file), source)
+  }
+  // Exercise the real CLI and Node event stream without building or opening browsers.
+  const cli = (...args) => spawnSync(process.execPath, [resolve('scripts/check-scenes.mjs'), 'A1', ...args], {
+    cwd, encoding: 'utf8', env: { ...process.env, NODE_TEST_CONTEXT: undefined }
+  })
+  write('scripts/build.mjs', '')
+  for (const name of units.A1) write('tests/' + name + '.test.mjs', '')
+  for (const file of new Set(browserCases().map(item => item.file))) write(file, '')
+  const setup = "import { test } from 'node:test'\ntest('[A1] other', () => {})\n"
+  write('tests/browser/navigation.test.mjs', setup + "test('[A1 A3] a late refresh cannot interrupt the first viewer import', () => {})")
+  function sorting(values) {
+    write('tests/browser/listing.test.mjs', setup +
+      'for (const skip of ' + JSON.stringify(values) + ") test('[A1 A8] old automatic defaults give way to Best and Today ' + skip, { skip }, () => {})")
+  }
+  sorting([true, false])
+  const list = cli('--list')
+  assert.equal(list.status, 0, list.stderr)
+  assert.match(list.stdout, /chromium.*old automatic defaults/)
+  const passed = cli()
+  assert.equal(passed.status, 0, passed.stdout + passed.stderr)
+  assert.match(passed.stdout, /通过 1.*跳过 1/)
+  sorting([true])
+  const skipped = cli()
+  assert.equal(skipped.status, 1)
+  assert.match(skipped.stdout, /全部跳过.*old automatic defaults/)
+  sorting([])
+  const absent = cli()
+  assert.equal(absent.status, 1)
+  assert.match(absent.stdout, /未运行.*old automatic defaults/)
 })
 
 test('lightbox modules recommend their interaction and lifecycle scenarios', () => {

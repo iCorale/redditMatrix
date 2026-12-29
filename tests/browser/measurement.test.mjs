@@ -1625,6 +1625,14 @@ test('[A1 A6] deep sound readings match the real output and restart when the sam
   const { page, brief, down, copy } = await measured(t, videoFeed)
   const independent = process.env.MATRIX_BROWSER === 'webkit' && process.platform !== 'linux'
   await page.route('**/tone.mp4', serveTone)
+  if (independent) await page.addInitScript(() => {
+    window.AudioContext = class extends AudioContext {
+      constructor(...args) {
+        super(...args)
+        window.soundContext = this
+      }
+    }
+  })
   await enableDeep(page)
   await page.locator('#card-0 .img').tap()
   await brief.tap()
@@ -1639,13 +1647,19 @@ test('[A1 A6] deep sound readings match the real output and restart when the sam
     const native = await copy()
     assert.match(native, /请求静音→开声 · 原生静音关 · 输出原生/)
     assert.doesNotMatch(native, /输出原生.* · 接管 \d+/)
+    if (independent) {
+      // Decoding can finish while WebKit is still resuming the audio clock.
+      // Changing speed during suspension correctly keeps native audio.
+      const at = await page.evaluate(() => window.soundContext.currentTime)
+      await page.waitForFunction(time => window.soundContext.state === 'running' && window.soundContext.currentTime > time, at)
+    }
     await page.getByLabel('播放速度').selectOption({ label: speed + '×' })
     await page.waitForFunction(speed => document.querySelector('.player video')?.playbackRate === speed, speed)
     const state = await video.evaluate(v => ({ muted: v.muted, enabled: v.audioTracks?.[0]?.enabled }))
     const text = await copy()
     assert.ok(text.includes('目标 1×→' + speed + '× · 实际 ' + speed + '×'))
     if (independent) {
-      assert.deepEqual(state, { muted: true, enabled: false })
+      assert.deepEqual(state, { muted: true, enabled: false }, text)
       const timing = text.match(/输出独立音轨 · 准备 (\d+) · 已备 (\d+) · 接管 (\d+)/)
       assert.ok(timing, text)
       const [prepare, ready, takeover] = timing.slice(1).map(Number)

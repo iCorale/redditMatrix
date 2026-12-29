@@ -10,7 +10,8 @@ type Demand = {
   window: MediaWindow
   active: boolean
   photoAvailable: boolean
-  ready: boolean
+  // Allows observing the foreground buffer before the first frame is visible.
+  decoded: boolean
   failed: boolean
   player?: HTMLVideoElement
   playback?: Playback
@@ -65,7 +66,7 @@ export function createMediaScheduler(show: (frame?: ClipFrame) => void, resolved
 
   function updateIdle() {
     const next = current?.window.ahead
-    const available = !!current?.ready && current.settled && !current.failed &&
+    const available = !!current?.decoded && current.settled && !current.failed &&
       (buffer === undefined || buffer === 'healthy') && (!next || next.id === photoId || next.id === clipId)
     if (idle === available) return
     idle = available
@@ -98,10 +99,10 @@ export function createMediaScheduler(show: (frame?: ClipFrame) => void, resolved
 
   function schedule() {
     if (!current) return
-    const { window, ready, failed, swipe, dragging, sound, unplayable } = current
+    const { window, decoded, failed, swipe, dragging, sound, unplayable } = current
     const { ahead, videos, photos, travel, catalog, index } = window
     const [first, second] = videos
-    const pending = window.current?.embedUrl && !unplayable && !ready && !failed
+    const pending = window.current?.embedUrl && !unplayable && !decoded && !failed
     const available = !!window.current?.embedUrl || current.photoAvailable
     const restricted = buffer === 'blocked' || buffer === 'hold'
     const eligible = available && !failed && !restricted
@@ -111,13 +112,13 @@ export function createMediaScheduler(show: (frame?: ClipFrame) => void, resolved
     const rapidPosts = travel.rapid && travel.intent === 'posts'
     const crossing = dragging && !swipe && prediction?.[2] === 'swipe'
     const preview = clipSource(swipe)
-    const room = spare || (buffer === undefined && ready && !unplayable)
+    const room = spare || (buffer === undefined && decoded && !unplayable)
     const expand = eligible && room && travel.intent !== 'images'
     const budget = buffer ?? 'healthy'
     const replenish = !!pending && rapidPosts && first === ahead && !!first
     if (preview && swipe === first && replenish) {
       predict(first, second, 'swipe')
-    } else if (preview && swipe === first && (pending || !available) && clips.prepared(first)) {
+    } else if (preview && swipe === first && (pending || !available) && clips.matchesNear(first)) {
       predict(first, second, 'pending')
     } else if (preview) {
       predict(swipe, swipe === first && budget === 'healthy' ? second : undefined, 'swipe', room, rapidPosts)

@@ -81,7 +81,6 @@
   const embedUrl = $derived(current?.embedUrl ?? '')
   const lookup = createVideoLookup(() => current)
   const { playback, failed: lookupFailed, videoUrl, posterUrl } = $derived(lookup)
-  let returningPoster = $state.raw<{ id: string; url: string }>()
   const photoStore = $derived(watchPhoto(embedUrl ? '' : url, PHOTO_PRIORITY.lightbox))
   const photo = $derived($photoStore)
   const large = $derived(photo?.kind === 'large' || photo?.kind === 'browser' ? photo : undefined)
@@ -199,23 +198,19 @@
   function go(index: number, animateVideo: boolean, input: SwitchInput) {
     const previous = currentIndex
     const previousPost = postIndex
-    const wasReady = !!player?.status.ready
-    const poster = covers.find(cover => cover.active)
-    // A closing session can reject a move. Its keyed image then stays
-    // mounted and will never fire another load event.
+    // Read the old slide before requesting a move. Only commit the preview
+    // if the session accepts it, so a rejected move keeps its keyed image.
+    const before = { hadFirstFrame: !!player?.status.hasFirstFrame, poster: covers.find(cover => cover.active) }
     const start = import.meta.env.DEV || diagnostics ? performance.now() : 0
     if (!onindexchange(index)) return false
     visit?.switched()
     if (catalog.postOf[index] !== previousPost) hints.leavePost()
     const leaving = posts[previous]
     const target = posts[index]
-    // A playback error can bring the cover back even after the first frame.
-    // Keep the active slide's cover as a fallback behind video previews.
-    returningPoster = poster?.id === leaving.id && poster.url ? { id: leaving.id, url: poster.url } : undefined
     const postDelta = catalog.postOf[index] - previousPost
-    const transfer = stage.switchTo(leaving, target, animateVideo, wasReady, start, scheduler.take)
+    const transfer = stage.switchTo(leaving, target, animateVideo, before, start, scheduler.take)
     const video = !!target.embedUrl
-    const prepared = video ? !!transfer && transfer.ready >= 2 : !!photos.surface(target.id)?.loaded
+    const prepared = video ? !!transfer?.prepared : !!photos.surface(target.id)?.loaded
     if (import.meta.env.DEV || diagnostics) handoff = { id: target.id, at: start, prepared, video }
     if (tools && diagnostics) diagnostics.begin(target.id, start, {
       scope: postDelta ? 'post' : 'gallery', input,
@@ -223,7 +218,7 @@
       from: leaving.embedUrl ? 'video' : 'image',
       viewport: `${viewW}×${viewH}@${pixelRatio}`
     }, tools.handover(target, start, {
-      prepared, ready: transfer?.ready, ahead: transfer && bufferAt(transfer.node)?.media,
+      prepared, ready: transfer?.readyStateAtTake, ahead: transfer && bufferAt(transfer.node)?.media,
       visible: video ? !!incoming || paintedPoster(target.id) : prepared
     }))
     travel = advance(travel, previous, index, postDelta)
@@ -301,18 +296,18 @@
   const exitOffset = $derived(-travel.posts * viewH)
   const hosts: HTMLDivElement[] = []
   const nativeVideo = $derived(!!embedUrl && !lookupFailed)
-  const waitingVideo = $derived(nativeVideo && !videoError && !player?.status.ready)
+  const waitingForFrame = $derived(nativeVideo && !videoError && !player?.status.hasFirstFrame)
   const stage = createVideoStage({
     resources: visit?.summary,
     get id() { return current.id },
     get player() { return player },
     get sound() { return soundOn },
     get entering() { return pager.entering },
-    get waiting() { return waitingVideo },
+    get waitingForFrame() { return waitingForFrame },
     get failed() { return videoError },
     revealed(id) { diagnostics?.mark(id, 'revealed') }
   })
-  const { slot: activeSlot, departing, selection, incoming, veiled } = $derived(stage)
+  const { slot: activeSlot, departing, selection, incoming, retainCover } = $derived(stage)
   const scheduler = createMediaScheduler(stage.warm, () => { knownClips++ }, visit?.summary)
   onDestroy(scheduler.clear)
   $effect(() => {
@@ -324,13 +319,14 @@
   let ended = $state(false)
   const viewerActive = $derived(!ended && pageVisible && !isZoomed && !pager.dismissing)
   $effect(() => {
+    const decodedPlayer = embedUrl && player?.status.decoded ? player : undefined
     scheduler.sync({
       window: windowMedia, active: viewerActive, settled, dragging: draggingPost, swipe: swipeTarget,
       sound: soundOn, unplayable: lookupFailed, failed: videoError,
       photoAvailable: !!photo && photo.kind !== 'error',
-      ready: embedUrl ? !!player?.status.decoded : imgLoaded,
-      playback: embedUrl && player?.status.decoded ? player.status.playback : undefined,
-      player: embedUrl && player?.status.decoded ? player.surface() : undefined
+      decoded: embedUrl ? !!decodedPlayer : imgLoaded,
+      playback: decodedPlayer?.status.playback,
+      player: decodedPlayer?.surface()
     })
   })
   const side = $derived(pager.side == null ? undefined : posts[pager.side])
@@ -345,17 +341,18 @@
     if (side && !side.embedUrl && side !== current) items.push(side)
     return items
   })
-  const sideFrame = $derived(sideId && stage.preview(sideId))
-  const showFrame = $derived(veiled && incoming?.id === current?.id)
-  const concealVideo = $derived(pager.horizontalSlide && !waitingVideo)
+  const sidePreview = $derived(sideId ? stage.preview(sideId) : undefined)
+  const sideFrame = $derived(sidePreview?.frame)
+  const showFrame = $derived(retainCover && incoming?.id === current?.id)
+  const concealVideo = $derived(pager.horizontalSlide && !waitingForFrame)
   // Keep the keyed preview in the track when it becomes the active poster.
   // Recreating an img can leave a gap even with a cached response.
   const covers = $derived.by(() => {
     const items = []
-    if (current && embedUrl && !showFrame && (veiled || videoError || lookupFailed))
+    if (current && embedUrl && !showFrame && (retainCover || videoError || lookupFailed))
       items.push({ id: current.id, url: posterUrl, active: true })
     if (!departing && side?.embedUrl && !sideFrame && side.id !== current?.id) {
-      const url = returningPoster?.id === side.id ? returningPoster.url : side.fullUrl ?? side.url
+      const url = sidePreview?.poster?.url ?? side.fullUrl ?? side.url
       items.push({ id: side.id, url, active: false })
     }
     return items
@@ -382,7 +379,7 @@
   if (visit) {
     $effect(() => {
       if (lookupFailed || videoError || photo?.kind === 'error') visit.firstFrame(true, false)
-      else if (embedUrl ? player?.status.ready : imgLoaded)
+      else if (embedUrl ? player?.status.hasFirstFrame : imgLoaded)
         visit.firstFrame(false, !!embedUrl && typeof player?.surface().requestVideoFrameCallback !== 'function')
     })
   }
@@ -429,7 +426,7 @@
     const frames = typeof node.requestVideoFrameCallback === 'function'
     // The player rejects early metadata callbacks. Share its first valid
     // presentation with the stage instead of running another frame loop.
-    if (player.status.ready) report(frames ? 'video-frame' : 'video-ready')
+    if (player.status.hasFirstFrame) report(frames ? 'video-frame' : 'video-ready')
   })
 
   export function isRevealingGrid() {
@@ -646,7 +643,7 @@
   <div
     class="img-wrap"
     role="presentation"
-    class:covering={waitingVideo}
+    class:covering={waitingForFrame}
     class:moving={pager.moving}
     class:zoomed={isZoomed}
     class:panning={zoom.panning}
@@ -786,7 +783,7 @@
     {/key}
   {:else if spinnerFor && spinnerFor === current?.id && pendingMedia && canSignal}
     <div class="spinner" class:clip-spinner={!!embedUrl} role="status"
-      aria-label={!embedUrl ? '正在加载图片' : waitingVideo ? '正在加载视频' : '正在缓冲'}></div>
+      aria-label={!embedUrl ? '正在加载图片' : waitingForFrame ? '正在加载视频' : '正在缓冲'}></div>
   {/if}
   {#if !progressOnTimeline}
     <div class="viewer-footer">

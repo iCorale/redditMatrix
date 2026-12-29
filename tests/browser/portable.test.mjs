@@ -34,7 +34,7 @@ test('[A7] failure and repeated pages wait for a gesture, only an empty page end
   assert.equal(calls.length, 4)
 })
 
-test('[A7] a pending page shows the lightbox spinner only at the edge, then stops on failure', async t => {
+test('[A4 A7] a pending page shows the lightbox spinner only at the edge, then stops on failure', async t => {
   let finish
   const pending = new Promise(resolve => { finish = resolve })
   const { page, calls, open } = await fixture(t, n => n === 1 ? rows(2) : pending)

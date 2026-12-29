@@ -120,7 +120,7 @@ test('[A1] community sorts follow Reddit and only Top has a time filter', async 
   }
 })
 
-test('old automatic defaults give way to Best and Today while manual choices survive reload', async t => {
+test('[A1 A8] old automatic defaults give way to Best and Today while manual choices survive reload', async t => {
   const { page, calls, open } = await fixture(t, () => [])
   await page.addInitScript(() => {
     localStorage.setItem('redditMatrix:sort:space', 'hot')

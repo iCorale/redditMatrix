@@ -85,10 +85,12 @@
   let metadataId = $state<string>()
   // Buffer scheduling can resume before the native surface is presented.
   let decodedId = $state<string>()
-  let readyId = $state<string>()
-  const ready = $derived(readyId === current.id)
+  // A failed attempt can already have presented a frame. Keep that result
+  // until rebind, but stopBinding revokes playback and decoded immediately.
+  let firstFrameId = $state<string>()
+  const hasFirstFrame = $derived(firstFrameId === current.id)
   export const status = {
-    get ready() { return ready },
+    get hasFirstFrame() { return hasFirstFrame },
     get paused() { return paused },
     get decoded() { return decodedId === current.id },
     get playback() { return playback },
@@ -97,8 +99,8 @@
     get lockProgress() { return hold.progress },
     get dragging() { return draggingTimeline },
     get blocked() { return blocked },
-    get waiting() { return wantsPlay && !timelineActive && (!ready || starved) },
-    get prompt() { return !timelineActive && (!!prompt || (!ready && !wantsPlay)) },
+    get waiting() { return wantsPlay && !timelineActive && (!hasFirstFrame || starved) },
+    get prompt() { return !timelineActive && (!!prompt || (!hasFirstFrame && !wantsPlay)) },
     get failed() { return videoError }
   }
 
@@ -314,7 +316,7 @@
     pendingFrame = safari && video.readyState >= 2 ? { time, from } : null
     // Before the first visible frame, a seek replaces the resume position.
     // A callback for an earlier submission must not uncover this position.
-    if (!ready && source?.node === video) {
+    if (!hasFirstFrame && source?.node === video) {
       source.resumeAt = 0
       source.firstFrameAfter = performance.now()
     }
@@ -453,8 +455,8 @@
 
   function markDecoded(node: HTMLVideoElement) {
     decodedId = current.id
-    if (typeof node.requestVideoFrameCallback !== 'function' && readyId !== current.id) {
-      readyId = current.id
+    if (typeof node.requestVideoFrameCallback !== 'function' && firstFrameId !== current.id) {
+      firstFrameId = current.id
       meter?.present('data')
     }
   }
@@ -515,7 +517,7 @@
     currentTime = duration = 0
     blocked = started = starved = false
     wantsPlay = true
-    failedId = metadataId = decodedId = readyId = prompt = undefined
+    failedId = metadataId = decodedId = firstFrameId = prompt = undefined
     paused = true
     if (!src || ended) return
 
@@ -584,7 +586,7 @@
           (!owner.firstFrameAfter || (metadata?.presentationTime ?? now) >= owner.firstFrameAfter) &&
           (!owner.resumeAt || (metadata && isResumeFrame(node, owner.resumeAt, metadata.mediaTime)))) {
           if (metadata && pendingFrame && isSeekFrame(pendingFrame.time, metadata.mediaTime, pendingFrame.from)) pendingFrame = null
-          if (readyId !== id) {
+          if (firstFrameId !== id) {
             owner.firstFrameAfter = owner.resumeAt = 0
             meter?.present('presented')
           }
@@ -593,7 +595,7 @@
             media.frame(metadata.mediaTime)
             if (wantsPlay && !timelineActive) meter?.frame?.(metadata.mediaTime)
           }
-          decodedId = readyId = id
+          decodedId = firstFrameId = id
           if (!node.paused && !node.seeking && !draggingTimeline) currentTime = node.currentTime
         }
         frameId = node.requestVideoFrameCallback(trackFrame)
@@ -629,7 +631,7 @@
     const active = meter
     if (!active) return
     const phase = timelineActive ? 'seeking' : prompt ? 'manual' : !wantsPlay ? 'paused'
-      : !ready ? 'loading' : starved ? 'buffering' : 'waiting'
+      : !hasFirstFrame ? 'loading' : starved ? 'buffering' : 'waiting'
     const selected = { target: hold.active ? 2 : rate, locked: rateLocked, sound: soundOn }
     const muted = blocked
     untrack(() => active.state(phase, selected, muted))
@@ -666,7 +668,7 @@
 <svelte:window onresize={syncViewport} />
 
 <div class="video-gestures" aria-hidden="true" use:gestures></div>
-{#if started && paused && !prompt && ready && !timelineActive && !clean}
+{#if started && paused && !prompt && hasFirstFrame && !timelineActive && !clean}
   <div class="paused-mark rm-glass" aria-hidden="true">
     <svg viewBox="0 0 24 24"><path d="M8 5.14v14l11-7-11-7z" /></svg>
   </div>

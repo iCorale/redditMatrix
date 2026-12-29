@@ -6,6 +6,15 @@ import { clipSource } from './clipSource'
 import { overviewSize } from '../photo/grid'
 
 export type ClipFrame = { id: string; canvas: HTMLCanvasElement }
+export type ClipPoster = { id: string; url: string }
+
+// On departure prefer a live frame to the incoming one. On a reverse drag
+// prefer that saved frame to a warmed opening frame. Only then use the poster.
+export function clipPreview(id: string, preferred?: ClipFrame, fallback?: ClipFrame, poster?: ClipPoster) {
+  const frame = preferred?.id === id ? preferred : fallback?.id === id ? fallback : undefined
+  if (frame) return { frame }
+  if (poster?.id === id && poster.url) return { poster: { id, url: poster.url } }
+}
 
 // Only copy a display-sized frame. Cross-origin frames can be drawn but
 // never read back. Leave the poster available if the surface is unavailable.

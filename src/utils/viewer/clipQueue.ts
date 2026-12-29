@@ -4,7 +4,12 @@ import { clipSource } from './clipSource'
 import type { Post } from '../feed/model'
 
 type Slot = { id: string; src: string; node: HTMLVideoElement; retried?: boolean; soughtStart?: boolean; frame?: ClipFrame }
-export type ClipTransfer = Pick<Slot, 'node' | 'src'> & { origin: 'preload'; ready: number }
+// The node keeps loading. These values describe only the instant take() succeeded.
+export type ClipTransfer = Pick<Slot, 'node' | 'src'> & {
+  origin: 'preload'
+  readonly readyStateAtTake: number
+  readonly prepared: boolean
+}
 export type VideoSelection = ClipTransfer | { node: HTMLVideoElement; origin: 'current' } |
   { node: HTMLVideoElement; origin: 'authorized'; resumeAt?: number }
 
@@ -243,8 +248,9 @@ export function createClipQueue(show: (frame?: ClipFrame) => void, ready: (id?: 
     // Release can precede the reactive update for the final drag direction.
     const slot = near?.id === id ? near : far?.id === id ? far : undefined
     if (!src || !slot || slot.src !== src || slot.node.src !== src || slot.node.error) return
-    const ready = slot.node.readyState
-    if (requireMetadata && ready < 1) return
+    const readyStateAtTake = slot.node.readyState
+    if (requireMetadata && readyStateAtTake < 1) return
+    const prepared = readyStateAtTake >= 2
     stop?.()
     stop = undefined
     if (slot === near) near = undefined
@@ -255,12 +261,12 @@ export function createClipQueue(show: (frame?: ClipFrame) => void, ready: (id?: 
     borrowed = false
     if (resources) {
       resources.taken++
-      if (ready >= 2) resources.ready++
+      if (prepared) resources.ready++
     }
-    return { origin: 'preload', node: slot.node, src, ready }
+    return { origin: 'preload', node: slot.node, src, readyStateAtTake, prepared }
   }
-  function prepared(item: Post) {
+  function matchesNear(item: Post) {
     return near?.id === item.id && !near.node.error && near.src === clipSource(item)
   }
-  return { sync, plan, prepared, take, clear, nextVideo: () => near?.node }
+  return { sync, plan, matchesNear, take, clear, nextVideo: () => near?.node }
 }

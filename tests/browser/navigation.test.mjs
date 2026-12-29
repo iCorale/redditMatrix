@@ -290,7 +290,7 @@ test('leaving search before a late refresh keeps the scroll position and allows 
   assert.equal(calls.length, 3)
 })
 
-test('a late refresh cannot interrupt the first viewer import', async t => {
+test('[A1 A3] a late refresh cannot interrupt the first viewer import', async t => {
   const { page, finish } = await pendingRefresh(t)
   const viewer = await delayChunk(t, page)
   await page.locator('#card-0 .img').tap()

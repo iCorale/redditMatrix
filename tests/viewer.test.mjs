@@ -536,6 +536,24 @@ test('the media window restores neighbours and only learns from accepted moves',
   assert.equal(shifted.ahead, undefined)
 })
 
+test('departure and reverse previews use only this post’s visible frame, incoming frame or cover', async () => {
+  const { clipPreview } = await server.ssrLoadModule('/src/utils/viewer/preload.ts')
+  const live = { id: 'a', canvas: {} }
+  const incoming = { id: 'a', canvas: {} }
+  const warmed = { id: 'a', canvas: {} }
+  const poster = { id: 'a', url: 'resolved.png' }
+  const saved = clipPreview('a', live, incoming, poster)
+  assert.equal(saved.frame, live)
+  assert.equal(clipPreview('a', saved.frame, warmed).frame, live)
+  assert.equal(clipPreview('a', undefined, incoming, poster).frame, incoming)
+  const failed = clipPreview('a', undefined, undefined, poster)
+  assert.deepEqual(failed, { poster })
+  assert.equal(clipPreview('a', failed.frame, warmed, failed.poster).frame, warmed)
+  assert.deepEqual(clipPreview('a', undefined, { ...warmed, id: 'b' }, failed.poster), { poster })
+  assert.equal(clipPreview('b', live, incoming, poster), undefined)
+  assert.equal(clipPreview('a', undefined, undefined, { id: 'a', url: '' }), undefined)
+})
+
 async function schedulerFixture(t) {
   const { createMediaScheduler } = await server.ssrLoadModule('/src/utils/viewer/mediaScheduler.ts')
   const { mediaWindow } = await server.ssrLoadModule('/src/utils/viewer/window.ts')
@@ -567,7 +585,7 @@ async function schedulerFixture(t) {
   })
   const view = rows => mediaWindow(indexPosts(rows), 1, new Map(), { posts: 1, images: 1 })
   const scheduler = createMediaScheduler(() => {})
-  const input = { window: view(posts.slice(0, 4)), active: true, ready: true, settled: true, player }
+  const input = { window: view(posts.slice(0, 4)), active: true, decoded: true, settled: true, player }
   return { nodes, posters, posts, player, view, scheduler, input }
 }
 
@@ -599,9 +617,9 @@ test('one viewer scheduler preserves lead time and borrowed clips until cancella
   player.dispatchEvent(new Event('playing'))
   t.mock.timers.tick(1000)
   assert.equal(nodes.length, 5)
-  scheduler.sync({ ...input, player: undefined, ready: false })
+  scheduler.sync({ ...input, player: undefined, decoded: false })
   assert.equal(nodes.length, 5)
-  scheduler.sync({ ...input, player: undefined, ready: false, swipe: posts[2], dragging: true })
+  scheduler.sync({ ...input, player: undefined, decoded: false, swipe: posts[2], dragging: true })
   const promoted = scheduler.take('c', false, posts[2].embedUrl).node
   scheduler.clear()
   assert.equal(promoted.src, posts[2].embedUrl)
@@ -846,7 +864,7 @@ test('swiping again before the first frame keeps all matching transfers alive', 
   const { posts, nodes, view, scheduler, input } = await schedulerFixture(t)
   scheduler.sync({ ...input, window: view(posts) })
   t.mock.timers.tick(100)
-  const pending = { ...input, window: view(posts), player: undefined, ready: false }
+  const pending = { ...input, window: view(posts), player: undefined, decoded: false }
   scheduler.sync(pending)
   scheduler.sync({ ...pending, swipe: posts[2], dragging: true })
   assert.equal(nodes[1].src, posts[3].embedUrl)
@@ -880,7 +898,7 @@ test('crossing an undecoded photo toward another photo keeps the following video
   const rows = [...posts.slice(0, 2), ...photos, posts[2]]
   scheduler.sync({ ...input, window: view(rows) })
   const window = view(rows.slice(1))
-  scheduler.sync({ ...input, window, ready: false, player: undefined, photoAvailable: false, dragging: true, swipe: photos[1] })
+  scheduler.sync({ ...input, window, decoded: false, player: undefined, photoAvailable: false, dragging: true, swipe: photos[1] })
   assert.equal(nodes[0].src, posts[2].embedUrl)
   assert.equal(scheduler.take('c', false, posts[2].embedUrl).node, nodes[0])
   scheduler.clear()
@@ -890,7 +908,7 @@ test('rapid pending video handoffs replenish the next two slots without starting
   const { posts, nodes, posters, view, scheduler, input, player } = await schedulerFixture(t)
   const window = view(posts)
   window.travel = { ...window.travel, rapid: true, intent: 'posts' }
-  const pending = { ...input, window, player: undefined, ready: false }
+  const pending = { ...input, window, player: undefined, decoded: false }
   scheduler.sync(pending)
   assert.deepEqual(posters, ['c.png'])
   assert.deepEqual(nodes.map(node => node.preload), ['metadata', 'metadata'])
@@ -1000,12 +1018,24 @@ test('a stale prediction with the same post id cannot be promoted after the sign
   const transfer = scheduler.take(item.id, true, src)
   assert.equal(transfer.node, nodes[0])
   nodes[0].readyState = 4
-  assert.equal(transfer.ready, 1)
+  assert.equal(transfer.readyStateAtTake, 1)
+  assert.equal(transfer.prepared, false)
   assert.equal(transfer.src, src)
   assert.equal(scheduler.take(item.id, false, src), undefined)
   scheduler.clear()
   assert.equal(nodes[0].loads, 1)
   assert.equal(nodes[0].src, src)
+})
+
+test('a transfer with current data remains counted as prepared if the buffer drains later', async t => {
+  const { nodes, posts, scheduler, input } = await schedulerFixture(t)
+  scheduler.sync(input)
+  nodes[0].readyState = 2
+  const transfer = scheduler.take(posts[2].id, true, posts[2].embedUrl)
+  nodes[0].readyState = 0
+  assert.equal(transfer.readyStateAtTake, 2)
+  assert.equal(transfer.prepared, true)
+  scheduler.clear()
 })
 
 test('a late scheduler sees pre-decode waiting and only a fresh buffered advance frees downloads', async t => {
@@ -1199,7 +1229,7 @@ async function restoringQueue(t, order, seeded = true) {
   if (seeded) {
     scheduler.sync({ ...input, window, sound: true })
     t.mock.timers.tick(100)
-    scheduler.sync({ ...input, window, player: undefined, ready: false, sound: true })
+    scheduler.sync({ ...input, window, player: undefined, decoded: false, sound: true })
     assert.deepEqual(nodes.map(node => node.src), posts.slice(2).map(post => post.embedUrl))
   }
 

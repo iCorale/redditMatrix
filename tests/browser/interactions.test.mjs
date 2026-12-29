@@ -302,7 +302,7 @@ test('UX low-contrast custom colours adapt to the theme and preserve the picker 
   }
 })
 
-test('UX short local jumps reach either edge without fetching another page', async t => {
+test('[A2 A7] UX short local jumps reach either edge without fetching another page', async t => {
   const { page, calls, open } = await fixture(t, () => rows(36))
   await open()
   await page.waitForSelector('#card-8 .shown')
