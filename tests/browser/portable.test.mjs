@@ -1595,86 +1595,94 @@ test('[A4] touch gallery downloads five ahead, decodes two and reverses without 
   assert.equal(calls.length, 1)
 })
 
-test('[A5] the next warmed JPEG reaches 1:1 without a reread under gallery cache pressure', async t => {
-  const ids = ['cover', 'next', 'second', 'third', 'fourth', 'fifth']
+async function jpegGallery(t, sizesMiB) {
+  const ids = Object.keys(sizesMiB)
   const album = colorsAlbum(ids)
+  const sizes = {}
   for (const id of ids) {
     const item = album.data.media_metadata[id]
     item.m = 'image/jpeg'
     item.s = { u: 'https://i.redd.it/' + id + '.jpg', x: 8000, y: 6000 }
+    sizes[item.s.u] = sizesMiB[id] * 1024 * 1024
   }
   const { page, open } = await fixture(t, () => [album, ...rows(40)], true)
   await page.setViewportSize({ width: 390, height: 844 })
+  // Send only the JPEG over Playwright. Append the zeros after EOI in the
+  // browser so the reader and cache still receive the full padded file.
+  const jpeg = greyJpeg(8000, 6000)
+  const reads = {}
+  await page.route('https://i.redd.it/*.jpg', route => {
+    const id = new URL(route.request().url()).pathname.slice(1, -4)
+    reads[id] = (reads[id] ?? 0) + 1
+    return route.fulfill({ contentType: 'image/jpeg', headers: { 'Access-Control-Allow-Origin': '*' }, body: jpeg })
+  })
+  await page.addInitScript(({ sizes, length }) => {
+    const fetch = window.fetch
+    window.fetch = async (...args) => {
+      const response = await fetch(...args)
+      const size = sizes[response.url]
+      if (!size || !response.ok || !response.body) return response
+      const headers = new Headers(response.headers)
+      headers.set('Content-Length', String(size))
+      const body = response.body.pipeThrough(new TransformStream({
+        flush(controller) { controller.enqueue(new Uint8Array(size - length)) }
+      }))
+      return new Response(body, { headers })
+    }
+    // A file only becomes available for zoom once its overview has decoded.
+    window.overviews = []
+    window.Worker = class extends Worker {
+      postMessage(data, ...args) {
+        if (!data.region && data.rawWidth === 8000) {
+          const size = data.file.size / (1024 * 1024)
+          this.addEventListener('message', event => {
+            if (event.data?.image instanceof Blob) window.overviews.push(size)
+          }, { once: true })
+        }
+        super.postMessage(data, ...args)
+      }
+    }
+  }, { sizes, length: jpeg.length })
+  return { page, open, reads }
+}
+
+test('[A5] the next warmed JPEG reaches 1:1 without a reread under gallery cache pressure', async t => {
   // Two warmed 7 MiB originals and three speculative 4 MiB files exceed
-  // the idle 24 MiB budget. Padding follows the JPEG EOI.
-  const body = Buffer.alloc(7 * 1024 * 1024)
-  const far = body.subarray(0, 4 * 1024 * 1024)
-  greyJpeg(8000, 6000).copy(body)
-  await page.addInitScript(size => {
-    window.originals = 0
+  // the idle 24 MiB budget.
+  const { page, open, reads } = await jpegGallery(t, { cover: 7, next: 7, second: 7, third: 4, fourth: 4, fifth: 4 })
+  await page.addInitScript(() => {
+    window.originals = []
     window.Blob = new Proxy(Blob, {
       construct(target, args) {
         const blob = new target(...args)
-        if (blob.size >= size) window.originals++
+        if (blob.size >= 4 * 1024 * 1024) window.originals.push(blob.size / (1024 * 1024))
         return blob
       }
     })
-  }, far.length)
-  let next = 0
-  await page.route('https://i.redd.it/*.jpg', route => {
-    const id = new URL(route.request().url()).pathname.slice(1, -4)
-    if (id === 'next') next++
-    return route.fulfill({ contentType: 'image/jpeg', headers: { 'Access-Control-Allow-Origin': '*' },
-      body: ids.indexOf(id) < 3 ? body : far })
   })
   await open()
   await page.waitForSelector('#card-0 .shown')
   await page.locator('#card-0 .img').tap()
-  await page.waitForFunction(() => window.originals >= 6)
+  await page.waitForFunction(() => window.originals.length >= 6 && window.overviews.length >= 3)
+  assert.deepEqual(await page.evaluate(() => window.originals.slice().sort()), [4, 4, 4, 7, 7, 7])
+  assert.deepEqual(await page.evaluate(() => window.overviews), [7, 7, 7])
   await afterPaint(page)
   await dragViewer(page, [320, 400], [60, 400])
   await page.getByText('图集 2/6').waitFor()
   await page.getByRole('button', { name: '1:1 原始大小' }).tap()
   await page.waitForSelector('canvas.detail:visible')
-  assert.equal(next, 1)
+  assert.equal(reads.next, 1)
 })
 
 test('[A4] a promoted gallery neighbour retains its original across consecutive swipes', async t => {
   // Three warmed originals no longer fit in 24 MiB. D starts second in
   // line, then becomes the next photo while B and E compete for space.
-  const ids = ['a', 'b', 'c', 'd', 'e']
-  const album = colorsAlbum(ids)
-  for (const id of ids) {
-    const item = album.data.media_metadata[id]
-    item.m = 'image/jpeg'
-    item.s = { u: 'https://i.redd.it/' + id + '.jpg', x: 8000, y: 6000 }
-  }
-  const { page, open } = await fixture(t, () => [album, ...rows(40)], true)
-  await page.setViewportSize({ width: 390, height: 844 })
-  await page.addInitScript(() => {
-    window.overviews = 0
-    window.Worker = class extends Worker {
-      postMessage(data, ...args) {
-        if (!data.region && data.rawWidth === 8000) {
-          this.addEventListener('message', () => window.overviews++, { once: true })
-        }
-        super.postMessage(data, ...args)
-      }
-    }
-  })
-  const body = Buffer.alloc(9 * 1024 * 1024)
-  greyJpeg(8000, 6000).copy(body)
-  const reads = { c: 0, d: 0 }
-  await page.route('https://i.redd.it/*.jpg', route => {
-    const id = new URL(route.request().url()).pathname.slice(1, -4)
-    if (id in reads) reads[id]++
-    return route.fulfill({ contentType: 'image/jpeg', headers: { 'Access-Control-Allow-Origin': '*' }, body })
-  })
+  const { page, open, reads } = await jpegGallery(t, { a: 9, b: 9, c: 9, d: 9, e: 9 })
   await open()
   await page.waitForSelector('#card-0 .shown')
   await page.locator('#card-0 .img').tap()
   for (let n = 2; n <= 4; n++) {
-    await page.waitForFunction(count => window.overviews >= count, n + 1)
+    await page.waitForFunction(count => window.overviews.filter(size => size === 9).length >= count, n + 1)
     await afterPaint(page)
     await dragViewer(page, [320, 400], [60, 400])
     await page.getByText('图集 ' + n + '/5').waitFor()
