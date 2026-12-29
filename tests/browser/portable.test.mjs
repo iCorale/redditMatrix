@@ -1616,7 +1616,7 @@ async function jpegGallery(t, sizesMiB) {
     reads[id] = (reads[id] ?? 0) + 1
     return route.fulfill({ contentType: 'image/jpeg', headers: { 'Access-Control-Allow-Origin': '*' }, body: jpeg })
   })
-  await page.addInitScript(({ sizes, length }) => {
+  await page.addInitScript(sizes => {
     const fetch = window.fetch
     window.fetch = async (...args) => {
       const response = await fetch(...args)
@@ -1624,9 +1624,8 @@ async function jpegGallery(t, sizesMiB) {
       if (!size || !response.ok || !response.body) return response
       const headers = new Headers(response.headers)
       headers.set('Content-Length', String(size))
-      const body = response.body.pipeThrough(new TransformStream({
-        flush(controller) { controller.enqueue(new Uint8Array(size - length)) }
-      }))
+      const body = new Uint8Array(size)
+      body.set(new Uint8Array(await response.arrayBuffer()))
       return new Response(body, { headers })
     }
     // A file only becomes available for zoom once its overview has decoded.
@@ -1642,7 +1641,7 @@ async function jpegGallery(t, sizesMiB) {
         super.postMessage(data, ...args)
       }
     }
-  }, { sizes, length: jpeg.length })
+  }, sizes)
   return { page, open, reads }
 }
 
