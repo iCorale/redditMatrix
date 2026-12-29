@@ -3,6 +3,9 @@ import { DEFAULT_SORT, DEFAULT_TOP_RANGE, type SortType, type TopRange, type Pos
 
 type Fields = Record<string, unknown>
 
+// Per-request input and output. getPosts still returns a plain array or false.
+export type SearchPage = { readonly ref?: string; next?: string }
+
 function fields(value: unknown): Fields | undefined {
   if (value && typeof value === 'object' && !Array.isArray(value)) return value as Fields
 }
@@ -25,7 +28,7 @@ async function redditGet(
   url: string,
   params: Record<string, string>,
   signal?: AbortSignal
-): Promise<unknown[] | false> {
+) {
   const query = new URLSearchParams(params).toString()
   const apiUrl = query ? `${url}?${query}` : url
 
@@ -33,7 +36,9 @@ async function redditGet(
     const res = await fetch(apiUrl, { signal })
     if (!res.ok) return false
     const response = fields(await res.json())
-    return elements(fields(response?.data)?.children) ?? false
+    const data = fields(response?.data)
+    const children = elements(data?.children)
+    return children ? { children, reference: data?.rm_page } : false
   } catch {
     return false
   }
@@ -317,12 +322,15 @@ export const getPosts = async (
   after: string,
   sort: SortType = DEFAULT_SORT,
   range: TopRange = DEFAULT_TOP_RANGE,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  search?: SearchPage
 ) => {
   const params: Record<string, string> = { restrict_sr: '1' }
   if (query) {
     params.q = query
     params.sort = sort
+    if (search && !after) params.rm_page = 'start'
+    else if (search?.ref) params.rm_page = search.ref
   } else if (sort === 'top') {
     params.t = range
   }
@@ -334,8 +342,17 @@ export const getPosts = async (
     ? `https://www.reddit.com/r/${subreddit}/search.json`
     : `https://www.reddit.com/r/${subreddit}/${sort}.json`
 
-  const posts = await redditGet(url, params, signal)
-  if (signal?.aborted || !Array.isArray(posts)) return false
+  const page = await redditGet(url, params, signal)
+  if (signal?.aborted || !page) return false
+  const { children: posts, reference } = page
+
+  // A legacy adapter omits the field on the first page. Once a reference
+  // was accepted, even an empty response must acknowledge that protocol.
+  if (search && params.rm_page && (after || reference !== undefined)) {
+    if (!posts.length) return reference === null ? [] : false
+    if (typeof reference !== 'string' || !/^[a-zA-Z0-9._-]{1,128}$/.test(reference) || reference === 'start') return false
+    search.next = reference
+  }
 
   const extracted: Post[] = []
   let malformed = false

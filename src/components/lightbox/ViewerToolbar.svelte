@@ -51,28 +51,29 @@
 {/snippet}
 
 <div {@attach lens} class:tools-hidden={hidden} class="top-actions chrome rm-glass-before" class:photo-actions={!!photo} inert={controls.clean}>
-  {#if photo}
-    {@const { isZoomed, originalSize, canStepZoom, zoomReturnsToFit, zoomTitle } = photo}
-    <button class="icon-btn original-size" class:active={originalSize}
-      disabled={!imgLoaded || (!isZoomed && originalSize)} aria-label="1:1 原始大小" aria-pressed={originalSize}
-      title={originalSize ? isZoomed ? '返回适屏大小' : '适屏已是 1:1' : '1:1 原始大小'} onclick={() => onzoom(true)}>1:1</button>
-    <button
-      class="icon-btn zoom-btn rm-press"
-      class:active={isZoomed && !originalSize}
-      disabled={!canStepZoom}
-      onclick={() => onzoom()}
-      title={zoomTitle}
-      aria-label={zoomReturnsToFit ? '返回适屏大小' : '放大'}
-    >
-      {#if zoomReturnsToFit}<MagnifyMinus />{:else}<MagnifyPlus />{/if}
-    </button>
-  {:else}
-    <!-- Match the keyed timeline. A held key or focused button belongs
-         to the old post, even if both posts play the same file. -->
-    {#key mediaId}
+  <!-- Keep the glass and menu stable. A held pointer or Space belongs
+       only to the photo or playback controls it started on. -->
+  {#key mediaId}
+    {#if photo}
+      {@const { isZoomed, originalSize, canStepZoom, zoomReturnsToFit, zoomTitle } = photo}
+      <button class="icon-btn original-size" data-zoom-action class:active={originalSize}
+        disabled={!imgLoaded || (!isZoomed && originalSize)} aria-label="1:1 原始大小" aria-pressed={originalSize}
+        title={originalSize ? isZoomed ? '返回适屏大小' : '适屏已是 1:1' : '1:1 原始大小'} onclick={() => onzoom(true)}>1:1</button>
+      <button
+        class="icon-btn zoom-btn rm-press"
+        data-zoom-action
+        class:active={isZoomed && !originalSize}
+        disabled={!canStepZoom}
+        onclick={() => onzoom()}
+        title={zoomTitle}
+        aria-label={zoomReturnsToFit ? '返回适屏大小' : '放大'}
+      >
+        {#if zoomReturnsToFit}<MagnifyMinus />{:else}<MagnifyPlus />{/if}
+      </button>
+    {:else}
       {@render playback?.()}
-    {/key}
-  {/if}
+    {/if}
+  {/key}
   <button
     type="button"
     class="icon-btn more-btn rm-press"

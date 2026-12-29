@@ -1028,6 +1028,66 @@ async function albumFixture(t, touch = false, listing = () => [colorsAlbum(), ..
   return { ...result, requested }
 }
 
+for (const motion of ['reduce', 'no-preference']) {
+  test('[A3 A4 A5] releasing a zoom button cannot affect a later selection ' + motion, async t => {
+    const { page, open, calls } = await albumFixture(t)
+    await open()
+    await page.locator('#card-0 .img').click()
+    const original = page.getByRole('button', { name: '1:1 原始大小' })
+    const photo = page.locator('[data-photo].visible')
+    const settled = id => page.waitForFunction(id =>
+      history.state.rmLightbox === id && !document.querySelector('.img-wrap.moving') &&
+      document.querySelector('[data-photo].visible') && document.querySelector('.original-size:enabled'), id)
+    await settled('t3_colors_red')
+    await page.emulateMedia({ reducedMotion: motion })
+    const length = await page.evaluate(() => history.length)
+    for (const [name, keyboard, next, back] of [
+      ['1:1 原始大小', false, 'ArrowDown', false],
+      ['放大', true, 'ArrowUp', true],
+      ['1:1 原始大小', true, 'ArrowUp', false],
+      ['放大', false, 'ArrowRight', false],
+      ['1:1 原始大小', true, 'ArrowLeft', true]
+    ]) {
+      const button = page.getByRole('button', { name, exact: true })
+      const start = await page.evaluate(() => history.state.rmLightbox)
+      if (keyboard) {
+        await button.focus()
+        await page.keyboard.down('Space')
+      } else {
+        await button.hover()
+        await page.mouse.down()
+      }
+      const target = { ArrowDown: 't3_sky0', ArrowUp: 't3_colors_red',
+        ArrowRight: 't3_colors_lime', ArrowLeft: 't3_colors_red' }[next]
+      await page.keyboard.press(next)
+      await settled(target)
+      if (back) {
+        await page.keyboard.press(next === 'ArrowUp' ? 'ArrowDown' : 'ArrowRight')
+        await settled(start)
+      }
+      const fit = await photo.boundingBox()
+      if (keyboard) await page.keyboard.up('Space')
+      else await page.mouse.up()
+      await afterPaint(page)
+      assert.equal(await original.getAttribute('aria-pressed'), 'false')
+      if (keyboard) assert.equal(await page.locator('.overlay:focus').count(), 1)
+      assert.deepEqual(await photo.boundingBox(), fit)
+      assert.equal(await page.evaluate(() => history.state.rmLightbox), back ? start : target)
+      // A new activation at the same spot works immediately and exactly once.
+      if (keyboard) await button.press('Space')
+      else await button.click()
+      await page.waitForSelector('.img-wrap.zoomed')
+      assert.ok((await photo.boundingBox()).width > fit.width)
+      await page.keyboard.press('Escape')
+      await page.waitForSelector('.img-wrap:not(.zoomed)')
+    }
+    assert.equal(await page.evaluate(() => history.length), length)
+    await page.keyboard.press('Escape')
+    await page.waitForSelector('#card-0[data-returned] .img:focus')
+    assert.equal(calls.length, 1)
+  })
+}
+
 async function dragViewer(page, ...points) {
   const layer = page.locator('.overlay')
   const finger = ([clientX, clientY]) => [{ clientX, clientY, identifier: 0 }]

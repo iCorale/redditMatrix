@@ -43,6 +43,10 @@ test('critical browser cases are reachable from the code that owns each behavior
     ['components/Lightbox.svelte', 'webkit', 'portable', 'a pending page shows the lightbox spinner'],
     ['components/lightbox/session.svelte.ts', 'webkit', 'navigation', 'a late refresh cannot interrupt the first viewer import'],
     ['store/listing.svelte.ts', 'webkit', 'navigation', 'a late refresh cannot interrupt the first viewer import'],
+    ['store/listing.svelte.ts', 'webkit', 'navigation', 'search snapshots restore their own next page'],
+    ['components/Grid.svelte', 'webkit', 'resilience', 'a new wheel owns the return'],
+    ['components/lightbox/ViewerToolbar.svelte', 'webkit', 'portable', 'releasing a zoom button'],
+    ['components/VideoPlayer.svelte', 'webkit', 'lightbox', 'video surface press stays'],
     ['store/jump.svelte.ts', 'chromium', 'interactions', 'UX short local jumps'],
     ['utils/viewer/posts.ts', 'webkit', 'portable', 'touch gallery never retries'],
     ['utils/feed/paging.ts', 'webkit', 'portable', 'touch gallery never retries'],
@@ -79,6 +83,7 @@ test('a passing title in another file cannot mask a failed critical case', () =>
 })
 
 test('changed paths suggest all relevant scenes or a visible fallback, including unknown modules', () => {
+  assert.deepEqual(recommend(['tests/support/search.mjs']).ids, ['A1', 'A7', 'A8'])
   assert.deepEqual(recommend(['src/utils/feed/retry.ts']).ids, ['A7'])
   assert.deepEqual(recommend(['src/store/listing.svelte.ts', 'src/utils/feed/model.ts']).ids, ['A1', 'A2', 'A4', 'A7'])
   assert.deepEqual(recommend(['src/components/lightbox/controls.svelte.ts']).ids, ['A3', 'A4', 'A5', 'A6'])
@@ -155,7 +160,9 @@ test('the runner distinguishes a passing parameter from skipped and unexecuted c
   for (const name of units.A1) write('tests/' + name + '.test.mjs', '')
   for (const file of new Set(browserCases().map(item => item.file))) write(file, '')
   const setup = "import { test } from 'node:test'\ntest('[A1] other', () => {})\n"
-  write('tests/browser/navigation.test.mjs', setup + "test('[A1 A3] a late refresh cannot interrupt the first viewer import', () => {})")
+  write('tests/browser/navigation.test.mjs', setup +
+    "test('[A1 A3] a late refresh cannot interrupt the first viewer import', () => {})\n" +
+    "test('[A1 A7 A8] search snapshots restore their own next page', () => {})")
   function sorting(values) {
     write('tests/browser/listing.test.mjs', setup +
       'for (const skip of ' + JSON.stringify(values) + ") test('[A1 A8] old automatic defaults give way to Best and Today ' + skip, { skip }, () => {})")

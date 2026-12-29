@@ -180,11 +180,11 @@ test('[A2 A3] desktop scroll locking preserves a visible bar and the upward jump
   assert.equal(calls.length, 1)
 })
 
-async function shortReturn(t, motion, touch = true) {
-  const { page, open, calls } = await fixture(t, () => rows(120), touch)
+async function shortReturn(t, motion, touch = true, { morph = false, listing = () => rows(120) } = {}) {
+  const { page, open, calls } = await fixture(t, listing, touch)
   await page.emulateMedia({ reducedMotion: motion })
   // Exercise the same fallback as a large photo without a view transition.
-  await page.addInitScript(() => Object.defineProperty(document, 'startViewTransition', { value: undefined }))
+  if (!morph) await page.addInitScript(() => Object.defineProperty(document, 'startViewTransition', { value: undefined }))
   await page.setViewportSize({ width: 390, height: 844 })
   await open()
   await page.waitForSelector('#card-0 .shown')
@@ -196,10 +196,77 @@ async function shortReturn(t, motion, touch = true) {
     if (touch) await card.tap()
     else await card.click()
     await page.waitForSelector('[data-photo].visible[alt="sky21"]')
+    if (morph) await page.waitForFunction(() => !document.documentElement.classList.contains('rm-morph'))
     await page.keyboard.press('ArrowUp')
     await page.waitForSelector('[data-photo].visible[alt="sky20"]')
   }
   return { page, calls, previous }
+}
+
+for (const [morph, dx] of [[true, 0], [true, 160], [false, 160], [false, 100]]) {
+  test('[A2 A3 A7] a new wheel owns the return without lending diagonal motion to paging ' +
+    (morph ? 'transition ' : 'smooth ') + dx, async t => {
+    const retry = Promise.withResolvers()
+    t.after(() => retry.resolve(502))
+    const { page, calls, previous } = await shortReturn(t, 'no-preference', false, {
+      morph, listing: n => n === 1 ? rows(30) : n === 2 ? 502 : retry.promise
+    })
+    await previous()
+    await page.waitForSelector('.foot.note')
+    assert.equal(calls.length, 2)
+    await page.evaluate(({ morph, dx }) => {
+      const card = document.querySelector('#card-20')
+      window.flashed = false
+      new MutationObserver(() => { window.flashed = true }).observe(card, {
+        attributes: true, attributeFilter: ['data-returned']
+      })
+      // Let the browser choose the focus and the initial landing. Inject the
+      // input while the real transition or scroll animation still owns it.
+      function takeOver() {
+        if (!card.contains(document.activeElement)) throw Error('grid did not regain focus')
+        const from = scrollY
+        dispatchEvent(new WheelEvent('wheel', { deltaX: dx, deltaY: 100 }))
+        scrollBy(0, 100)
+        window.taken = { from, to: scrollY, at: performance.now() }
+      }
+      if (morph) {
+        const start = document.startViewTransition.bind(document)
+        document.startViewTransition = callback => {
+          const transition = start(callback)
+          transition.ready.then(takeOver)
+          transition.finished.then(() => { window.settled = true })
+          return transition
+        }
+      } else {
+        card.addEventListener('focusin', () => {
+          const start = scrollY
+          window.addEventListener('scroll', function moving() {
+            if (scrollY >= start) return
+            window.removeEventListener('scroll', moving)
+            takeOver()
+          })
+        }, { once: true })
+      }
+    }, { morph, dx })
+    await page.keyboard.press('Escape')
+    // Observe the fallback past its 450 ms scroll, even if the first frame stopped it.
+    await page.waitForFunction(morph => window.taken &&
+      (morph ? window.settled : performance.now() - window.taken.at > 500), morph)
+    await afterPaint(page)
+    const state = await page.evaluate(() => ({ ...window.taken, y: scrollY, flashed: window.flashed }))
+    assert.equal(state.to - state.from, 100)
+    if (dx) {
+      assert.equal(calls.length, 2)
+      await page.mouse.wheel(0, 100)
+    }
+    await page.waitForSelector('.foot .rm-spinner')
+    retry.resolve(502)
+    await page.waitForSelector('.foot.note')
+    assert.equal(calls.length, 3)
+    assert.equal(calls[2].searchParams.get('after'), calls[1].searchParams.get('after'))
+    assert.equal(state.y, state.to)
+    assert.equal(state.flashed, false)
+  })
 }
 
 for (const motion of ['reduce', 'no-preference']) {

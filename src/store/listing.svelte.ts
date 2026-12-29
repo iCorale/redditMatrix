@@ -1,4 +1,5 @@
 import { canLoadPage, type PageIntent, type PagePhase, type RequestKind } from '../utils/feed/paging'
+import type { SearchPage } from '@utils/api'
 import type { Post, SortType, TopRange } from '@utils/feed/model'
 
 export type FeedSource = {
@@ -14,17 +15,18 @@ export type Listing = {
   offset?: number
   postOffset?: number
   cursor: string
+  searchRef?: string
   // A failed refresh can leave a valid list, but must not start another fetch.
   phase: PagePhase
 }
-type ReadPage = (source: FeedSource, cursor: string, signal: AbortSignal) => Promise<Post[] | false>
+type ReadPage = (source: FeedSource, cursor: string, signal: AbortSignal, search?: SearchPage) => Promise<Post[] | false>
 
 // Allow a slow upstream request to finish, but a hung transport must not
 // own the feed forever, even if its reader ignores the abort signal.
 export const PAGE_TIMEOUT_MS = 50_000
 
 async function readWithTimeout(
-  readPage: ReadPage, source: FeedSource, cursor: string, controller: AbortController
+  readPage: ReadPage, source: FeedSource, cursor: string, controller: AbortController, search?: SearchPage
 ): Promise<Post[] | false> {
   const { signal } = controller
   if (signal.aborted) return false
@@ -35,7 +37,7 @@ async function readWithTimeout(
     signal.addEventListener('abort', finish, { once: true })
   })
   try {
-    return await Promise.race([readPage(source, cursor, signal), cancelled])
+    return await Promise.race([readPage(source, cursor, signal, search), cancelled])
   } catch {
     return false
   } finally {
@@ -109,11 +111,13 @@ export function createListing(
     if (refresh) cancel()
 
     const after = refresh ? '' : list.cursor
+    // Keep the response reference private to this request until its posts win.
+    const search: SearchPage | undefined = source.query ? { ref: refresh ? undefined : list.searchRef } : undefined
     const controller = new AbortController()
     request = controller
     busy = refresh ? 'refresh' : 'next'
 
-    const page = await readWithTimeout(readPage, source, after, controller)
+    const page = await readWithTimeout(readPage, source, after, controller, search)
     if (controller !== request) return
     busy = null
     request = undefined
@@ -150,6 +154,7 @@ export function createListing(
       ...(offset ? { offset, postOffset } : {}),
       // The final post's name advances pagination even if the UI already has it.
       cursor: page.at(-1)?.postName ?? after,
+      ...(search?.next ? { searchRef: search.next } : {}),
       phase: !page.length ? 'ended' : fresh.length ? 'ready' : 'repeated'
     }
     // Replace the grid and its data in the same render, including a shorter refresh.

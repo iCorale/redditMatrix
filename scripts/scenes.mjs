@@ -65,7 +65,11 @@ export function browserCases() {
 const critical = [
   ['A1 A8', 'chromium', 'listing', 'old automatic defaults give way', 'D08 忽略旧自动默认值，保留手动排序'],
   ['A1 A3', 'webkit', 'navigation', 'a late refresh cannot interrupt the first viewer import', 'D15 迟到的刷新不能打断首次开图'],
+  ['A1 A7 A8', 'webkit', 'navigation', 'search snapshots restore their own next page', 'D06、D18 同词搜索各自延续原列表'],
   ['A2 A7', 'chromium', 'interactions', 'UX short local jumps', 'D04 短列表往返两端不多取一页'],
+  ['A2 A3 A7', 'webkit', 'resilience', 'a new wheel owns the return', 'D06 滚动接管返回，斜滑不误重试'],
+  ['A3 A4 A5', 'webkit', 'portable', 'releasing a zoom button', 'D14 图片工具的旧按压不能放大新图'],
+  ['A3 A4 A6', 'webkit', 'lightbox', 'video surface press stays', 'D26 换帖后松手不能误暂停'],
   ['A4 A7', 'webkit', 'portable', 'a pending page shows the lightbox spinner', 'D03 仅末帖等待时转圈，失败后停止'],
   ['A4 A7', 'webkit', 'portable', 'touch gallery never retries a failed page', 'D03、D05 横滑不重试，上滑沿用原游标重试一次'],
   ['A4 A6', 'webkit', 'portable', 'a visible error cover survives departure', 'D13 播放出错后拖走再返回，保留离场封面']
@@ -131,7 +135,7 @@ const areas = [
   ['A1 A2 A3 A8', 'pages/_layout.svelte', 'components/Toast.svelte', 'store/toast.svelte.ts'],
   ['A1 A2 A6', 'global.scss', 'styles/**', 'components/{GlassLens.svelte,lensBackdrop.ts}'],
   ['A1 A7', 'store/listing.svelte.ts'],
-  ['A1 A7 A8', 'pages/r/**'],
+  ['A1 A7 A8', 'pages/r/**', 'tests/support/search.mjs'],
   ['A1 A6 A7', 'utils/api.ts'],
   ['A1 A8', 'store/{persistence,user,theme}.ts', 'store/webValue.svelte.ts', 'utils/{preferences,routes}.ts'],
   ['A1 A4 A6', 'components/lightbox/{*Report*,*Measure*,diagnostic*,measurement*}', 'utils/viewer/{diagnostics,report}.ts'],
@@ -176,7 +180,7 @@ export function recommend(paths, intent = [], handoff = []) {
       continue
     }
     const matches = areas.filter(([, ...patterns]) => patterns.some(pattern =>
-      matchesGlob(path, pattern.startsWith('tools/') || pattern.startsWith('assets/') ? pattern : 'src/' + pattern)))
+      matchesGlob(path, /^(tools|assets|tests)\//.test(pattern) ? pattern : 'src/' + pattern)))
     const related = new Set(matches.flatMap(([labels]) => labels.split(' ')))
     for (const id of related) ids.add(id)
     if (related.size) reasons.push(path + ' → ' + [...related].sort().join(' '))

@@ -146,6 +146,7 @@
     // A diagonal gesture can move the viewport even when it doesn't
     // qualify as a vertical paging retry.
     viewer.openingInput?.beginScroll()
+    viewer.releaseReturn()
     if (Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return
     retries.wheel(event.timeStamp)
     releaseRetry()
@@ -168,7 +169,10 @@
     if (!touchOrigin || event.touches?.length !== 1) return
     const finger = event.touches[0]
     const dy = Math.abs(finger.clientY - touchOrigin.y)
-    if (dy) viewer.openingInput?.beginScroll()
+    if (dy) {
+      viewer.openingInput?.beginScroll()
+      viewer.releaseReturn()
+    }
     if (dy > Math.abs(finger.clientX - touchOrigin.x)) releaseRetry()
   }
 
@@ -216,7 +220,6 @@
 
   function releaseRetry() {
     if (document.hidden) return
-    viewer.releaseReturn()
     if (lightboxIndex !== null || feed.modal) return
     resumeOnInput()
     if (jump.moving) return

@@ -954,6 +954,46 @@ async function smallTaps(page, root) {
   }))
 }
 
+// The general size scan skips obscured controls. These actions must actually
+// be available, including the transparent edge outside the glass.
+async function viewerButton(page, name) {
+  const button = page.getByRole('button', { name, exact: true })
+  await button.waitFor()
+  assert.ok(await button.evaluate(el => {
+    const box = el.getBoundingClientRect()
+    const x = box.x + box.width / 2, y = box.y + box.height / 2
+    return el.checkVisibility({ visibilityProperty: true, opacityProperty: true }) &&
+      [[0, 0], [-21, 0], [21, 0], [0, -21], [0, 21]].every(([dx, dy]) =>
+        el.contains(document.elementFromPoint(x + dx, y + dy)))
+  }), name)
+  return button
+}
+
+test('[A3 A5] touch zoom actions and the menu remain reachable after a photo change', async t => {
+  const { page, open } = await fixture(t, undefined, true)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await open()
+  await page.locator('#card-0 .img').tap()
+  await page.waitForSelector('[data-photo].visible')
+  for (const name of ['1:1 原始大小', '放大']) {
+    const button = await viewerButton(page, name)
+    await button.tap({ position: { x: 22, y: 2 } })
+    await page.waitForSelector('.img-wrap.zoomed')
+    await page.keyboard.press('Escape')
+    await page.waitForSelector('.img-wrap:not(.zoomed)')
+    await page.keyboard.press('ArrowDown')
+    await page.waitForSelector(name === '放大' ? '[data-photo][alt="sky2"].visible' : '[data-photo][alt="sky1"].visible')
+  }
+  const more = await viewerButton(page, '更多')
+  await more.tap()
+  await page.getByRole('menu').waitFor()
+  await page.keyboard.press('Escape')
+  assert.ok(await more.evaluate(el => el === document.activeElement))
+  const close = await viewerButton(page, '返回')
+  await close.tap()
+  await page.waitForSelector('#card-2[data-returned] .img:focus')
+})
+
 test('[A5 A6] phone controls keep 44px taps while floating viewer glass stays at 36px', async t => {
   const clip = { data: { name: 't3_size', title: 'Size', width: 1280, height: 720, url: 'https://images.example/size.mp4' } }
   const { page } = await fixture(t, () => [rows(1)[0], clip, ...rows(40, 2)], true)

@@ -25,7 +25,8 @@
   const feed = feedControls()
   const { ordering, visits: { readVisit, saveVisit } } = feed
   const listing = createListing(
-    ({ subreddit, query, sort, range }, after, signal) => getPosts(subreddit, query, after, sort, range, signal),
+    ({ subreddit, query, sort, range }, after, signal, search) =>
+      getPosts(subreddit, query, after, sort, range, signal, search),
     resetAfterRefresh, count => grid?.prepareTrim(count) ?? false
   )
   let coverRank = Infinity
@@ -174,7 +175,7 @@
 {:else if busy === 'next' && !feedDone}
   <div class="foot" role="status" aria-label="正在加载更多"><span class="rm-spinner"></span></div>
 {:else if failed}
-  <div class="foot note" role="status">加载失败，继续滑动重试</div>
+  <div class="foot note" role="status">加载失败，继续滑动重试{list.searchRef ? '，或刷新列表' : ''}</div>
 {:else if repeated}
   <div class="foot note" role="status">这一页没有新图片，继续滑动查看更多</div>
 {:else if feedDone}

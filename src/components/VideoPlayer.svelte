@@ -667,7 +667,11 @@
 
 <svelte:window onresize={syncViewport} />
 
-<div class="video-gestures" aria-hidden="true" use:gestures></div>
+<!-- End both the hold and its native click when the selected item changes,
+     even without a binding. The playing element can still be reused. -->
+{#key current.id}
+  <div class="video-gestures" aria-hidden="true" use:gestures></div>
+{/key}
 {#if started && paused && !prompt && hasFirstFrame && !timelineActive && !clean}
   <div class="paused-mark rm-glass" aria-hidden="true">
     <svg viewBox="0 0 24 24"><path d="M8 5.14v14l11-7-11-7z" /></svg>

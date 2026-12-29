@@ -68,9 +68,22 @@ export function createViewerSession(grid: ViewerGrid) {
   const viewer = useNavigation().viewerHistory(onHistoryChange)
   let restoreId = $state(viewer.current())
 
-  // A new gesture owns the grid from the moment focus has returned, even
-  // if the first positioning frame has not run yet.
+  // A view transition can still owe a highlight after positioning has
+  // finished. Do not keep the bar and jump direction frozen for that wait.
+  let returnOwner: number | undefined
+  function focusReturn(idx: number, version: number) {
+    returnOwner = version
+    focusCard(idx)
+    if (version !== viewVersion) return false
+    if (returnOwner === version) return true
+    // A focus listener can synchronously hand control back to the reader.
+    trace?.interrupt()
+    grid.schedule()
+    return false
+  }
+
   function releaseReturn() {
+    returnOwner = undefined
     returnAnchor.release()
     if (lightboxIndex === null) returningTo = null
   }
@@ -285,7 +298,7 @@ export function createViewerSession(grid: ViewerGrid) {
       hideViewer()
       await tick()
       if (version !== viewVersion) return
-      focusCard(idx)
+      if (!focusReturn(idx, version)) return
       const rect = card.getBoundingClientRect()
       const position = returnPosition(rect, original)
       if (position !== 'preserve') returnAnchor.hold(card, position === 'anchor' ? rect.top + rect.height / 2 : undefined)
@@ -348,7 +361,7 @@ export function createViewerSession(grid: ViewerGrid) {
     if (version !== viewVersion) return
     if (await morphBack(idx, original, version, request?.gesture === 'drag')) {
       if (version === viewVersion) {
-        highlight(idx)
+        if (returnOwner === version) highlight(idx)
         grid.schedule()
       }
       return
@@ -357,7 +370,7 @@ export function createViewerSession(grid: ViewerGrid) {
     hideViewer()
     await tick()
     if (version !== viewVersion) return
-    focusCard(idx)
+    if (!focusReturn(idx, version)) return
     const card = document.getElementById(`card-${idx}`)
     const rect = card?.getBoundingClientRect()
     const position = rect && returnPosition(rect, original)
@@ -370,7 +383,7 @@ export function createViewerSession(grid: ViewerGrid) {
       return
     }
     returningTo = idx
-    await scrollToCard(idx, () => version === viewVersion && returningTo === idx, el => {
+    await scrollToCard(idx, () => version === viewVersion && returnOwner === version, el => {
       returnAnchor.hold(el)
       trace?.returned(el, original)
       highlight(idx)

@@ -49,6 +49,9 @@ if [ "$2" = test:coverage ] && [ -f tests/partial.test.mjs ]; then node --test t
 if [ "$2" = test:chromium ] && [ -f tests/browser/listing.test.mjs ]; then
   MATRIX_BROWSER=chromium node --test tests/browser/listing.test.mjs
 fi
+if [ "$2" = test:portable ] && [ -s tests/browser/navigation.test.mjs ]; then
+  MATRIX_BROWSER=webkit node --test tests/browser/navigation.test.mjs
+fi
 if [ "$2" = build ]; then touch "$3/built"; fi
 if [ "$2" = report:ux ] && [ -f "$MATRIX_TEST_BUILD/built" ]; then
   echo 'measured the fresh build' >> "$GITHUB_STEP_SUMMARY"
@@ -279,6 +282,8 @@ test('a full review checks actual critical results for the requested scenes on t
   const { cwd, read, invoke } = workspace(t)
   mkdirSync(join(cwd, 'tests/browser'), { recursive: true })
   for (const file of new Set(browserCases().map(item => item.file))) writeFileSync(join(cwd, file), '')
+  writeFileSync(join(cwd, 'tests/browser/navigation.test.mjs'),
+    "import { test } from 'node:test'\ntest('[A1 A7 A8] search snapshots restore their own next page', () => {})")
   for (const name of units.A8) writeFileSync(join(cwd, 'tests/' + name + '.test.mjs'), '')
   assert.equal(handoff(cwd, '--init', '旧设置', '排序').status, 0)
   const plan = JSON.parse(read('reports/handoff.json'))

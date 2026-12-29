@@ -456,6 +456,153 @@ for (const [width, simultaneous] of [[719, false], [719, true], [720, false], [7
   })
 }
 
+test('[A3 A4 A5 A6] a held Space on a zoom button cannot repeat into the next video', async t => {
+  const { page, open } = await fixture(t, () => [...rows(1), toneClip, ...rows(40, 'end')])
+  await page.route('**/tone.mp4', serveTone)
+  await open()
+  await page.locator('#card-0 .img').click()
+  await page.waitForSelector('[data-photo].visible')
+  await page.getByRole('button', { name: '1:1 原始大小' }).focus()
+  await page.keyboard.down('Space')
+  await page.keyboard.press('ArrowDown')
+  await page.waitForFunction(() => document.querySelector('.player video')?.currentTime > 0.1)
+  await page.keyboard.down('Space') // Auto-repeat while the original key is still down.
+  await page.keyboard.up('Space')
+  const video = page.locator('.player video')
+  assert.equal(await video.evaluate(v => v.paused), false)
+  await page.keyboard.press('Space')
+  assert.equal(await video.evaluate(v => v.paused), true)
+})
+
+async function openTonePair(t, reducedMotion, touch) {
+  const next = { data: { ...toneClip.data, name: 't3_next', title: 'Next' } }
+  const { page, open, calls } = await fixture(t, () => [toneClip, next, ...rows(40)], touch)
+  await page.route('**/tone.mp4', serveTone)
+  if (touch) await page.setViewportSize(phone)
+  await page.emulateMedia({ reducedMotion })
+  await open()
+  await page.locator('#card-0 .img')[touch ? 'tap' : 'click']()
+  const playing = id => page.waitForFunction(id => {
+    const video = document.querySelector('.player video')
+    return history.state.rmLightbox === id && !document.querySelector('.img-wrap.moving') &&
+      video && !video.paused && video.currentTime > 0.1
+  }, id)
+  await playing('t3_tone')
+  const video = page.locator('.player video')
+  const rate = await video.evaluate(v => v.playbackRate)
+  const switchPost = async key => {
+    await page.keyboard.press(key)
+    await playing(key === 'ArrowDown' ? 't3_next' : 't3_tone')
+  }
+  return { page, calls, video, rate, switchPost }
+}
+
+for (const reducedMotion of ['no-preference', 'reduce']) {
+  for (const action of ['one way', 'round trip', 'unbound touch', 'boost', 'keyboard only']) {
+    test('[A3 A4 A6] video surface press stays with the selected post: ' + action + ' ' + reducedMotion, async t => {
+      const touch = action === 'unbound touch'
+      const { page, calls, video, rate, switchPost } = await openTonePair(t, reducedMotion, touch)
+      const panel = page.locator('.video-gestures')
+      const { width, height } = page.viewportSize()
+      const x = width / 2, y = height / 2
+      const hit = () => panel.evaluate((el, [x, y]) => document.elementFromPoint(x, y) === el, [x, y])
+      const at = [{ clientX: x, clientY: y, identifier: 0 }]
+      const length = await page.evaluate(() => {
+        window.replacements = []
+        const replace = history.replaceState.bind(history)
+        history.replaceState = (state, ...rest) => {
+          if (state?.rmLightbox) window.replacements.push(state.rmLightbox)
+          return replace(state, ...rest)
+        }
+        return history.length
+      })
+      if (touch) {
+        // Playback failure detaches the source while the same surface still receives touches.
+        await video.dispatchEvent('error')
+        await page.getByRole('button', { name: '重新加载', exact: true }).waitFor()
+      }
+      assert.ok(await hit())
+      if (touch) await panel.dispatchEvent('touchstart', { touches: at })
+      else if (action !== 'keyboard only') {
+        await page.mouse.move(x, y)
+        await page.mouse.down()
+        if (action === 'boost') {
+          await page.getByLabel('2× 下滑锁定').waitFor()
+          assert.equal(await video.evaluate(v => v.playbackRate), 2)
+        }
+      }
+      await switchPost('ArrowDown')
+      if (action === 'round trip') await switchPost('ArrowUp')
+      assert.ok(await hit())
+      if (action === 'boost') {
+        // Keep the original press down through the first second of the new clip.
+        await page.waitForFunction(() => document.querySelector('.player video')?.currentTime >= 1)
+      }
+      await video.evaluate(v => {
+        window.playbackChanges = []
+        for (const type of ['play', 'pause']) v.addEventListener(type, () => window.playbackChanges.push(type))
+      })
+      if (touch) await panel.dispatchEvent('touchend', { changedTouches: at })
+      else if (action !== 'keyboard only') await page.mouse.up()
+      const state = () => video.evaluate(v => ({
+        paused: v.paused, muted: v.muted, rate: v.playbackRate,
+        intent: document.querySelector('button[aria-label="播放"], button[aria-label="暂停"]')?.getAttribute('aria-label')
+      }))
+      const released = await state()
+      // Exercise both continued playback and a new press immediately after the round trip.
+      if (action === 'one way' && !released.paused) {
+        const start = await video.evaluate(v => v.currentTime)
+        await page.waitForFunction(start => document.querySelector('.player video').currentTime > start, start)
+      }
+      if (touch) await page.touchscreen.tap(x, y)
+      else await page.mouse.click(x, y)
+      await afterPaint(page)
+      const fresh = await state()
+      assert.deepEqual({ released, fresh }, {
+        released: { paused: false, muted: true, rate, intent: '暂停' },
+        fresh: { paused: true, muted: true, rate, intent: '播放' }
+      })
+      assert.deepEqual(await page.evaluate(() => window.playbackChanges), ['pause'])
+      assert.deepEqual(await page.evaluate(() => window.replacements),
+        action === 'round trip' ? ['t3_next', 't3_tone'] : ['t3_next'])
+      assert.equal(await page.evaluate(() => history.length), length)
+      assert.equal(await page.evaluate(() => history.state.rmLightbox), action === 'round trip' ? 't3_tone' : 't3_next')
+      assert.equal(calls.length, 1)
+    })
+  }
+}
+
+test('[A3 A4 A6] switching before a lock is released discards only the uncommitted boost', async t => {
+  const { page, video, rate, switchPost } = await openTonePair(t, 'reduce', true)
+  const panel = page.locator('.video-gestures')
+  const at = y => [{ clientX: 195, clientY: y, identifier: 0 }]
+  const prepareLock = async () => {
+    await panel.dispatchEvent('touchstart', { touches: at(370) })
+    await page.getByLabel('2× 下滑锁定').waitFor()
+    assert.equal(await video.evaluate(v => v.playbackRate), 2)
+    await panel.dispatchEvent('touchmove', { touches: at(450) })
+    await page.getByLabel('2× 松手锁定').waitFor()
+  }
+  const unlocked = async () => {
+    await page.locator('.speed-feedback').waitFor({ state: 'detached' })
+    assert.equal(await page.locator('.speed.locked').count(), 0)
+    assert.ok(await video.evaluate((v, rate) => !v.paused && v.muted && v.playbackRate === rate, rate))
+  }
+  await prepareLock()
+  await switchPost('ArrowDown')
+  await panel.dispatchEvent('touchend', { changedTouches: at(450) })
+  await unlocked()
+  await prepareLock()
+  await panel.dispatchEvent('touchcancel', { changedTouches: at(450) })
+  await unlocked()
+  await prepareLock()
+  await panel.dispatchEvent('touchend', { changedTouches: at(450) })
+  await page.getByLabel('已锁定 2×').waitFor()
+  await switchPost('ArrowUp')
+  await page.getByRole('button', { name: /^解锁倍速/ }).waitFor()
+  assert.ok(await video.evaluate(v => !v.paused && v.muted && v.playbackRate === 2))
+})
+
 test('[A3 A4 A6] releasing a held sound button after a switch never unmutes the next post', async t => {
   const next = { data: { ...toneClip.data, name: 't3_next', title: 'Next' } }
   const { page, open } = await fixture(t, () => [toneClip, next, ...rows(40)])

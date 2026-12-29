@@ -28,7 +28,8 @@ export function viewerShortcut(e: KeyboardEvent, { draggingTimeline, isZoomed, p
     if (e.key === ' ' && video) {
       if (e.target instanceof Element && e.target.closest('button, a')) return 'wake'
       e.preventDefault()
-      return 'play'
+      // A held Space may have started on a different slide's button.
+      return e.repeat ? 'wake' : 'play'
     }
   }
   return 'wake'

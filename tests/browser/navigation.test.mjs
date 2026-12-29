@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { searchAdapter } from '../support/search.mjs'
 import { afterPaint, delayChunk, fixture, homeInput, homeUrl, interruptRestore, origin, rows, searchFor, viewerChunk } from './fixture.mjs'
 
 test('navigation replaces an earlier snapshot when a new sort returns no posts', async t => {
@@ -984,3 +985,108 @@ for (const restore of [false, true]) {
     assert.equal(calls.length, restore ? 2 : 1)
   })
 }
+
+// The normal CI build has no external parser. When supplied, test its own
+// listing JSON end to end, including how it persists and reads each cursor.
+async function moonSearch(t, reply) {
+  const { page, open } = await fixture(t)
+  const requests = []
+  const adapter = process.env.MATRIX_PARSER && searchAdapter(reply)
+  // Model a proxy that finishes its own work even after the caller aborts.
+  await page.addInitScript(() => {
+    const original = window.fetch.bind(window)
+    window.fetch = (input, options) => String(input).includes('/search.json') ? original(input) : original(input, options)
+  })
+  await page.route('https://i.redd.it/*', route => route.fulfill({
+    contentType: 'image/svg+xml',
+    body: '<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="900"><rect width="1200" height="900" fill="blue"/></svg>'
+  }))
+  await page.route('**/search.json*', async route => {
+    const url = new URL(route.request().url())
+    const after = url.searchParams.get('after'), ref = url.searchParams.get('rm_page')
+    requests.push([after, ref])
+    if (adapter) {
+      const result = await adapter.request(url)
+      return result?.data ? route.fulfill({ json: result }) : route.fulfill({ status: result?.status || 502 })
+    }
+    const answer = ref === 'end' ? { names: [] } : await reply(after ? ref : null, url.searchParams.get('sort'))
+    if (typeof answer === 'number') return route.fulfill({ status: answer })
+    const children = answer.names.map(name => ({
+      data: { name: 't3_' + name, title: name, url: 'https://images.example/' + name + '.svg' }
+    }))
+    return route.fulfill({ json: { data: { children, rm_page: children.length ? answer.next || 'end' : null } } })
+  })
+  await open()
+  await page.waitForSelector('#card-0 img.shown[alt="sky0"]')
+  return { page, requests }
+}
+
+const moonPage = (label, next) => ({
+  names: Array.from({ length: 60 }, (_, i) => i === 59 ? 'last' : label + i), next
+})
+
+for (const second of ['end', 'different']) {
+  test('[A1 A7 A8] search snapshots restore their own next page across Back and Forward · ' + second, async t => {
+    const answers = [moonPage('first', 'orbit'), moonPage('second', second === 'end' ? '' : 'eclipse')]
+    const { page, requests } = await moonSearch(t, cursor => cursor ? moonPage(cursor) : answers.shift())
+    const visit = () => page.evaluate(() => history.state.rmFeed)
+    await searchFor(page, 'moon')
+    await page.waitForSelector('#card-0 img.shown[alt="first0"]')
+    const first = await visit()
+    await page.locator('.query').click()
+    await page.waitForSelector('#card-0 img.shown[alt="sky0"]')
+    await searchFor(page, 'moon')
+    await page.waitForSelector('#card-0 img.shown[alt="second0"]')
+    const other = await visit()
+    assert.notEqual(first, other)
+    await page.evaluate(() => history.go(-2))
+    await page.waitForSelector('#card-0 img.shown[alt="first0"]')
+    assert.equal(await visit(), first)
+    await page.evaluate(() => scrollTo(0, document.body.scrollHeight))
+    await page.waitForSelector('#card-60 img.shown, .foot.note')
+    assert.equal(await page.evaluate(() =>
+      document.querySelector('#card-60 img.shown')?.alt ?? document.querySelector('.foot.note')?.textContent
+    ), 'orbit0')
+    await page.evaluate(() => history.go(2))
+    await page.waitForSelector('#card-0 img.shown[alt="second0"]')
+    assert.equal(await visit(), other)
+    await page.evaluate(() => scrollTo(0, document.body.scrollHeight))
+    if (second === 'end') await page.getByText('已经到底了 · 共 60 张').waitFor()
+    else await page.waitForSelector('#card-60 img.shown[alt="eclipse0"]')
+    assert.deepEqual(requests.map(([after]) => after), [null, null, 't3_last', 't3_last'])
+    assert.notEqual(requests[2][1], requests[3][1])
+  })
+}
+
+test('[A1 A7 A8] search snapshots keep the accepted continuation after cancelling a refresh', async t => {
+  const late = Promise.withResolvers()
+  const answers = [moonPage('first', 'orbit'), late.promise]
+  const { page, requests } = await moonSearch(t, cursor => cursor ? moonPage(cursor) : answers.shift())
+  await searchFor(page, 'moon')
+  await page.waitForSelector('#card-0 img.shown[alt="first0"]')
+  const entry = await page.evaluate(() => history.state.rmFeed)
+  const started = page.waitForRequest('**/search.json*')
+  await page.locator('.refresh-seg').click()
+  const request = await started
+  await page.waitForSelector('.refresh')
+  await page.keyboard.press('/')
+  await page.waitForSelector('#searchbar:focus')
+  await page.waitForSelector('.refresh', { state: 'detached' })
+  late.resolve(moonPage('late', 'eclipse'))
+  await (await request.response()).finished()
+  await page.keyboard.press('Escape')
+  await page.waitForSelector('#searchbar', { state: 'detached' })
+  assert.equal(await page.evaluate(() => history.state.rmFeed), entry)
+  await page.waitForSelector('#card-0 img.shown[alt="first0"]')
+  // Let the search layer finish restoring its own scroll position first.
+  await afterPaint(page)
+  await page.evaluate(() => scrollTo(0, document.body.scrollHeight))
+  await page.waitForSelector('#card-59 img.shown')
+  await afterPaint(page)
+  assert.equal(requests.length, 2)
+  await page.mouse.move(450, 320)
+  await page.mouse.wheel(0, 150)
+  await page.waitForSelector('#card-60 img.shown')
+  assert.equal(await page.locator('#card-60 img.shown').getAttribute('alt'), 'orbit0')
+  assert.deepEqual(requests.map(([after]) => after), [null, null, 't3_last'])
+})

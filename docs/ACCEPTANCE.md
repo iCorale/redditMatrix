@@ -40,6 +40,9 @@
 
 | 场景 | 组合操作与预期 | 验证入口 |
 | --- | --- | --- |
+| A2、A3、A7 | 关图后焦点已回到网格，分别在原生视图过渡与备用平滑滚动中斜滚。位置不拉回、不补亮。横向分量大于或等于纵向时不重试，之后明确纵滚只重试一次 | [返回接管](../tests/browser/resilience.test.mjs) |
+| A1、A7、A8 | 同词同末帖两次搜索，前进后退分别续到各自下一页。另测同一次访问内刷新取消，旧响应迟到。用本地脚本核对引用丢失、回收和写入失败 | [搜索访问](../tests/browser/navigation.test.mjs)、[脚本](../tests/partial.test.mjs) |
+| A3、A4、A5、A6 | 按住缩放按钮或视频画面，换图、换帖、返回再松手。核对焦点、空格连发、位置、播放和首次新点击。用触屏点缩放工具边缘，检查更多菜单与返回 | [缩放](../tests/browser/portable.test.mjs)、[按压](../tests/browser/lightbox.test.mjs)、[触控](../tests/browser/controls.test.mjs) |
 | A1、A3、A4、A5、A6、A8 | 开图中断再开，图集切图再跨帖，首次失败连试，循环后主动定位，开声回退遇到迟到响应。核对样本归属、筛选后完整复制、返回偏移及清空撤销 | [测量操作](../tests/browser/measurement.test.mjs)、[样本边界](../tests/measurement.test.mjs) |
 | A1、A8 | 搜索清空后遇到保存失败，另一个标签页新增词条。重试和撤销都保留新词。重新打开搜索后用键盘撤销，焦点回到新输入框，撤销期限不延长 | [搜索](../tests/browser/controls.test.mjs)、[计时](../tests/state.test.mjs) |
 | A1、A2、A7 | 短横屏展开时间范围后点相关版块。横滑不触发列表重试，外部滑动收起后键盘首次激活有效。回到网格纵滑只重试一次 | [控件](../tests/browser/controls.test.mjs)、[弱网](../tests/browser/resilience.test.mjs) |

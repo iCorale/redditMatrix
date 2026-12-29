@@ -944,3 +944,85 @@ test('a passive result cannot cancel an undo or extend its deadline', async t =>
   t.mock.timers.tick(1000)
   assert.equal(currentToast(), null)
 })
+
+test('search snapshots commit references with accepted posts, including repeated pages and sort changes', async t => {
+  const { getPosts } = await server.ssrLoadModule('/src/utils/api.ts')
+  const moon = { ...space, query: 'moon' }
+  const requests = []
+  const page = (ref, name = 'moon') => Response.json({ data: {
+    children: name ? [{ data: { name: 't3_' + name, url: 'https://images.example/moon.jpg' } }] : [],
+    rm_page: ref
+  } })
+  const late = Promise.withResolvers()
+  const answers = [page('first'), new Response(null, { status: 502 }), page('second'), page(undefined, ''), page('bad ref'),
+    page(null, ''), late.promise, page('fresh'), page('sorted'), page('final', 'orbit')]
+  t.mock.method(globalThis, 'fetch', async input => {
+    const { searchParams } = new URL(input)
+    requests.push(['after', 'sort', 'rm_page'].map(key => searchParams.get(key)))
+    return answers.shift()
+  })
+  const listing = createListing(({ subreddit, query, sort }, after, signal, search) =>
+    getPosts(subreddit, query, after, sort, undefined, signal, search))
+  listing.reset(moon)
+  await listing.load('auto')
+  const first = listing.list
+  assert.equal(first.searchRef, 'first')
+  assert.equal((await listing.load('refresh')).kept, true)
+  assert.equal(listing.list.searchRef, 'first')
+  await listing.load('auto')
+  assert.equal(requests.length, 2)
+  await listing.load('gesture')
+  assert.equal(listing.list.posts, first.posts)
+  assert.equal(listing.list.phase, 'repeated')
+  assert.equal(listing.list.searchRef, 'second')
+  for (const count of [3, 4]) {
+    await listing.load('auto')
+    assert.equal(requests.length, count)
+    await listing.load('gesture')
+    assert.equal(listing.list.phase, 'failed')
+    assert.equal(listing.list.searchRef, 'second')
+  }
+  await listing.load('gesture')
+  assert.equal(listing.list.phase, 'ended')
+  await listing.load('gesture')
+  assert.equal(requests.length, 6)
+  const cancelled = listing.load('refresh')
+  listing.cancelRefresh()
+  await listing.load('refresh')
+  late.resolve(page('late'))
+  await cancelled
+  await flush()
+  assert.equal(listing.list.searchRef, 'fresh')
+  listing.reset({ ...moon, sort: 'new' })
+  await listing.load('auto')
+  assert.equal(listing.list.searchRef, 'sorted')
+  listing.reset(moon, first)
+  await listing.load('auto')
+  assert.equal(listing.list.posts.at(-1).postName, 't3_orbit')
+  assert.deepEqual(requests, [
+    [null, 'best', 'start'], [null, 'best', 'start'], ['t3_moon', 'best', 'first'],
+    ['t3_moon', 'best', 'second'], ['t3_moon', 'best', 'second'], ['t3_moon', 'best', 'second'],
+    [null, 'best', 'start'], [null, 'best', 'start'], [null, 'new', 'start'], ['t3_moon', 'best', 'first']
+  ])
+})
+
+test('a legacy search response keeps after pagination and the plain getPosts array contract', async t => {
+  const { getPosts } = await server.ssrLoadModule('/src/utils/api.ts')
+  const calls = []
+  t.mock.method(globalThis, 'fetch', async input => {
+    const { searchParams } = new URL(input)
+    calls.push([searchParams.get('after'), searchParams.get('rm_page')])
+    return Response.json({ data: { children: searchParams.has('after') ? [] : [
+      { data: { name: 't3_moon', url: 'https://images.example/moon.jpg' } }
+    ] } })
+  })
+  assert.ok(Array.isArray(await getPosts('space', 'moon', '')))
+  const listing = createListing(({ subreddit, query, sort }, after, signal, search) =>
+    getPosts(subreddit, query, after, sort, undefined, signal, search))
+  listing.reset({ ...space, query: 'moon' })
+  await listing.load('auto')
+  assert.equal(listing.list.searchRef, undefined)
+  await listing.load('gesture')
+  assert.equal(listing.list.phase, 'ended')
+  assert.deepEqual(calls, [[null, null], [null, 'start'], ['t3_moon', null]])
+})
