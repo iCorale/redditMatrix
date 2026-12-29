@@ -55,17 +55,23 @@ pnpm run report:ux
 
 ### 复测入口
 
-`pnpm run report:ux` 只测上面的图片路径。视频对照脚本和开声素材保存在本机，Git 不跟踪。新检出的仓库可用 `pnpm run check:scene A4 A6` 核对换帖与播放行为。复测下表的耗时需要原留档。
-
-有留档时，在仓库根目录分别抽查静音四档各一次和开声一趟。默认临时构建当前源码，也可将 `MATRIX_TEST_BUILD` 指向已有构建目录。
+按 [README](../README.md#跨浏览器回归)安装依赖和两个内核。新检出的工作树包含[静音测量](../tools/benchmarks/muted/video-bench.mjs)、[开声连滑](../tools/benchmarks/sound/eight.mjs)和原始合成素材。下列命令在仓库根目录运行，测试只访问本地服务。
 
 ```sh
-d=reports/lightbox-audit/video-implementation-8e31046
-MATRIX_BROWSER=chromium REPEAT=1 node --test "$d/benchmarks/video-bench.mjs"
-MATRIX_BROWSER=chromium PROFILE=normal SPEED=1.5 AV_FILE="$d/manual/signal/local-bars-440.mp4" node --test "$d/manual/swipes/eight.mjs"
+# 当前版本。每个内核抽查静音四档各一次，并开声连续浏览八帖
+pnpm run report:baseline video
+MATRIX_BROWSER=webkit pnpm run report:baseline video
+
+# 历史对照。先看排期，去掉 --list 会启动整套长测
+pnpm run report:baseline compare --list
 ```
 
-留档中 `video-bench.mjs`、`eight.mjs`、`local-bars-440.mp4` 的 SHA-256 前 12 位依次为 `948cb1ebbf68`、`88c7c06de8af`、`9bfa355304b7`。完整对照按 `$d/benchmarks/README.md` 的「复现命令」在新临时目录构建两版，轮换顺序跑两个内核。核对输出目录下的 `video-pair.md`（静音）和 `combined.md`（开声）。单次抽查不并入对照。
+- **当前版本**用临时构建。已构建时可设 `MATRIX_TEST_BUILD` 指向对应的 Pages 产物。查看输出目录的 `muted.log` 与 `sound.log`。抽查用于核实测量链路，不并入历史分位数。`pnpm run report:ux` 仍只测[图片路径](#浏览体验)。
+- **历史对照**用 [固定顺序](../tools/benchmarks/plan.mjs)串行执行 324 个进程级测量任务，含预热，耗时数小时。需要完整 Git 历史、`tar` 和 macOS 的两套浏览器内核。运行 `pnpm run report:baseline compare` 后，[脚本](../tools/benchmarks/run.mjs)用 `git archive` 分别构建 `8e31046`、`df2b0c3`，不切换当前分支。两轮对照交换先后顺序，使用同一套观察脚本。首开与后续换帖分别统计。
+- **输出与续跑** 日志与汇总写入命令打印的系统临时目录。保留长期证据时将整个目录复制到工作树外。相同机器与环境下用 `pnpm run report:baseline compare --resume "$out"` 继续，`out` 指向上次的输出目录。脚本核对工具、素材、依赖锁和运行环境标识。失败与中断日志另存为 `.failed`，不填补缺失的样本。
+- **读结果** `ux-pair.json` 对应图片，`video-pair.md` 对应静音，`combined.md` 对应开声，`sequence.md` 对照执行顺序。WebKit 首开和原生对照分别看 `startup/table.md`、`bare-order/table.md`。查阅失败记录后再解释结果。重跑会产生新数据，不能据此还原历史日志。
+
+测试素材 `tools/benchmarks/fixtures/local-bars-440.mp4` 是 14 秒、540 × 960、24 fps 的合成色条，含低电平 440 Hz 单音。保留原始编码以便比较下载量和缓冲。[完整性检查](../tests/benchmarks.test.mjs)核对文件指纹、轮换顺序和缺样反例。素材不进入网页构建。
 
 ### 静音从图片切到视频
 
@@ -109,6 +115,8 @@ MATRIX_BROWSER=chromium PROFILE=normal SPEED=1.5 AV_FILE="$d/manual/signal/local
 ## 长时间浏览
 
 ### 视频资源释放
+
+运行 `pnpm run report:baseline retention`，核对[连续访问](../tools/benchmarks/retention/cycles.mjs)和[原生视频对照](../tools/benchmarks/retention/bare.mjs)。结果在输出目录的 `table.md` 与 `counts.json`。与视频抽查一样，默认构建当前版本。
 
 在同一页面连续打开、变速、换帖两次并后退。两个内核分别在关闭测量和深度诊断下各做 22 次，共 88 次。关闭后元素均暂停并移出，媒体源属性已清除，网络状态、就绪等级和缓冲区间数均为 0。WebKit 的 44 个音频上下文均关闭。深度报告保留最近 20 次访问和 40 次换帖。两个内核在单独的原生视频对照中清源后仍能读到旧的 `currentSrc`，不能仅凭这个字符串判断是否还在加载。
 

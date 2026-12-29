@@ -67,7 +67,7 @@ function collect(path, source, entries) {
       }
       if (/^(?:t\.)?assert(?:\.|$)/.test(call)) add('断言删除或修改，可能弱化', print(node))
       // Browser tests also verify a visible outcome by waiting for it.
-      if (path.startsWith('tests/browser/') && (call === 'checkPixels' ||
+      if ((path.startsWith('tests/browser/') || path.startsWith('tools/benchmarks/')) && (call === 'checkPixels' ||
         /\.waitFor(?:Function|Selector|Request|Response|URL|LoadState)?$/.test(call))) {
         add('浏览器验证条件删除或修改', print(node))
       }
@@ -86,10 +86,10 @@ function collect(path, source, entries) {
 function compare(paths, original, read, flag) {
   const before = new Map(), after = new Map()
   for (const path of paths) {
-    if (/^(docs\/BASELINE\.md|scripts\/(size-baseline\.json|report-(size|coverage)\.mjs))$/.test(path)) flag(budget, path)
+    if (path.startsWith('tools/benchmarks/') || /^(docs\/BASELINE\.md|scripts\/(size-baseline\.json|report-(size|coverage)\.mjs))$/.test(path)) flag(budget, path)
     if (/^(AGENTS|docs\/(UX|DESIGN|ACCEPTANCE|DECISIONS|SURGE))\.md$/.test(path)) flag('产品行为约定文件有变动', path)
     if (/^(scripts\/(build|review|failures|scenes|check-[\w-]+)\.mjs|\.github\/workflows\/tests\.yml|deploy\.sh)$/.test(path)) flag(checks, path)
-    if (!/^(?:tests\/.+\.mjs|tools\/jpeg\/.+\.test\.mjs|src\/.+\.ts|package\.json)$/s.test(path)) continue
+    if (!/^(?:(?:tests|tools\/benchmarks)\/.+\.mjs|tools\/jpeg\/.+\.test\.mjs|src\/.+\.ts|package\.json)$/s.test(path)) continue
     const old = original(path)
     const current = read(path)
     if (path === 'package.json') {

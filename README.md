@@ -114,7 +114,7 @@ pnpm run report:ux
 
 `validate` 检查 Svelte 和 TypeScript，错误和警告都会使检查失败。`test` 覆盖列表状态、存储、图片解码、手势和构建资源检查。未设置 `MATRIX_PARSER` 时跳过外部解析器用例。浏览器测试默认在临时目录构建，使用独立浏览器会话和模拟数据。
 
-`lint` 使用 ESLint 检查源码、脚本和通用测试，包含未使用变量、显式 `any`、重复导入、行尾空白和 Svelte 编译问题。`format:check` 使用 Prettier 检查项目、Lint 和 CI 配置。
+`lint` 使用 ESLint 检查源码、脚本、通用测试和基线测量工具，包含未使用变量、显式 `any`、重复导入、行尾空白和 Svelte 编译问题。`format:check` 使用 Prettier 检查项目、Lint 和 CI 配置。
 
 `test:coverage` 运行一次完整的 `pnpm test`（`test:core` 为兼容别名），通过 c8 为 `src/**/*.ts` 输出文本、HTML、LCOV 和 JSON 摘要。可打开 `coverage/index.html` 检查各模块。该指标只反映 Node 测试执行到的代码，包含未执行的 TypeScript 文件，受 Vite 转换影响。浏览器中的组件模板、交互和 Worker 执行不计入这项覆盖率。
 
@@ -138,6 +138,12 @@ MATRIX_BROWSER=webkit pnpm run test:portable
 - `test:chromium` 使用 Chromium 运行全部 `tests/browser/*.test.mjs`，在可移植测试的基础上增加首页、列表、交互和虚拟网格测试。完整的 `test:browser` 包含依赖 Chrome 调试协议的手势用例，只适合 Chrome 或 Chromium。
 
 设置 `MATRIX_SOAK=1` 可延长[长滚动测试](docs/BASELINE.md#浏览器长滚动)。日志报告挂载卡片数和存活的图片 Blob URL 数量峰值。Chromium 还会通过弱引用抽样图片节点，在强制垃圾回收后检查已卸载的图片是否仍被持有。真机内存占用仍需单独测量。
+
+#### 本地文件与基线复测
+
+- 运行 `pnpm run report:baseline video` 抽查当前构建的静音换帖和开声连滑，运行 `pnpm run report:baseline retention` 检查反复打开和关闭后的资源释放。历史对照、素材和日志说明见[复测入口](docs/BASELINE.md#复测入口)。这些长测单独运行，日常审查不自动启动。
+- 可复用工具和测试输入随 Git 保存。一次性实验、截图和对照构建放到工作树外的临时目录。`coverage/`、`dist-pages/` 可分别用 `pnpm run test:coverage` 和 `pnpm run build` 重建。
+- `reports/` 只存当前本地审查报告与[交接记录](docs/ACCEPTANCE.md#交接核验)。切换任务前成对归档。删除后可以重新验证，无法自动找回此前的任务分工和复核结论。
 
 #### 持续集成
 

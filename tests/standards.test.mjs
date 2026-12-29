@@ -183,3 +183,16 @@ test('recommendations and standards use the task start across commits, with expl
   assert.match(recommend(), /check:index/)
   assert.doesNotMatch(recommend('--base', 'HEAD'), /check:index/)
 })
+
+test('baseline tools and fixtures stay visible to standards review', t => {
+  const { cwd, write, commit, check } = fixture(t)
+  mkdirSync(join(cwd, 'tools/benchmarks'), { recursive: true })
+  write('tools/benchmarks/video.mjs', 'assert.equal(calls, 1)\nawait page.waitForSelector(".photo")')
+  commit()
+  write('tools/benchmarks/video.mjs', 'assert.equal(calls, 2)')
+  write('tools/benchmarks/bars.mp4', 'fixture')
+  const report = check()
+  assert.match(report, /预算.*bars\.mp4/)
+  assert.match(report, /断言.*video\.mjs/)
+  assert.match(report, /浏览器验证.*video\.mjs/)
+})

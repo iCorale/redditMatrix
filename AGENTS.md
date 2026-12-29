@@ -31,6 +31,7 @@
 - 修改通用控件先看[设计规范](docs/DESIGN.md)，沿用已有样式入口和[人工检查](docs/ACCEPTANCE.md#需要人看的部分)。
 - 产品取舍和交互行为查[产品原则与交互约定](docs/UX.md)，改过去的方案先查[决策记录](docs/DECISIONS.md)。
 - 性能对比用[测量方法与基线](docs/BASELINE.md)和 `pnpm run report:ux`。模块分工、缓存和内存预算见[架构与实现](docs/ARCHITECTURE.md)，构建和完整命令见 [README](README.md)。[经验归档](docs/ACCEPTANCE.md#经验归档)只更新对应位置。
+- 可复用的测量工具和素材随 Git 保存，参见[复测入口](docs/BASELINE.md#复测入口)。一次性实验写到工作树外。
 - 改列表来源、搜索解析、代理或 Surge 前先读 [Surge 维护说明](docs/SURGE.md)，沿用其中的来源限制、脚本地址、调试和推送更新流程。前端仓库不负责解析 HTML。
 
 Svelte 的 `<script context="module">` 和实例脚本共用 import。同一名字不要在两边各 import 一次。
