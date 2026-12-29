@@ -439,10 +439,16 @@ test('the selection hops as it lands without leaving its row', async t => {
     const height = face.getBoundingClientRect().height
     const middle = () => { const r = face.getBoundingClientRect(); return r.left + r.width / 2 }
     const start = middle()
+    // Pause the travel animation when the selection commits. A slow next
+    // frame can outlast the whole hop. Leave the separate glass lift alone.
+    const travel = () => face.getAnimations().find(a => a.effect.getKeyframes().some(frame => 'translate' in frame))
+    const capture = new MutationObserver(() => queueMicrotask(() => travel()?.pause()))
+    capture.observe(buttons[to], { attributeFilter: ['aria-selected', 'aria-checked'] })
     buttons[to].click()
     await new Promise(requestAnimationFrame)
-    const [motion] = face.getAnimations()
-    motion.pause()
+    capture.disconnect()
+    const motion = travel()
+    if (motion?.playState !== 'paused') throw Error('No paused selection movement')
     const { duration } = motion.effect.getTiming()
     // A custom property here would pull the movement off the compositor and
     // stall it while the new list renders.

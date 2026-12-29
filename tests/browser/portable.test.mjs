@@ -2243,7 +2243,9 @@ test('a muted swipe promotes the preloaded clip without a second transfer', asyn
   })
   await open()
   await page.locator('#card-0 .img').tap()
-  await page.waitForFunction(() => document.querySelector('video')?.readyState >= 2)
+  // Only a presented frame can be retained on the outgoing slide.
+  await page.waitForFunction(() => document.querySelector('.player video')?.readyState >= 2 &&
+    document.querySelector('.img-wrap:not(.covering)'))
   const overlay = page.locator('.overlay')
   const point = clientY => [{ clientX: 180, clientY, identifier: 0 }]
   await overlay.dispatchEvent('touchstart', { touches: point(560) })
@@ -2251,12 +2253,18 @@ test('a muted swipe promotes the preloaded clip without a second transfer', asyn
   await page.waitForSelector('.page canvas.slide')
   await page.emulateMedia({ reducedMotion: 'no-preference' })
   const before = requests
-  await overlay.dispatchEvent('touchend', { changedTouches: point(300) })
-  await page.waitForFunction(() => {
-    const el = document.querySelector('.player video')
-    return el?.src.endsWith('white.mp4') && el.readyState >= 2 && !el.paused
-  })
-  await page.waitForSelector('.departing video')
+  // Observe both videos in the same frame. A second round trip to the
+  // browser can outlast the entire swipe animation on a busy runner.
+  await Promise.all([
+    page.waitForFunction(() => {
+      const el = document.querySelector('.player video')
+      const leaving = document.querySelector('.departing video')
+      if (!leaving?.checkVisibility({ visibilityProperty: true })) return false
+      const { width, height } = leaving.getBoundingClientRect()
+      return width > 0 && height > 0 && el?.src.endsWith('white.mp4') && el.readyState >= 2 && !el.paused
+    }),
+    overlay.dispatchEvent('touchend', { changedTouches: point(300) })
+  ])
   await page.waitForSelector('.departing', { state: 'detached' })
   assert.equal(requests, before)
   await checkPixels(page, [{ x: 80, y: 422, rgb: [255, 255, 255] }])

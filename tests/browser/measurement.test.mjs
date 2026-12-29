@@ -1035,6 +1035,16 @@ for (const manual of [false, true]) {
           window.commands.push([this === window.first, this.muted])
           if (window.commands.length <= (manual ? 3 : 2))
             return Promise.reject(new DOMException('denied', 'NotAllowedError'))
+          // The playback clock can run ahead of the two presented frames needed by the trace.
+          const video = this
+          let previous
+          video.requestVideoFrameCallback(function frame(_, { mediaTime }) {
+            if (mediaTime > previous) window.advanced = true
+            else {
+              previous = mediaTime
+              video.requestVideoFrameCallback(frame)
+            }
+          })
         }
         return play.call(this)
       }
@@ -1057,7 +1067,7 @@ for (const manual of [false, true]) {
     } else await live.getByText(/播放中 · 已退静音/).waitFor()
     await page.waitForFunction(() => {
       const video = document.querySelector('.player video')
-      return video === window.first && video.src.endsWith('/second.mp4') && video.currentTime > 0.35
+      return video === window.first && video.src.endsWith('/second.mp4') && video.currentTime > 0.35 && window.advanced
     })
     await live.getByText(/播放中/).waitFor()
     assert.deepEqual(await page.evaluate(() => window.commands), [[false, false], [true, false], [true, true],
