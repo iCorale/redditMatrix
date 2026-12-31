@@ -6,6 +6,18 @@ export type ViewportRegion = {
 }
 export type JpegRegion = ViewportRegion & { strips?: Strip[] }
 
+export function originalPixels(region: ViewportRegion) {
+  return region.denominator === 1 && region.width === region.outputWidth && region.height === region.outputHeight &&
+    Number.isInteger(region.x) && Number.isInteger(region.y)
+}
+
+export function containsCrop(previous: ViewportRegion, next: ViewportRegion) {
+  return originalPixels(previous) && originalPixels(next) &&
+    previous.x <= next.x && previous.y <= next.y &&
+    previous.x + previous.width >= next.x + next.width &&
+    previous.y + previous.height >= next.y + next.height
+}
+
 // Coordinates are relative to the new canvas. A diagonal pan exposes an L:
 // the full-width top/bottom strip owns the corner, the side stops short of it.
 export function exposed(previous: ViewportRegion, next: ViewportRegion) {
@@ -14,8 +26,7 @@ export function exposed(previous: ViewportRegion, next: ViewportRegion) {
   const w = Math.abs(dx), h = Math.abs(dy)
   if (w >= width || h >= height || (!w && !h)) return
   for (const r of [previous, next]) {
-    if (r.denominator !== 1 || r.width !== width || r.height !== height ||
-        width !== r.outputWidth || height !== r.outputHeight || !Number.isInteger(r.x) || !Number.isInteger(r.y)) return
+    if (!originalPixels(r) || r.width !== width || r.height !== height) return
   }
   const strips: Strip[] = []
   if (h) strips.push({ x: 0, y: dy > 0 ? height - h : 0, width, height: h })

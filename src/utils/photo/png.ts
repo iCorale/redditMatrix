@@ -1,5 +1,5 @@
 import { overviewSize } from './grid'
-import { MAX_PATCH_PIXELS, type ViewportRegion } from './viewport'
+import { MAX_PATCH_PIXELS, originalPixels, type ViewportRegion } from './viewport'
 
 export type PngRequest = {
   file: Blob
@@ -82,7 +82,7 @@ export async function pngPixels({ file, rawWidth: w, rawHeight: h, targetWidth, 
   const { channels, reader } = scanlines(new Uint8Array(await file.arrayBuffer()), w, h)
   const colour = channels >= 3, opaque = channels % 2 === 1
   const pixels = new Uint8ClampedArray(width * height * 4)
-  const sums = new Float64Array(width * 4)
+  const sums = region && originalPixels(region) ? null : new Float64Array(width * 4)
   let row = new Uint8Array(w * channels + 1), above = new Uint8Array(row.length)
   let used = 0, line = 0, out = 0
   const first = Math.round(y)
@@ -99,7 +99,20 @@ export async function pngPixels({ file, rawWidth: w, rawHeight: h, targetWidth, 
         if (line >= h) throw Error('Unexpected PNG data')
         used = 0
         restore(row, above, channels)
-        if (line >= first && out < height) {
+        const visible = line >= first && out < height
+        if (visible && !sums) {
+          // At 1:1 only expand the channels. Transparent pixels keep the
+          // same zero RGB as the alpha-weighted path below.
+          let dst = out++ * width * 4
+          for (let i = 1 + x * channels, end = i + width * channels; i < end; i += channels, dst += 4) {
+            const alpha = opaque ? 255 : row[i + channels - 1]
+            if (!alpha) continue
+            pixels[dst] = row[i]
+            pixels[dst + 1] = colour ? row[i + 1] : row[i]
+            pixels[dst + 2] = colour ? row[i + 2] : row[i]
+            pixels[dst + 3] = alpha
+          }
+        } else if (visible && sums) {
           const bottom = Math.round(y + (out + 1) * dy)
           const lastRow = line + 1 >= bottom
           for (let j = 0; j < width; j++) {

@@ -175,6 +175,64 @@ test('a card keeps a screen-sized sample of a large original', () => {
   assert.equal(grid.overviewDenominator(12000, 9000), 8)
 })
 
+test('only a contained crop of the same original pixels can skip decoding', () => {
+  const old = { x: 10, y: 20, width: 8, height: 6, outputWidth: 8, outputHeight: 6, denominator: 1 }
+  const next = { x: 12, y: 21, width: 6, height: 5, outputWidth: 6, outputHeight: 5, denominator: 1 }
+  assert.ok(viewport.containsCrop(old, next))
+  for (const change of [{ x: 9 }, { x: 13 }, { y: 19 }, { y: 22 }, { x: 11.5 }, { denominator: 2 }, { outputWidth: 5 }])
+    assert.equal(viewport.containsCrop(old, { ...next, ...change }), false)
+  for (const change of [{ y: 20.5 }, { denominator: 2 }, { outputHeight: 5 }])
+    assert.equal(viewport.containsCrop({ ...old, ...change }, next), false)
+})
+
+function mockCrop(t, snapshot) {
+  const previous = globalThis.createImageBitmap
+  globalThis.createImageBitmap = snapshot
+  t.after(() => {
+    if (previous === undefined) delete globalThis.createImageBitmap
+    else globalThis.createImageBitmap = previous
+  })
+  const old = { x: 10, y: 20, width: 8, height: 6, outputWidth: 8, outputHeight: 6, denominator: 1 }
+  const next = { x: 12, y: 21, width: 6, height: 5, outputWidth: 6, outputHeight: 5, denominator: 1 }
+  return { old, next, canvas: { width: old.width, height: old.height } }
+}
+
+test('a cancelled crop closes its snapshot without resizing the old canvas or reading the file', async t => {
+  const copy = Promise.withResolvers()
+  let args, closed = 0
+  const { old, next, canvas } = mockCrop(t, (...values) => { args = values; return copy.promise })
+  const read = t.mock.method(globalThis, 'fetch', () => { throw Error('unexpected request') })
+  const controller = new AbortController()
+  const work = photos.paintRegion({ format: 'png', original: 'https://images.example/trim.png' },
+    next, canvas, controller.signal, undefined, undefined, old)
+  controller.abort()
+  copy.resolve({ width: 6, height: 5, close() { closed++ } })
+  await assert.rejects(work, { name: 'AbortError' })
+  assert.deepEqual(args, [canvas, 2, 1, 6, 5])
+  assert.equal(closed, 1)
+  assert.equal(read.mock.callCount(), 0)
+  assert.deepEqual(canvas, { width: 8, height: 6 })
+})
+
+test('an interrupted redraw after a failed snapshot cannot reuse the cleared pixels', async t => {
+  let closed = 0, decodes = 0
+  const { old, next, canvas } = mockCrop(t, async () => ({ width: 6, height: 5, close() { closed++ } }))
+  canvas.getContext = () => ({ drawImage() { throw Error('draw failed') } })
+  t.mock.method(globalThis, 'fetch', async () => new Response(TINY_JPEG))
+  const photo = { format: 'jpg', orientation: 1, original: 'https://images.example/redraw.jpg' }
+  const jpeg = {
+    exposed() { assert.fail('a cleared canvas has no overlap') },
+    draw() { decodes++; throw new DOMException('interrupted', 'AbortError') }
+  }
+  // An interruption leaves the last completed coordinates on the surface.
+  for (const region of [next, { ...old, x: old.x + 1 }]) {
+    const work = photos.paintRegion(photo, region, canvas, new AbortController().signal, jpeg, undefined, old)
+    await assert.rejects(work, { name: 'AbortError' })
+  }
+  assert.equal(closed, 1)
+  assert.equal(decodes, 2)
+})
+
 test('overlap strips cover every newly exposed pixel exactly once in either direction', () => {
   const from = { x: 100, y: 200, width: 17, height: 13, outputWidth: 17, outputHeight: 13, denominator: 1 }
   for (const dx of [-16, -3, 0, 5, 16]) for (const dy of [-12, -4, 0, 1, 12]) {
@@ -750,6 +808,21 @@ test('PNG overviews average uneven rows and columns across all four supported co
     const image = await pngPixels({ file, rawWidth: 5, rawHeight: 5, targetWidth: 2 })
     assert.deepEqual([image.width, image.height], [2, 2])
     assert.deepEqual([...image.pixels], rgba, 'PNG colour type ' + mode)
+  }
+})
+
+test('1:1 PNG crops expand each colour mode and clear invisible colour', async () => {
+  const { pngPixels } = await server.ssrLoadModule('/src/utils/photo/png.ts')
+  const region = { x: 1, y: 0, width: 2, height: 1, denominator: 1, outputWidth: 2, outputHeight: 1 }
+  for (const [mode, row, expected] of [
+    [0, [1, 19, 24], [19, 19, 19, 255, 24, 24, 24, 255]],
+    [2, [1, 2, 3, 19, 25, 80, 24, 27, 90], [19, 25, 80, 255, 24, 27, 90, 255]],
+    [4, [1, 2, 19, 0, 24, 1], [0, 0, 0, 0, 24, 24, 24, 1]],
+    [6, [1, 2, 3, 4, 19, 25, 80, 0, 24, 27, 90, 127], [0, 0, 0, 0, 24, 27, 90, 127]]
+  ]) {
+    const file = new Blob([png(3, 1, mode, Buffer.from([0, ...row]))])
+    const result = await pngPixels({ file, rawWidth: 3, rawHeight: 1, region })
+    assert.deepEqual([...result.pixels], expected, 'PNG colour type ' + mode)
   }
 })
 

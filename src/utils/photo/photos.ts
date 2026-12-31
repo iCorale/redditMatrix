@@ -8,7 +8,7 @@ import { dropSource } from '../actions'
 import { checkAbort, loadBrowserImage, makeOverview, resizedJpeg, type BrowserPhoto } from './browser'
 import { decodeJpeg, decodePng, type createJpegViewport, type RegionTimes } from './decode'
 import { fitsOnCard, overviewDenominator, overviewSize, PHOTO_PRIORITY } from './grid'
-import type { ViewportRegion } from './viewport'
+import { containsCrop, type ViewportRegion } from './viewport'
 
 export type { LargePhoto, Photo } from './cache'
 
@@ -224,6 +224,37 @@ async function prepare(entry: Entry, signal: AbortSignal): Promise<Photo> {
 
 export async function paintRegion(photo: LargePhoto, region: ViewportRegion, canvas: HTMLCanvasElement,
   signal: AbortSignal, jpeg: ReturnType<typeof createJpegViewport>, trace?: RegionTimes, previous?: ViewportRegion) {
+  // An interrupted recovery may leave the last coordinates on a cleared surface.
+  if (!canvas.width) previous = undefined
+  // Snapshot a contained 1:1 crop before resizing clears the canvas.
+  // A tile crossing the old seam still needs the original file.
+  if (previous && containsCrop(previous, region) && typeof createImageBitmap === 'function') {
+    checkAbort(signal)
+    const started = trace ? performance.now() : 0
+    let crop: ImageBitmap | undefined
+    try {
+      crop = await createImageBitmap(canvas, region.x - previous.x, region.y - previous.y, region.width, region.height)
+      checkAbort(signal)
+      canvas.width = region.width
+      canvas.height = region.height
+      canvas.getContext('2d')!.drawImage(crop, 0, 0)
+      if (trace) {
+        trace.overlap = 100
+        trace.draw = performance.now() - started
+      }
+      return
+    } catch {
+      checkAbort(signal)
+      // Fall through to the region decoder. Resizing already erased the
+      // old pixels if the snapshot succeeded but drawing it failed.
+      if (crop) {
+        canvas.width = canvas.height = 0
+        previous = undefined
+      }
+    } finally {
+      crop?.close()
+    }
+  }
   const started = trace ? performance.now() : 0
   const entry = entries.get(photo.original)
   const cached = entry?.original

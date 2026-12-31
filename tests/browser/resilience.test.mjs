@@ -985,6 +985,10 @@ test('[A1 A5] original pixels span a high-density viewport in bounded patches th
   await page.getByText('查看报告', { exact: true }).tap()
   await page.locator('dialog summary').first().tap()
   await page.locator('dialog details p').filter({ hasText: /分块 1:1 .*画布 2732×1024/ }).first().waitFor()
+  // Rounding the new centre differs by engine. At least one of the two
+  // smaller patches stays entirely inside its old canvas.
+  const samples = await page.locator('dialog details p').allTextContents()
+  assert.ok(samples.some(line => /分块 1:1 .*沿用 100% 画布 2730×1023/.test(line)))
   await page.keyboard.press('Escape')
   const tiles = await page.locator('canvas.detail').elementHandles()
   await page.keyboard.press('Escape')
