@@ -53,7 +53,6 @@
 
   .nav-btn {
     position: fixed;
-    top: 50%;
     transform: translateY(-50%);
     z-index: 10;
     cursor: pointer;
@@ -61,8 +60,9 @@
     animation: enter 0.18s ease;
 
     right: var(--lb-right);
-    &.up { top: calc(50% - 3.5rem); }
-    &.down { top: calc(50% + 3.5rem); }
+    --step: var(--nav-step, min(3.5rem, 56px));
+    &.up { top: calc(var(--nav-center, 50%) - var(--step)); }
+    &.down { top: calc(var(--nav-center, 50%) + var(--step)); }
     &:enabled:hover { --glass-floor: 58%; }
     &:disabled { cursor: default; opacity: 0.35; }
   }
@@ -70,14 +70,14 @@
   /* Mouse: each side strip turns the page; the arrow brightens under the pointer. */
   .nav-zone {
     position: fixed;
-    top: 50%;
+    top: var(--nav-center, 50%);
     transform: translateY(-50%);
     height: min(60vh, 28rem);
     z-index: 9;
     width: clamp(4.5rem, 14vw, 9rem);
     display: flex;
     align-items: center;
-    padding: 0 0.75rem;
+    padding: 0 var(--lb-right);
     border: none;
     background: none;
     cursor: pointer;

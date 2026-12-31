@@ -378,6 +378,27 @@ test('a viewport larger than the pixel budget scales down only as far as needed'
   assert.ok(pixels <= viewport.MAX_PATCH_PIXELS && pixels > viewport.MAX_PATCH_PIXELS * 0.99)
 })
 
+test('1:1 viewport patches cover each source pixel once and respect the worker budget', () => {
+  for (const [width, height] of [[2048, 2048], [2732, 2048], [2733, 2049], [7680, 4320], [600, 9001]]) {
+    const view = { left: 0, top: 0, right: width / 2, bottom: height / 2 }
+    const rect = { left: -21, top: -33, right: 5979, bottom: 5967, width: 6000, height: 6000 }
+    const region = viewport.viewportRegion(12000, 12000, rect, view, 2, 64)
+    const tiles = viewport.viewportPatches(region)
+    assert.equal(tiles.length === 1, width * height <= viewport.MAX_PATCH_PIXELS)
+    assert.equal(tiles.reduce((area, t) => area + t.width * t.height, 0), width * height)
+    for (const [i, tile] of tiles.entries()) {
+      assert.equal(tile.denominator, 1)
+      assert.equal(tile.outputWidth, tile.width)
+      assert.equal(tile.outputHeight, tile.height)
+      assert.ok(tile.width * tile.height <= viewport.MAX_PATCH_PIXELS)
+      assert.ok(tile.x >= 42 && tile.y >= 66 && tile.x + tile.width <= 42 + width && tile.y + tile.height <= 66 + height)
+      for (const prev of tiles.slice(0, i))
+        assert.ok(prev.x + prev.width <= tile.x || prev.y + prev.height <= tile.y ||
+          tile.x + tile.width <= prev.x || tile.y + tile.height <= prev.y)
+    }
+  }
+})
+
 test('a grid overview matches its column in device pixels and respects the long edge', async t => {
   const host = imageHost(t)
   const url = 'https://images.example/portrait-budget.jpg'
@@ -1119,4 +1140,27 @@ test('a predecoded image can be borrowed, returned on cancellation and retained 
   const cold = displaySurface(photo)
   assert.notEqual(cold.node, active.node)
   cold.release()
+})
+
+test('only an unclaimed decoded image can be counted as prepared at release', async t => {
+  imageHost(t)
+  const { preparedSurface, prepareSurface, displaySurface } = await server.ssrLoadModule('/src/utils/photo/surface.ts')
+  const decoding = Promise.withResolvers()
+  Image.prototype.complete = true
+  Image.prototype.remove = () => {}
+  Image.prototype.decode = () => decoding.promise
+  const photo = { kind: 'native', src: 'blob:one' }
+  assert.equal(preparedSurface(photo), false)
+  const warm = prepareSurface(photo)
+  assert.equal(preparedSurface(photo), false)
+  decoding.resolve()
+  await warm.decoded
+  assert.equal(preparedSurface(photo), true)
+  assert.equal(preparedSurface({ ...photo }), false)
+  const displayed = displaySurface(photo)
+  assert.equal(preparedSurface(photo), false)
+  displayed.release()
+  assert.equal(preparedSurface(photo), true)
+  warm.release(false)
+  assert.equal(preparedSurface(photo), false)
 })

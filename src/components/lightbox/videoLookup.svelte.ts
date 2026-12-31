@@ -5,9 +5,15 @@ import { videoSource } from '@utils/videoSource'
 
 type Playback = 'loading' | 'video' | 'failed' | 'unavailable' | 'gone'
 
+// A neighbour can lack a listing thumbnail even though its shared lookup
+// already supplied a usable cover. Previewing never starts another lookup.
+export function previewCover(post: Post) {
+  return post.fullUrl || post.url || peekRedgifsMedia(redgifsSlug(post.embedUrl ?? ''))?.poster || ''
+}
+
 // The grid and predictions share the file lookup. The selected post owns
 // its fallback cover, retry and permission to publish the result.
-export function createVideoLookup(selected: () => Post | undefined) {
+export function createVideoLookup(selected: () => Post | undefined, resolved: (id: string) => void) {
   const source = $derived(selected()?.embedUrl ?? '')
   const id = $derived(source ? selected()?.id : undefined)
   const cover = $derived(source ? selected()?.fullUrl ?? selected()?.url ?? '' : '')
@@ -39,6 +45,7 @@ export function createVideoLookup(selected: () => Post | undefined) {
     // deletion is final. Retry silently once, then offer a manual retry.
     void getRedgifsMedia(key, true).then(result => {
       if (!current()) return
+      if (result) resolved(post)
       if (result && result.poster) posterUrl = result.poster
       if (result && (result.video || result.gone)) {
         videoUrl = result.video
@@ -65,7 +72,6 @@ export function createVideoLookup(selected: () => Post | undefined) {
     get failed() { return playback === 'failed' || playback === 'unavailable' || playback === 'gone' },
     get videoUrl() { return videoUrl },
     get posterUrl() { return posterUrl },
-    get slug() { return slug },
     retry: () => load(true),
     stop
   }

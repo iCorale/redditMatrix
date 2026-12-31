@@ -647,6 +647,9 @@ test('[A8] navigation Back closes search or the report before leaving the feed',
   // Closing the layer precedes the asynchronous history restore.
   await page.waitForURL(/\/r\/space\/?$/)
   await page.waitForFunction(() => scrollY === 1200)
+  // scrollY changes before the scroll event. Observe the bar hiding before
+  // reversing, or the browser can coalesce both scrolls into one downward move.
+  await page.waitForSelector('header.hidden')
   await page.evaluate(() => window.scrollBy(0, -80))
   await page.waitForSelector('header:not(.hidden)')
   const cardTop = await page.locator('#card-8').evaluate(el => el.getBoundingClientRect().top)

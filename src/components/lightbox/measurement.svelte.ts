@@ -6,10 +6,11 @@ import { interrupted, recordSegment, type Interruption, type Origin, type Prompt
 import { LONG_FRAME_MS, photoHandover, type Attempt, type DetailSample, type PhotoStages, type Sample, type SwitchContext } from '@utils/viewer/diagnostics'
 import { observePlayback, type SeekPhase } from '@utils/viewer/videoMetrics'
 
-type Mark = 'content' | 'frame' | 'revealed' | 'spinner' | 'failed' | 'unavailable'
+type Mark = 'content' | 'frame' | 'revealed' | 'spinner' | 'failed' | 'unavailable' | 'lookup'
 export type Handover = Pick<Attempt, 'kind' | 'prepared' | 'known' | 'cover' | 'lookup' | 'waited' | 'ready' | 'ahead'> & {
   visible: boolean
   photo?: PhotoStages
+  readStages?: (retryAt?: number) => Partial<Attempt>
 }
 
 export const KEEP = 40
@@ -65,6 +66,9 @@ export function createViewerDiagnostics(depth: VisitSummary | boolean = false) {
   const deep = !!depth
   const visit = typeof depth === 'object' ? depth : undefined
   let live = $state.raw<Sample>()
+  // Only the active switch may consult the live transfer. Never put the
+  // reader (or its source key) in a snapshot, history or undo record.
+  let readStages: Handover['readStages']
   let id = ''
   let at = 0
   let raf = 0
@@ -97,12 +101,16 @@ export function createViewerDiagnostics(depth: VisitSummary | boolean = false) {
     return binding && segment && video?.measured ? { ...patch, trace: segment.quality(patch, binding.baseline) } : patch
   }
 
+  function completedStages(active: Attempt) {
+    if (active.kind === 'image' || active.known === false) return readStages?.(live?.retry ? at : undefined)
+  }
+
   function snapshot(until = performance.now()) {
     if (!live) return
     const active = current()
     const patch = video && quality(video.snapshot(until))
     if (active && active.frame === undefined && !active.outcome)
-      return withPatch(live, { ...patch, loadingMs: Math.round(until - at) })
+      return withPatch(live, { ...patch, ...completedStages(active), loadingMs: Math.round(until - at) })
     return patch ? withPatch(live, patch) : live
   }
 
@@ -132,6 +140,7 @@ export function createViewerDiagnostics(depth: VisitSummary | boolean = false) {
     interrupt(reason)
     stopAttempt(until)
     const finished = snapshot(until)
+    readStages = undefined
     if (!finished) return
     samples = [...samples, { ...finished, ended: true }].slice(-KEEP)
     live = undefined
@@ -168,10 +177,11 @@ export function createViewerDiagnostics(depth: VisitSummary | boolean = false) {
       update({ background: true, visibleThrough: active.content === undefined ? 'handoff' : 'content' })
   }
 
-  function begin(next: string, start: number, context: SwitchContext, { visible, ahead, photo, ...handover }: Handover) {
+  function begin(next: string, start: number, context: SwitchContext, { visible, ahead, photo, readStages: read, ...handover }: Handover) {
     const handoff = Math.round(performance.now() - start)
     finish(start, 'switch')
     id = next
+    readStages = read
     at = start
     live = {
       ...empty(handover.kind, deep), ...handover, sequence: ++sequence, context, handoff,
@@ -212,6 +222,13 @@ export function createViewerDiagnostics(depth: VisitSummary | boolean = false) {
       if (video?.revealed) return update({ bufferSpinners: (active.bufferSpinners ?? 0) + 1 })
       return update({ frameSpinners: (active.frameSpinners ?? 0) + 1 })
     }
+    // A silent recheck replaces the shared lookup clock. Save the last
+    // completed response on this attempt before that can happen.
+    if (active.frame === undefined && (event === 'lookup' || event === 'failed' || event === 'unavailable' || event === 'frame')) {
+      const stages = completedStages(active)
+      if (stages) update(stages)
+    }
+    if (event === 'lookup') return
     if (event === 'failed' || event === 'unavailable') {
       interrupt('failed')
       stopAttempt()
@@ -310,12 +327,6 @@ export function createViewerDiagnostics(depth: VisitSummary | boolean = false) {
     update({ playbackFailed: true })
   }
 
-  function note(target: string, patch: Partial<Attempt>) {
-    if (!live || target !== id) return
-    if (patch.lookupTime !== undefined && current()?.known !== false) return
-    update(patch)
-  }
-
   // The audio track can finish preparing after a retry or an A → B → A.
   function soundFor(target: string) {
     if (target !== id || !live) return
@@ -382,7 +393,7 @@ export function createViewerDiagnostics(depth: VisitSummary | boolean = false) {
 
   return {
     get live() { return live },
-    begin, mark, bind, detach, note, retry, playbackError, soundFor, detail, finish, snapshot, visibility
+    begin, mark, bind, detach, retry, playbackError, soundFor, detail, finish, snapshot, visibility
   }
 }
 

@@ -175,6 +175,8 @@
   // Below this width even a single time label can overlap four-digit
   // counters. Keep both end labels anchored and use the whole row above.
   @container (width < 18rem) {
+    .album, .counter { font-size: min(var(--text-meta), 6cqi); }
+    .album { padding-inline: 0.45em; }
     .foot:has(.album + .meta) {
       display: grid;
       grid-template-columns: minmax(0, 1fr) auto;
@@ -190,17 +192,41 @@
   @media (max-height: 420px) {
     .info { gap: 0.125rem; }
   }
-  @media (max-height: 600px) {
-    // On short video surfaces, keep the user's title size. Let metadata
-    // wrap by field without pushing the timeline into playback feedback.
-    :global(.story) .info {
+  @media (max-height: 600px), (orientation: portrait) and (max-height: 700px) {
+    // Short screens share the remaining height with a timeline or a
+    // retry panel. Keep the title size and let metadata wrap by field.
+    :global(.story) .info, :global(.overlay:has(.photo-error, .diagnostics section)) .info {
       --text-meta: min(0.75rem, max(15px, 5.5vmin));
       --post-row: min(1.375rem, max(28px, 9vmin));
       .title { line-height: min(1.375rem, 1em + 8px); }
       .meta, .foot { min-height: var(--post-row); }
       .meta { line-height: 1.5; gap: 0.25em 0.5em; }
       .stat :global(svg) { width: 1.13em; height: 1.13em; }
+      .album { padding-inline: 0.45em; line-height: 1.4; }
       .counter { line-height: var(--post-row); }
+    }
+  }
+  @media (orientation: landscape) and (max-height: 420px) {
+    // With a readout open, give all fields one full row instead of
+    // squeezing three lines of metadata between two wide counters.
+    :global(.overlay:has(.diagnostics section) .caption) .info {
+      gap: 2px;
+      .foot:has(.album + .meta) {
+        display: flex;
+        flex-wrap: wrap;
+        row-gap: 0;
+        .line { display: contents; }
+        .meta {
+          order: -1;
+          flex: 1 0 100%;
+          flex-wrap: nowrap;
+          justify-content: center;
+          font-size: min(var(--text-meta), max(14px, 5.3cqi));
+          min-height: 1.4em;
+          line-height: 1.4;
+          .author { min-width: 2.5em; }
+        }
+      }
     }
   }
 </style>

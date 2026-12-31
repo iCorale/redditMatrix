@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { png } from '../support/png.mjs'
+import { greyJpeg } from '../support/jpeg.mjs'
 import { afterPaint, delayChunk, fixture, homeUrl, interruptRestore, rows, viewerChunk } from './fixture.mjs'
 import { serveTone } from './tone.mjs'
 
@@ -187,6 +188,174 @@ test('[A1 A4 A6] copied report identifies waiting and interrupted attempts indep
   assert.equal(await r.locator('summary').filter({ hasText: '已中断' }).count(), 1)
 })
 
+test('[A1 A4] a reusable decoded node is prepared before a keyboard switch, without faking a visible preview', async t => {
+  const { page, start, down, live, copy, report } = await measured(t)
+  await page.addInitScript(() => {
+    const decode = HTMLImageElement.prototype.decode
+    window.decoded = new Set()
+    HTMLImageElement.prototype.decode = async function () {
+      await decode.call(this)
+      window.decoded.add(this)
+    }
+    window.ready = () => [...window.decoded].filter(n => !n.isConnected && n.complete && n.naturalWidth)
+    addEventListener('keydown', e => {
+      if (e.key === 'ArrowDown') window.before = window.ready()
+    }, true)
+  })
+  await start()
+  await page.waitForFunction(() => window.ready().length)
+  await afterPaint(page)
+  await down()
+  await page.waitForSelector('[data-photo].visible[alt="sky1"]')
+  assert.ok(await page.evaluate(() => window.before.includes(document.querySelector('[data-photo]'))))
+  const row = await live.getAttribute('title')
+  assert.match(row, /图片 已备 见 (\d+) 图 \1 /)
+  const text = await copy()
+  assert.match(text, /跨帖 · 图片 1 次，已备 1/)
+  assert.match(text, /图片已备口径 2/)
+  const sheet = await report()
+  await sheet.getByRole('radio', { name: '已备', exact: true }).tap()
+  await sheet.getByText('有效 1 / 1').waitFor()
+})
+
+for (const video of [false, true]) {
+  test('[A1 A4 A6] only exposed preview pixels count at release for a ' + (video ? 'poster' : 'photo'), async t => {
+    const { page, start, live } = await measured(t, video ? videoFeed : undefined)
+    if (video) await page.route('**/tone.mp4', () => {})
+    await start()
+    await page.waitForSelector('[data-photo].visible')
+    // Make true handoff cost distinguishable from a rounded zero.
+    await page.evaluate(() => {
+      const replace = history.replaceState
+      history.replaceState = function (...args) {
+        const end = performance.now() + 20
+        while (performance.now() < end);
+        return replace.apply(this, args)
+      }
+    })
+    const layer = page.locator('.img-wrap')
+    const point = clientY => [{ clientX: 196, clientY, identifier: 0 }]
+    for (const y of [550, 180]) {
+      await layer.dispatchEvent('touchstart', { touches: point(640) })
+      await layer.dispatchEvent('touchmove', { touches: point(y) })
+      const preview = page.locator(video ? '.video-cover img.painted' : '.page img.visible[alt=sky1]')
+      await preview.waitFor()
+      await afterPaint(page)
+      const exposed = await preview.evaluate(node => {
+        const r = node.getBoundingClientRect()
+        const h = Math.min(r.height, r.width * node.naturalHeight / node.naturalWidth)
+        return r.y + (r.height - h) / 2 < innerHeight
+      })
+      assert.equal(exposed, y === 180)
+      await layer.dispatchEvent('touchend', { changedTouches: point(y) })
+      await page.waitForSelector(video ? '.loading-poster.painted' : '[data-photo].visible[alt=sky1]')
+      const row = await live.getAttribute('title')
+      if (!video) assert.match(row, /图片 已备/)
+      assert.match(row, exposed ? /见 0 / : /见 [1-9]\d* /)
+      if (!exposed) {
+        await page.keyboard.press('ArrowUp')
+        await page.waitForSelector('[data-photo].visible[alt=sky0]')
+      }
+    }
+  })
+}
+
+for (const cached of [false, true]) {
+  test('[A1 A4 A6] a failed preview canvas falls back to the poster and cannot claim visible pixels, cached=' + cached, async t => {
+    const remote = { data: { ...clip.data, thumbnail: undefined, url: 'https://www.redgifs.com/watch/landscape' } }
+    const { page, start, live, calls } = await measured(t, cached ? [...rows(1), remote, ...rows(40, 'later')] : videoFeed)
+    let lookups = 0
+    await page.route('**/redgifs-poster.json*', route => {
+      lookups++
+      return route.fulfill({ json: { url: 'https://images.example/blue.svg', video: 'https://media.redgifs.com/tone.mp4' } })
+    })
+    await page.route('**/tone.mp4', serveTone)
+    await page.route('**/still.svg', route => route.fulfill({ status: 404, body: '' }))
+    await page.addInitScript(() => {
+      const get = HTMLCanvasElement.prototype.getContext
+      HTMLCanvasElement.prototype.getContext = function (...args) {
+        if (this.matches('canvas.slide')) { window.refused = true; return null }
+        return get.apply(this, args)
+      }
+    })
+    await start()
+    await page.waitForSelector('[data-photo].visible')
+    const finger = clientY => [{ clientX: 196, clientY, identifier: 0 }]
+    const layer = page.locator('.img-wrap')
+    await layer.dispatchEvent('touchstart', { touches: finger(640) })
+    await layer.dispatchEvent('touchmove', { touches: finger(120) })
+    await page.waitForFunction(() => window.refused)
+    await afterPaint(page)
+    assert.equal(await layer.locator('.video-cover').count(), 1)
+    assert.equal(await layer.locator('canvas.slide').count(), 0)
+    if (cached) await layer.locator('.video-cover img.painted[src$="blue.svg"]').waitFor()
+    else {
+      assert.equal(await layer.locator('.painted').count(), 0)
+      assert.equal(await layer.locator('.video-cover img').evaluate(img => getComputedStyle(img).opacity), '0')
+    }
+    await layer.dispatchEvent('touchend', { changedTouches: finger(120) })
+    await page.getByTitle(/^(?:直链|Redgifs) .* 帧 \d+/).waitFor()
+    assert.match(await live.getAttribute('title'), cached ? /见 0 帧 / : /见 (\d+) 帧 \1(?: |$)/)
+    assert.equal(lookups, cached ? 1 : 0)
+    assert.equal(calls.length, 1)
+  })
+}
+
+for (const media of ['image', 'video']) {
+  test('[A1 A4 A5 A6] an interrupted ' + media + ' keeps its completed stages without a frame', async t => {
+    const gate = Promise.withResolvers()
+    const stalled = Promise.withResolvers()
+    t.after(() => { gate.resolve(); stalled.resolve() })
+    const image = media === 'image'
+    const data = image
+      ? { name: 't3_chart', title: 'chart', width: 4000, height: 3000, url: 'https://images.example/chart.jpg' }
+      : { ...clip.data, url: 'https://www.redgifs.com/watch/landscape' }
+    const { page, start, down, brief, copy } = await measured(t, [...rows(1), { data }, ...rows(45, 'later')])
+    const body = greyJpeg(4000, 3000)
+    if (image) {
+      await page.route(data.url, async route => {
+        await gate.promise
+        await route.fulfill({ contentType: 'image/jpeg', body, headers: { 'Access-Control-Allow-Origin': '*' } })
+      })
+      await page.addInitScript(() => {
+        window.Worker = class extends Worker {
+          postMessage(message, ...args) {
+            if (!message.region && message.rawWidth === 4000) {
+              window.received = message.file.size
+              return
+            }
+            super.postMessage(message, ...args)
+          }
+        }
+      })
+    } else {
+      await page.route('**/redgifs-poster.json*', async route => {
+        await gate.promise
+        await route.fulfill({ json: { url: '', video: 'https://media.redgifs.com/tone.mp4' } })
+      })
+      await page.route('**/tone.mp4', async route => { await stalled.promise; await serveTone(route) })
+    }
+    await start()
+    await down()
+    await brief.filter({ hasText: image ? '等待图片' : '等待首帧' }).waitFor()
+    const row = async () => (await copy()).split('\n').find(line => line.startsWith('#1 '))
+    const completed = image ? /12MP·jpg 下 \d+/ : /查 \d+/
+    assert.doesNotMatch(await row(), completed)
+    gate.resolve()
+    if (image) await page.waitForFunction(bytes => window.received === bytes, body.length)
+    else await page.waitForFunction(() => document.querySelector('.player video')?.src.endsWith('tone.mp4'))
+    const waiting = await row()
+    assert.match(waiting, completed)
+    assert.match(waiting, /等待中/)
+    await down()
+    await page.waitForSelector('[data-photo].visible[alt="later0"]')
+    const left = await row()
+    assert.ok(left.includes(waiting.match(completed)[0]))
+    assert.match(left, /已中断/)
+    assert.doesNotMatch(left, / (?:图|帧|就绪) \d+(?= |$)|chart|landscape|images\.example/)
+  })
+}
+
 test('[A1 A4] report separates a gallery move from a post and copies all scopes without media identifiers', async t => {
   const ids = ['moon', 'sky']
   const album = { data: {
@@ -199,11 +368,19 @@ test('[A1 A4] report separates a gallery move from a post and copies all scopes 
     }]))
   } }
   const { page, start, down, report } = await measured(t, [album, ...rows(50)])
-  await page.route('https://i.redd.it/**', r => r.fulfill({ contentType: 'image/png',
-    headers: { 'Access-Control-Allow-Origin': '*' }, body: png(1200, 900, 0, Buffer.alloc(1201 * 900)) }))
+  // The filter below needs a genuinely cold image, even on a fast machine.
+  const second = Promise.withResolvers()
+  t.after(() => second.resolve())
+  await page.route('https://i.redd.it/**', async r => {
+    if (r.request().url().endsWith('/sky.png')) await second.promise
+    await r.fulfill({ contentType: 'image/png',
+      headers: { 'Access-Control-Allow-Origin': '*' }, body: png(1200, 900, 0, Buffer.alloc(1201 * 900)) })
+  })
   await start()
   await page.keyboard.press('ArrowRight')
   await page.getByText('图片 · #1').waitFor()
+  await page.getByTitle(/^图片 未备 /).waitFor()
+  second.resolve()
   await page.locator('.brief').filter({ hasText: /图片 \d+ ms/ }).waitFor()
   await down()
   await page.getByText('图片 · #2').waitFor()
@@ -284,6 +461,39 @@ test('[A1 A4 A6] hidden time never counts as a normal first frame or a foregroun
   assert.match(text, /长帧 0/)
   const r = await report()
   await r.getByText('有效 0 / 1').waitFor()
+})
+
+test('[A1 A4 A6] a silent recheck cannot erase the completed lookup if the viewer leaves without copying', async t => {
+  const first = Promise.withResolvers(), second = Promise.withResolvers()
+  t.after(() => { first.resolve(); second.resolve() })
+  const remote = { data: { ...clip.data, url: 'https://www.redgifs.com/watch/landscape' } }
+  const { page, start, down, brief, copy } = await measured(t, [...rows(1), remote, ...rows(40, 'later')])
+  let attempts = 0
+  await page.route('**/redgifs-poster.json*', async route => {
+    const attempt = ++attempts
+    if (attempt === 1) await first.promise
+    else await second.promise
+    await route.fulfill({ json: { url: '', video: '' } })
+  })
+  await start()
+  await down()
+  await brief.filter({ hasText: '等待首帧' }).waitFor()
+  const initial = page.waitForResponse('**/redgifs-poster.json*')
+  first.resolve()
+  await initial
+  await page.waitForRequest('**/redgifs-poster.json*')
+  await down()
+  await page.waitForSelector('[data-photo].visible[alt="later0"]')
+  const row = async () => (await copy()).split('\n').find(line => line.startsWith('#1 '))
+  const stopped = await row()
+  assert.match(stopped, /查 \d+ .*已中断/)
+  assert.doesNotMatch(stopped, / (?:帧|就绪) \d+(?= |$)/)
+  const delivered = page.waitForResponse('**/redgifs-poster.json*')
+  second.resolve()
+  await delivered
+  await afterPaint(page)
+  assert.equal(await row(), stopped)
+  assert.equal(attempts, 2)
 })
 
 test('[A1 A4 A6] a manual lookup retry gets one recovery clock and no new switch', async t => {
@@ -741,8 +951,13 @@ test('[A1 A6] slow video recovery fits the 320px brief and retains precise milli
 
 test('[A1 A3 A4] report filters share the glass indicator and consume arrow keys without changing posts', async t => {
   const { page, start, down, report } = await measured(t)
+  const second = Promise.withResolvers()
+  t.after(() => second.resolve())
+  await page.route('**/sky1.svg', async r => { await second.promise; await r.fallback() })
   await start()
   await down()
+  await page.getByTitle(/^图片 未备 /).waitFor()
+  second.resolve()
   await page.waitForSelector('[data-photo].visible[alt="sky1"]')
   const sheet = await report()
   const scope = sheet.getByRole('radiogroup', { name: '切换范围' })

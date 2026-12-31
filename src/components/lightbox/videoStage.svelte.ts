@@ -89,6 +89,15 @@ export function createVideoStage(view: View) {
     return clipPreview(id, returning?.frame, warmed, returning?.poster)
   }
 
+  // A captured frame can exist even when the display canvas cannot be
+  // allocated. Let the normal cover take over without touching playback.
+  function discardFrame(frame?: ClipFrame) {
+    if (!frame) return
+    if (warmed === frame) warmed = undefined
+    if (returning?.frame === frame) returning = undefined
+    if (incoming === frame) incoming = undefined
+  }
+
   // A rapid return can mount the authorized element again before a
   // reactive cleanup would run. Settle the old host synchronously.
   function clearDeparture() {
@@ -145,6 +154,6 @@ export function createVideoStage(view: View) {
     get incoming() { return incoming },
     get retainCover() { return view.waitingForFrame || (unveiling === view.id && !view.failed) },
     warm(frame?: ClipFrame) { warmed = frame },
-    switchTo, preview, selectSoundPlayer, restoreSoundPlayer
+    switchTo, preview, discardFrame, selectSoundPlayer, restoreSoundPlayer
   }
 }

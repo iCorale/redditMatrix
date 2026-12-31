@@ -8,6 +8,7 @@ export type SampleKind = 'image' | 'direct' | 'redgifs' | 'embed'
 /** One finished patch, with screen pixels per original pixel and the visible centre. */
 export type DetailSample = RegionTimes & {
   ms: number; path: PhotoPath; fit: boolean; scale: number; x: number; y: number; denominator: number
+  canvas?: { width: number; height: number; index: number; count: number }
   ordinal?: number
   failed?: number; browser?: number
 }

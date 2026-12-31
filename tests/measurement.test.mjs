@@ -38,6 +38,38 @@ const context = { scope: 'post', direction: 'next', from: 'image', input: 'touch
 const photo = { kind: 'image', prepared: true, visible: true }
 const clip = { kind: 'direct', prepared: false, visible: false }
 
+test('only the live attempt consults its transfer when copying or leaving', t => {
+  const clock = environment(t)
+  const recorder = probes.createViewerDiagnostics()
+  let download = 21
+  const reads = []
+  recorder.begin('same', 0, context, { ...photo, visible: false, readStages(retryAt) {
+    reads.push(retryAt)
+    return { download }
+  } })
+  clock.advance(100)
+  const early = recorder.snapshot()
+  assert.equal(early.content, undefined)
+  assert.equal(early.download, 21)
+  recorder.mark('same', 'failed')
+  download = 42
+  recorder.retry('same')
+  clock.advance(50)
+  const during = recorder.snapshot()
+  assert.equal(during.download, 21)
+  assert.equal(during.retry.download, 42)
+  recorder.begin('same', 150, context, photo)
+  download = 81
+  assert.equal(recorder.snapshot().download, undefined)
+  const saved = probes.records.snapshot().at(-1)
+  assert.equal(saved.download, 21)
+  assert.equal(saved.retry.download, 42)
+  assert.equal(saved.retry.loadingMs, 50)
+  assert.ok(!('readStages' in saved) && !('readStages' in early))
+  assert.deepEqual(reads, [undefined, undefined, 100, 100])
+  recorder.finish()
+})
+
 test('detail retention preserves the first, most recent, worst and exact total over 500 draws', t => {
   environment(t)
   for (const deep of [false, true]) {

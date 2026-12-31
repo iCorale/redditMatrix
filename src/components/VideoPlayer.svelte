@@ -4,7 +4,7 @@
   import { reducedMotion } from '@utils/motion'
   import SpeedFeedback from './lightbox/SpeedFeedback.svelte'
   import type { Post } from '@utils/feed/model'
-  import { isResumeFrame, isSeekFrame, watchSeekFrame } from '@utils/seekFrame'
+  import { atMediaTime, isResumeFrame, isSeekFrame, watchSeekFrame } from '@utils/seekFrame'
   import { createVideoHold } from '@utils/viewer/videoHold.svelte'
   import type { DeepVisit } from '@utils/viewer/deepVisit'
   import type { AudioSession } from '@utils/viewer/audioSession'
@@ -35,7 +35,6 @@
     audio: AudioSession
     nextVideo: () => HTMLVideoElement | undefined
     measure?: Pick<ViewerDiagnostics, 'soundFor' | 'playbackError' | 'detach' | 'bind'>
-    onretry: () => void
     soundOn: boolean
     rate: number
     rateLocked: boolean
@@ -53,7 +52,7 @@
   let {
     current, currentIndex, count, done, selection, videoUrl, host, aspectWidth = 0, aspectHeight = 0,
     finePointer, hidden, clean, pageProgress,
-    controls, visit, audio, nextVideo, measure, onretry, soundOn, rate, rateLocked, onreset, ondenied, onsound, onhold, onlock, ontogglechrome, onbegin, onwake, onreveal
+    controls, visit, audio, nextVideo, measure, soundOn, rate, rateLocked, onreset, ondenied, onsound, onhold, onlock, ontogglechrome, onbegin, onwake, onreveal
   }: Props = $props()
   let timeline = $state.raw<ReturnType<typeof VideoTimeline>>()
   const departures = new WeakSet<HTMLVideoElement>()
@@ -288,11 +287,7 @@
     return Math.min(safe, duration - (video.paused ? 0.01 : END_GAP))
   }
 
-  function atMediaTime(video: HTMLVideoElement, time: number) {
-    return !video.seeking && Math.abs(video.currentTime - time) < 0.08
-  }
-
-  function settleSeek(video: HTMLVideoElement, time: number) {
+  function settleSeek(video: HTMLVideoElement, reached: boolean) {
     meter?.seeking('settled')
     pendingFrame = null
     currentTime = video.currentTime
@@ -301,7 +296,7 @@
     seekIntent = undefined
     seekTarget = null
     seekDelayed = false
-    if (wantsPlay && video.paused && atMediaTime(video, time)) {
+    if (wantsPlay && video.paused && reached) {
       if (intent === 'resume') resume()
       else start(video)
     }
@@ -321,27 +316,29 @@
       source.firstFrameAfter = performance.now()
     }
     video.currentTime = time
+    return from
   }
 
   function armSeek(video: HTMLVideoElement, time: number) {
     if (videoEl !== video) return
     seekTarget = time
-    if (Math.abs(video.currentTime - time) >= 0.08) requestPosition(video, time)
+    const from = Math.abs(video.currentTime - time) >= 0.08 ? requestPosition(video, time) : time
     cancelSeekWatch?.()
     const pending = pendingFrame
     const recovery = pending && !seekAttempts ? {
       from: pending.from,
       available: () => pendingFrame === pending && source?.node === video && video.parentNode === host && !!playback?.buffer?.loop
-    } : undefined
-    cancelSeekWatch = watchSeekFrame(video, time, () => { seekDelayed = true }, () => {
+    } : { from }
+    cancelSeekWatch = watchSeekFrame(video, time, () => { seekDelayed = true }, landed => {
       if (videoEl !== video) return
       cancelSeekWatch = undefined
-      if (!atMediaTime(video, time) && seekAttempts < 2 && !video.seeking) {
+      const reached = landed || atMediaTime(video, time)
+      if (!reached && seekAttempts < 2 && !video.seeking) {
         seekAttempts += 1
         armSeek(video, time)
         return
       }
-      settleSeek(video, time)
+      settleSeek(video, reached)
     }, recovery)
   }
 
@@ -359,7 +356,7 @@
     seekIntent ??= wantsPlay ? 'play' : 'pause'
     seekAttempts = 0
     const awaitingFrame = pendingFrame && Math.abs(pendingFrame.time - time) < 0.08
-    if (!awaitingFrame && atMediaTime(video, time)) return settleSeek(video, time)
+    if (!awaitingFrame && atMediaTime(video, time)) return settleSeek(video, true)
     armSeek(video, time)
   }
 
@@ -410,9 +407,8 @@
     if (clean) onreveal()
   }
 
-  function retryVideo() {
+  export function retryVideo() {
     if (!videoError || ended) return
-    onretry()
     if (soundOn) audio.activate()
     bindSource(videoEl, clipId, videoUrl, true)
   }
@@ -649,6 +645,7 @@
     clearSource(node)
   }
   export function cancelDrag() { timeline?.cancel() }
+  export function cancelPress() { hold.cancel() }
   export function endSession() {
     ended = true
     stopBinding()
@@ -682,11 +679,7 @@
     <SpeedFeedback resetting={hold.resetting} confirmed={hold.confirmed} progress={hold.progress} />
   </div>
 {/if}
-{#if videoUrl && videoError}
-  <div class="detail-error rm-glass" role="alert">视频加载失败
-    <button class="rm-glass-action" type="button" onclick={retryVideo}>重新加载</button>
-  </div>
-{:else if videoUrl}
+{#if videoUrl && !videoError}
   {#key current.id}
     <VideoTimeline {controls} {clean} {pageProgress} bind:this={timeline} {current}
       index={currentIndex} {count} {done} time={displayTime} {duration}
@@ -739,11 +732,4 @@
     }
   }
 
-  .detail-error {
-    color: var(--foreground-color);
-    text-align: center;
-    z-index: 5;
-  }
-  // Same shape as the photo and Redgifs notices in Lightbox.
-  .detail-error { position: absolute; bottom: 12%; --glass-floor: 60%; padding: 0.75rem; border-radius: 0.8rem; font-size: 0.875rem; }
 </style>

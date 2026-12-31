@@ -1,38 +1,53 @@
 <script lang="ts">
-  import { onMount } from 'svelte'
+  import { onMount, untrack } from 'svelte'
   import { dropSource } from '@utils/actions'
   import { loadDetailImage, paintRegion, type LargePhoto } from '@utils/photo/photos'
   import { checkAbort, intrinsicWidth, type BrowserPhoto, type PhotoSurface } from '@utils/photo/browser'
   import { createJpegViewport } from '@utils/photo/decode'
-  import { viewportRegion, type ViewportRegion } from '@utils/photo/viewport'
+  import { MAX_PATCH_PIXELS, viewportPatches, viewportRegion, type ViewportRegion } from '@utils/photo/viewport'
   import type { DetailSample } from '@utils/viewer/diagnostics'
 
   interface Props {
     photo: LargePhoto | BrowserPhoto
     image: PhotoSurface
     viewport: HTMLElement
+    density: number
     fit: boolean
     suspended: boolean
-    onFailure: () => void
     /** Milliseconds from requesting a patch to drawing it, and which decoder drew it. */
     onDrawn?: (sample: DetailSample) => void
   }
 
-  let { photo, image, viewport, fit, suspended, onFailure, onDrawn }: Props = $props()
-  let surface: HTMLCanvasElement
+  let { photo, image, viewport, density, fit, suspended, onDrawn }: Props = $props()
+  let patchHost: HTMLDivElement
+  const surfaces: { canvas: HTMLCanvasElement; region?: ViewportRegion }[] = []
   let nativeHost: HTMLDivElement
   let nativeVisible = $state(false)
   let current: ViewportRegion | undefined
   let position = $state('display:none')
   let task: AbortController | undefined
   let pending = $state.raw<ViewportRegion>()
-  export const status = { get loading() { return !!pending } }
+  let failed = $state(false)
+  export const status = { get loading() { return !!pending }, get failed() { return failed } }
   let frame: number | undefined
   let stopped = false
 
   const jpeg = createJpegViewport()
   let browserDetail = false
   let source: { task: AbortController; image: Promise<HTMLImageElement> } | undefined
+
+  function releasePatches(keep = 0) {
+    while (surfaces.length > keep) {
+      const { canvas } = surfaces.pop()!
+      canvas.remove()
+      canvas.width = canvas.height = 0
+    }
+  }
+
+  function placement(region: ViewportRegion) {
+    const w = Math.ceil(photo.width / region.denominator), h = Math.ceil(photo.height / region.denominator)
+    return `left:${100 * region.x / w}%;top:${100 * region.y / h}%;width:${100 * region.width / w}%;height:${100 * region.height / h}%`
+  }
 
   function releaseSource() {
     jpeg.release()
@@ -48,11 +63,38 @@
     const started = trace ? performance.now() : 0
     if (photo.kind === 'large' && !browserDetail) {
       try {
-        await paintRegion(photo, region, surface, signal, jpeg, trace, current)
+        const patches = viewportPatches(region)
+        // A partially updated set cannot stand in for the old viewport if
+        // the user reverses. Each canvas keeps its own overlap coordinates.
+        if (patches.length > 1 || surfaces.length > 1) current = undefined
+        releasePatches(patches.length)
+        for (const [index, patch] of patches.entries()) {
+          const surface = surfaces[index] ??= { canvas: document.createElement('canvas') }
+          const { canvas } = surface
+          const sample = trace && { ...trace }
+          const requested = sample ? performance.now() : 0
+          // One worker request at a time. Reuse the same surfaces on a pan
+          // and place each finished patch at its own original coordinates.
+          await paintRegion(photo, patch, canvas, signal, jpeg, sample, surface.region)
+          checkAbort(signal)
+          surface.region = patch
+          canvas.style.cssText = placement(patch)
+          if (!canvas.parentNode) {
+            canvas.className = 'detail'
+            patchHost.append(canvas)
+          }
+          if (sample) {
+            sample.canvas = { width: canvas.width, height: canvas.height, index: index + 1, count: patches.length }
+            sample.ms = Math.round(performance.now() - requested)
+            onDrawn?.(sample)
+          }
+        }
         return
       } catch {
         checkAbort(signal)
         jpeg.release()
+        releasePatches()
+        current = undefined
         browserDetail = true
         if (trace) trace.failed = performance.now() - started
       }
@@ -86,30 +128,43 @@
   }
 
   export function retry() {
+    if (!failed) return
     releaseSource()
-    stopped = false
+    browserDetail = false
+    failed = false
     schedule()
   }
 
+  // A failed, smaller original may keep this component mounted at fit.
+  // Retry on the next explicit zoom, never on a scroll or layout change.
+  $effect(() => {
+    if (!fit) untrack(() => { if (failed) retry() })
+  })
+
   async function refine() {
-    if (stopped || suspended) return
+    if (stopped || suspended || failed) return
     const rect = image.getBoundingClientRect(), view = viewport.getBoundingClientRect()
-    if (!rect.width || !rect.height || rect.width * devicePixelRatio <= intrinsicWidth(image)) {
+    if (!rect.width || !rect.height || rect.width * density <= intrinsicWidth(image)) {
       task?.abort()
       releaseSource()
+      releasePatches()
       position = 'display:none'
       current = undefined
       return
     }
-    const region = viewportRegion(photo.width, photo.height, rect, view, devicePixelRatio, 64)
+    const region = viewportRegion(photo.width, photo.height, rect, view, density, 64)
     const d = region.denominator
     if (region.width <= 0 || region.height <= 0) return
-    const visible = viewportRegion(photo.width, photo.height, rect, view, devicePixelRatio, 0)
+    const visible = viewportRegion(photo.width, photo.height, rect, view, density, 0)
+    // A tiled viewport has no spare border. Shrinking the window must
+    // retire its excess canvases even if they still cover the new view.
+    const sameSize = (prior: ViewportRegion) => prior.outputWidth * prior.outputHeight <= MAX_PATCH_PIXELS ||
+      (prior.outputWidth === region.outputWidth && prior.outputHeight === region.outputHeight)
     // A second pinch can require more screen pixels at the same JPEG sampling level.
     const epsilon = 1e-7
-    if (current?.denominator === d && (nativeVisible ||
-        (surface.width / current.width >= (region.outputWidth - 1) / region.width &&
-         surface.height / current.height >= (region.outputHeight - 1) / region.height)) &&
+    if (current?.denominator === d && sameSize(current) && (nativeVisible ||
+        (current.outputWidth / current.width >= (region.outputWidth - 1) / region.width &&
+         current.outputHeight / current.height >= (region.outputHeight - 1) / region.height)) &&
         current.x <= visible.x + epsilon && current.y <= visible.y + epsilon &&
         current.x + current.width + epsilon >= visible.x + visible.width &&
         current.y + current.height + epsilon >= visible.y + visible.height) {
@@ -119,7 +174,7 @@
 
     // Finish an overlapping request while the viewport moves, then service the
     // newest position. A fling to a disjoint area cancels obsolete decode work.
-    if (pending?.denominator === d && task && !task.signal.aborted &&
+    if (pending?.denominator === d && sameSize(pending) && task && !task.signal.aborted &&
         pending.x < visible.x + visible.width && pending.x + pending.width > visible.x &&
         pending.y < visible.y + visible.height && pending.y + pending.height > visible.y) return
     task?.abort()
@@ -129,7 +184,7 @@
     // Snapshot the unpadded viewport before an overlapping pan can move it.
     const trace: DetailSample | undefined = onDrawn && {
       ms: 0, path: 'region', fit, denominator: d,
-      scale: Math.abs(rect.width * devicePixelRatio - photo.width) < 0.5 ? 1 : rect.width * devicePixelRatio / photo.width,
+      scale: Math.abs(rect.width * density - photo.width) < 0.5 ? 1 : rect.width * density / photo.width,
       x: (visible.x + visible.width / 2) / Math.ceil(photo.width / d),
       y: (visible.y + visible.height / 2) / Math.ceil(photo.height / d)
     }
@@ -137,15 +192,17 @@
     try {
       await drawRegion(region, controller.signal, trace)
       checkAbort(controller.signal)
-      if (trace) {
+      if (trace && nativeVisible) {
         trace.ms = Math.round(performance.now() - requested)
         onDrawn?.(trace)
       }
-      const w = Math.ceil(photo.width / d), h = Math.ceil(photo.height / d)
-      position = `left:${100 * region.x / w}%;top:${100 * region.y / h}%;width:${100 * region.width / w}%;height:${100 * region.height / h}%`
+      if (nativeVisible) position = placement(region)
       current = region
     } catch {
-      if (!controller.signal.aborted) { stopped = true; onFailure() }
+      if (!controller.signal.aborted) {
+        releaseSource()
+        failed = true
+      }
     } finally {
       if (task === controller) {
         task = undefined
@@ -156,7 +213,7 @@
   }
 
   function schedule() {
-    if (stopped || suspended || frame !== undefined) return
+    if (stopped || suspended || failed || frame !== undefined) return
     frame = requestAnimationFrame(() => {
       frame = undefined
       void refine()
@@ -167,7 +224,7 @@
   // Rebuilding an image element for every gesture can overlap huge decodes.
   $effect(() => {
     if (suspended) task?.abort()
-    else schedule()
+    else if (density > 0) schedule()
   })
 
   onMount(() => {
@@ -183,17 +240,26 @@
       releaseSource()
       observer.disconnect()
       viewport.removeEventListener('scroll', schedule)
-      surface.width = surface.height = 0
+      releasePatches()
     }
   })
 </script>
 
-<canvas class="detail" aria-hidden="true" bind:this={surface} style={nativeVisible ? 'display:none' : position}></canvas>
+<div class="patches" aria-hidden="true" bind:this={patchHost} style:--density={density}></div>
 <div class="detail native" aria-hidden="true" bind:this={nativeHost} style={nativeVisible ? position : 'display:none'}></div>
 
 <style>
-  .detail { position: absolute; pointer-events: none; }
-  canvas.detail { background: black; }
+  .detail, .patches, .patches :global(canvas) { position: absolute; pointer-events: none; }
+  /* Keep adjacent edges on a single physical pixel grid, even when a
+     patch is 511.5 CSS pixels tall. Percentages still follow a pinch. */
+  .patches {
+    left: 0;
+    top: 0;
+    width: calc(100% * var(--density));
+    height: calc(100% * var(--density));
+    transform-origin: 0 0;
+    transform: scale(calc(1 / var(--density)));
+  }
   .native { contain: strict; overflow: hidden; }
   .native :global(img) { position: absolute; max-width: none; max-height: none; }
 </style>

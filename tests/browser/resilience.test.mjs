@@ -676,6 +676,57 @@ test('[A5] EXIF rotation survives JPEG pans with region-only messages', async t 
   for (let i = 1; i < pixels.length; i++) assert.ok(Math.abs(pixels[i] - pixels[i - 1]) > 50, String(pixels))
 })
 
+test('[A5] resizing or closing a tiled JPEG releases redundant canvases and pending worker work', async t => {
+  const width = 8000, height = 6000, url = 'https://images.example/tiles.jpg'
+  const { page, open } = await fixture(t, () => [
+    { data: { name: 't3_tiles', title: 'tiles', width, height, url } }, ...rows(40)
+  ], true, [], 2)
+  const body = stripedProgressive(width, height)
+  await page.route(url, r => r.fulfill({ contentType: 'image/jpeg', headers: { 'Access-Control-Allow-Origin': '*' }, body }))
+  await page.addInitScript(() => {
+    window.crops = []
+    window.Worker = class extends Worker {
+      postMessage(message, ...args) {
+        if (message.region) {
+          window.crops.push({ region: message.region, file: !!message.file })
+          if (window.hold) {
+            window.blocked = this
+            return
+          }
+        }
+        super.postMessage(message, ...args)
+      }
+      terminate() {
+        if (window.blocked === this) window.stopped = true
+        super.terminate()
+      }
+    }
+  })
+  await page.setViewportSize({ width: 1366, height: 1024 })
+  await open()
+  await page.locator('#card-0 .img').tap()
+  await page.waitForSelector('img[data-region-photo].visible')
+  await page.locator('.original-size').tap()
+  const tiles = page.locator('canvas.detail:visible')
+  await tiles.nth(1).waitFor()
+  const spare = await tiles.nth(1).elementHandle()
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.waitForFunction(() => document.querySelectorAll('canvas.detail').length === 1)
+  assert.equal(await spare.evaluate(el => el.width * el.height), 0)
+  await page.evaluate(() => { window.hold = true })
+  await page.locator('.img-wrap').evaluate(el => { el.scrollLeft = 0 })
+  await page.waitForFunction(() => window.blocked)
+  const crops = await page.evaluate(() => window.crops)
+  assert.equal(crops.filter(crop => crop.file).length, 1)
+  assert.ok(crops.every(({ region }) => region.outputWidth * region.outputHeight <= 4_194_304))
+  await page.keyboard.press('Escape')
+  await page.waitForSelector('canvas.detail', { state: 'detached' })
+  assert.ok(await page.evaluate(() => window.stopped))
+  await page.keyboard.press('ArrowDown')
+  await page.waitForSelector('[data-photo].visible[alt="sky0"]')
+  assert.equal(await page.locator('.detail-error, canvas.detail').count(), 0)
+})
+
 test('browser-only touch photos automatically refine in place and reuse the source across pinches', async t => {
   const url = 'https://images.example/progressive.jpg'
   const { page, open } = await fixture(t, () => [
@@ -731,15 +782,94 @@ test('browser-only touch photos automatically refine in place and reuse the sour
   assert.equal(page.context().pages().length, 1)
 })
 
+function stripePng(width, height) {
+  const line = Buffer.alloc(width + 1)
+  for (let x = 0; x < width; x += 2) line[x + 1] = 255
+  return png(width, height, 0, Buffer.alloc(line.length * height, line))
+}
+
+test('[A5] a failed detail can recover after returning to fit and choosing original size again', async t => {
+  const width = 4096, height = 2048, url = 'https://images.example/retry.png'
+  const { page, open } = await fixture(t, () => [
+    { data: { name: 't3_retry', title: 'detail', width, height, url } }, ...rows(40)
+  ], true)
+  const body = stripePng(width, height)
+  let images = 0
+  await page.route(url, route => {
+    if (route.request().resourceType() === 'fetch') return route.abort()
+    if (++images === 2) return route.abort('internetdisconnected')
+    return route.fulfill({ contentType: 'image/png', body, headers: { 'Cache-Control': 'no-store' } })
+  })
+  await page.setViewportSize({ width: 390, height: 844 })
+  await open()
+  await page.locator('#card-0 .shown').waitFor()
+  await page.locator('#card-0 .img').tap()
+  await page.waitForSelector('canvas[data-photo].visible')
+  const zoom = page.locator('.original-size')
+  await zoom.tap()
+  await page.locator('.detail-error button').waitFor()
+  await page.locator('.img-wrap').evaluate(el => el.scrollBy(180, 0))
+  await afterPaint(page)
+  assert.equal(images, 2)
+  await zoom.tap()
+  await page.waitForSelector('[data-photo].fit')
+  await afterPaint(page)
+  assert.equal(images, 2)
+  await zoom.tap()
+  const detail = page.locator('.detail.native img')
+  await detail.waitFor()
+  assert.equal(await detail.evaluate(img => img.naturalWidth), width)
+  assert.equal(await page.locator('.detail-error').count(), 0)
+  assert.equal(images, 3)
+  await page.keyboard.press('Escape')
+  await detail.waitFor({ state: 'detached' })
+  await page.keyboard.press('ArrowDown')
+  await page.waitForSelector('[data-photo][alt="sky0"].visible')
+  assert.equal(await page.locator('.detail-error').count(), 0)
+})
+
+test('[A5] retry after both detail decoders failed gives a transient worker failure another chance', async t => {
+  const width = 4096, height = 2048, url = 'https://images.example/detail.jpg'
+  const body = greyJpeg(width, height)
+  const { page, open } = await fixture(t, () => [
+    { data: { name: 't3_detail', title: 'detail', width, height, url } }, ...rows(40)
+  ], true)
+  await page.route(url, r => r.request().resourceType() === 'image' ? r.abort() :
+    r.fulfill({ contentType: 'image/jpeg', body, headers: { 'Access-Control-Allow-Origin': '*' } }))
+  await page.addInitScript(size => {
+    const create = URL.createObjectURL.bind(URL)
+    URL.createObjectURL = file => create(file.size === size ? new Blob(['invalid'], { type: 'image/jpeg' }) : file)
+    window.crops = 0
+    window.Worker = class extends Worker {
+      postMessage(msg, ...args) {
+        if (msg.region && ++window.crops === 1) throw Error('One failed crop')
+        super.postMessage(msg, ...args)
+      }
+    }
+  }, body.length)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await open()
+  await page.locator('#card-0 .img').tap()
+  await page.waitForSelector('img[data-region-photo].visible')
+  await page.locator('.original-size').tap()
+  const retry = page.locator('.detail-error button')
+  await retry.waitFor()
+  await afterPaint(page)
+  assert.equal(await page.evaluate(() => window.crops), 1)
+  await retry.tap()
+  await page.waitForSelector('canvas.detail:visible, .detail-error')
+  assert.equal(await page.evaluate(() => window.crops), 2)
+  await page.locator('canvas.detail').waitFor()
+  assert.equal(await retry.count(), 0)
+})
+
 test('[A5] 1:1 on a large PNG resolves single-pixel stripes from the original without a native detail image', async t => {
   const width = 8100, height = 4000
   const url = 'https://images.example/striped.png'
   const { page, open } = await fixture(t, () => [
     { data: { name: 't3_stripes', title: 'stripes', url, width, height } }, ...rows(60)
   ], true)
-  const line = Buffer.alloc(width + 1)
-  for (let x = 0; x < width; x += 2) line[x + 1] = 255
-  const body = png(width, height, 0, Buffer.alloc(line.length * height, line))
+  const body = stripePng(width, height)
   await page.setViewportSize({ width: 390, height: 844 })
   let requests = 0
   await page.route(url, route => {
@@ -762,6 +892,96 @@ test('[A5] 1:1 on a large PNG resolves single-pixel stripes from the original wi
   assert.equal(await page.locator('.detail.native img').count(), 0)
   await page.keyboard.press('Escape')
   await page.waitForSelector('canvas.detail', { state: 'detached' })
+  assert.equal(requests, 1)
+})
+
+test('[A1 A5] original pixels span a high-density viewport in bounded patches through a reverse pan', async t => {
+  const width = 8100, height = 4000, url = 'https://images.example/pixel-grid.png'
+  const list = [...rows(1), { data: { name: 't3_grid', title: 'stripes', width, height, url } }, ...rows(50, 'other')]
+  const { page } = await fixture(t, () => list, true, [], 2)
+  // Alternate both axes. Slightly different shades every 13 rows also
+  // catch a sharp but mispositioned patch after a pan or reversal.
+  // Encode the pattern as white with varying alpha. The detail layer
+  // must composite on black, without showing the blurry overview behind.
+  const stride = width * 2 + 1
+  const rowsOfPixels = Buffer.alloc(stride * height)
+  for (let y = 0; y < height; y++) {
+    const shade = Math.floor(y / 13) % 6
+    const first = y % 2 ? 255 - shade : shade
+    rowsOfPixels.fill(Buffer.from([255, first, 255, 255 - first]), y * stride + 1, (y + 1) * stride)
+  }
+  const body = png(width, height, 4, rowsOfPixels)
+  let requests = 0
+  await page.route(url, route => {
+    requests++
+    return route.fulfill({ contentType: 'image/png', body, headers: { 'Access-Control-Allow-Origin': '*' } })
+  })
+  await page.setViewportSize({ width: 1366, height: 1024 })
+  await page.goto(homeUrl() + 'r/space?debug=1')
+  await page.locator('#card-0 .img').tap()
+  await page.getByText('等待换帖', { exact: true }).tap()
+  await page.keyboard.press('ArrowDown')
+  await page.waitForSelector('img[data-region-photo].visible')
+  await page.locator('.original-size').tap()
+  await page.waitForSelector('canvas.detail:visible')
+  const check = async () => {
+    await page.waitForFunction(() => {
+      const bounds = [...document.querySelectorAll('canvas.detail')].map(el => el.getBoundingClientRect())
+      return bounds.length && bounds.every(r => r.left >= -0.1 && r.top >= -0.1 &&
+        r.right <= innerWidth + 0.1 && r.bottom <= innerHeight + 0.1) &&
+        Math.abs(bounds.reduce((a, b) => a + b.width * b.height, 0) - innerWidth * innerHeight) < 100
+    })
+    await afterPaint(page)
+    const areas = await page.locator('canvas.detail').evaluateAll(tiles => tiles.map(tile => tile.width * tile.height))
+    assert.ok(areas.every(area => area <= 4_194_304))
+    const size = page.viewportSize()
+    assert.equal(areas.reduce((a, b) => a + b, 0), size.width * size.height * 4)
+    // Sample the composited screen, including the boundary at its centre.
+    const clip = { x: Math.floor(size.width / 2) - 64, y: Math.floor(size.height / 2) - 24, width: 128, height: 48 }
+    const shot = await page.screenshot({ clip })
+    const missed = await page.evaluate(async ({ data, clip }) => {
+      const image = new Image()
+      image.src = 'data:image/png;base64,' + data
+      await image.decode()
+      const c = document.createElement('canvas')
+      c.width = image.width
+      c.height = image.height
+      const ctx = c.getContext('2d')
+      ctx.drawImage(image, 0, 0)
+      const pixels = ctx.getImageData(0, 0, c.width, c.height).data
+      const photo = document.querySelector('[data-photo]').getBoundingClientRect()
+      const left = Math.round((clip.x - photo.left) * devicePixelRatio)
+      const top = Math.round((clip.y - photo.top) * devicePixelRatio)
+      let horizontal = 0, vertical = 0, misplaced = 0
+      for (let y = 0; y < c.height; y++) {
+        const shade = Math.floor((y + top) / 13) % 6
+        for (let x = 0; x < c.width; x++) {
+          const i = 4 * (y * c.width + x)
+          if (x && Math.abs(pixels[i] - pixels[i - 4]) < 245) horizontal++
+          if (y && Math.abs(pixels[i] - pixels[i - 4 * c.width]) < 245) vertical++
+          if (pixels[i] !== ((x + left + y + top) % 2 ? 255 - shade : shade)) misplaced++
+        }
+      }
+      return { horizontal, vertical, misplaced }
+    }, { data: shot.toString('base64'), clip })
+    assert.deepEqual(missed, { horizontal: 0, vertical: 0, misplaced: 0 })
+  }
+  await check()
+  const track = page.locator('.img-wrap.zoomed')
+  for (const dir of [1, -1]) {
+    await track.evaluate((el, dir) => el.scrollBy(dir * 75, dir * 91), dir)
+    await check()
+  }
+  await page.setViewportSize({ width: 1365, height: 1023 })
+  await check()
+  await page.getByText('查看报告', { exact: true }).tap()
+  await page.locator('dialog summary').first().tap()
+  await page.locator('dialog details p').filter({ hasText: /分块 1:1 .*画布 2732×1024/ }).first().waitFor()
+  await page.keyboard.press('Escape')
+  const tiles = await page.locator('canvas.detail').elementHandles()
+  await page.keyboard.press('Escape')
+  await page.waitForSelector('canvas.detail', { state: 'detached' })
+  for (const tile of tiles) assert.equal(await tile.evaluate(el => el.width * el.height), 0)
   assert.equal(requests, 1)
 })
 
@@ -833,6 +1053,123 @@ const captionRows = () => rows(2).map(({ data }) => ({ data: {
   ...data, title: 'Very long image caption describing the bright comet crossing the horizon in midwinter under the moonlight',
   author: 'sky_observer', score: 34567, num_comments: 128, created_utc: Date.now() / 1000 - 2800
 } }))
+
+test('[A1 A4 A5] a held image retry cannot run on the next failed photo', async t => {
+  const { page } = await fixture(t)
+  let loads = 0
+  await page.route(/\/sky[12]\.svg$/, route => {
+    loads++
+    return route.fulfill({ status: 404, body: '' })
+  })
+  await page.goto(homeUrl() + 'r/space?debug=1')
+  await page.locator('#card-0 .img').click()
+  await page.getByText('等待换帖', { exact: true }).click()
+  const retry = page.getByRole('button', { name: '重新加载图片' })
+  async function move(key, index) {
+    await page.keyboard.press(key)
+    await page.waitForFunction(i => history.state.rmLightbox === 't3_sky' + i, index)
+    await retry.waitFor()
+  }
+  await move('ArrowDown', 1)
+  await move('ArrowDown', 2)
+  for (const mouse of [true, false]) {
+    await move('ArrowUp', 1)
+    if (mouse) { await retry.hover(); await page.mouse.down() }
+    else { await retry.focus(); await page.keyboard.down('Space') }
+    await move('ArrowDown', 2)
+    const before = loads
+    if (mouse) await page.mouse.up()
+    else await page.keyboard.up('Space')
+    await afterPaint(page)
+    assert.equal(loads, before)
+    assert.doesNotMatch(await page.locator('.diagnostics .live').getAttribute('title'), /重试/)
+  }
+  await retry.click()
+  await page.getByTitle(/重试 1 次/).waitFor()
+})
+
+for (const [many, touch] of [[false, true], [true, true], [false, false]]) {
+  test('[A1 A4 A5 A7] album counts stay onscreen with a failed image, measurement and pagination, long=' + many + ', touch=' + touch, async t => {
+    const next = Promise.withResolvers()
+    t.after(() => next.resolve([]))
+    const list = many ? [...rows(998, 'before'), ...captionRows()] : captionRows()
+    const ids = many ? Array.from({ length: 12 }, (_, n) => 'moon' + n) : ['moon', 'star']
+    Object.assign(list.at(-1).data, {
+      ...many ? { author: 'sky_horizon_observer', score: 345678, num_comments: 1289, created_utc: Date.now() / 1000 - 28000 } : {},
+      url: 'https://www.reddit.com/gallery/sky', is_gallery: true,
+      gallery_data: { items: ids.map(media_id => ({ media_id })) },
+      media_metadata: Object.fromEntries(ids.map(id => [id, { status: 'valid', e: 'Image', m: 'image/png',
+        s: { u: 'https://i.redd.it/' + id + '.png', x: 1200, y: 900 } }]))
+    })
+    const { page, calls } = await fixture(t, n => n === 1 ? list : next.promise, touch)
+    const press = touch ? 'tap' : 'click'
+    let fail = true
+    await page.route('https://i.redd.it/**', r => fail ? r.fulfill({ status: 404, body: '' }) :
+      r.fulfill({ contentType: 'image/png', body: png(1200, 900, 0, Buffer.alloc(1201 * 900)) }))
+    await page.setViewportSize({ width: 320, height: 568 })
+    await page.goto(homeUrl() + 'r/space?debug=1')
+    if (many) {
+      await page.waitForSelector('#card-0 .shown')
+      await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight))
+    }
+    await page.locator('#card-' + (list.length - 2) + ' .img')[press]()
+    await page.getByText('等待换帖', { exact: true })[press]()
+    await page.keyboard.press('ArrowDown')
+    const retry = page.getByRole('button', { name: '重新加载图片' })
+    await retry.waitFor()
+    await page.waitForSelector('.edge-spinner')
+    if (many) {
+      for (let i = 1; i < ids.length; i++) await page.keyboard.press('ArrowRight')
+      await page.getByText('图集 12/12').waitFor()
+      await page.getByText('帖子 1000 / 1000+').waitFor()
+      await retry.waitFor()
+    }
+    await page.evaluate(() => { document.documentElement.style.fontSize = '24px' })
+    const items = ['.photo-error', '.caption .title', '.caption .meta', '.caption .album', '.caption .counter']
+    const arrows = touch ? [] : ['.nav-zone.left .nav-face', '.nav-zone.right .nav-face', '.nav-btn.up', '.nav-btn.down']
+    const sizes = [[320, 568], [568, 320], [320, 480], [480, 320], [375, 320]]
+    for (const [width, height] of sizes) {
+      await page.setViewportSize({ width, height })
+      await assertSeparated(page, [...items, '.diagnostics section', '.edge-spinner .btn-spinner', ...arrows])
+      assert.ok(await retry.evaluate(el => {
+        const r = el.getBoundingClientRect()
+        return [r.left + 2, r.left + r.width / 2, r.right - 2].every(x => el.contains(document.elementFromPoint(x, r.top + r.height / 2)))
+      }))
+      assert.ok(await page.locator('.caption .album, .caption .counter').evaluateAll(fields =>
+        fields.every(el => el.scrollWidth <= el.clientWidth + 1)))
+      await page.locator('.brief')[press]()
+      await assertSeparated(page, [...items, '.edge-spinner .btn-spinner'])
+      await page.locator('.brief')[press]()
+    }
+    next.resolve(502)
+    await page.waitForSelector('.hint.edge-notice')
+    for (const [width, height] of sizes.toReversed()) {
+      await page.setViewportSize({ width, height })
+      if (!touch) await page.mouse.move(width / 2, 16)
+      await assertSeparated(page, [...items, '.diagnostics section', '.hint.edge-notice', ...arrows])
+      if (!touch) assert.ok(await page.locator('.hint.edge-notice').evaluate(el => {
+        const r = el.getBoundingClientRect()
+        return [r.left + 4, r.right - 4].every(x => el.contains(document.elementFromPoint(x, r.top + r.height / 2)))
+      }))
+      assert.ok(await retry.evaluate(button => {
+        const r = button.getBoundingClientRect()
+        return button.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2))
+      }))
+    }
+    await page.getByRole('button', { name: '查看报告' })[press]()
+    await page.getByRole('button', { name: '关闭报告' })[press]()
+    fail = false
+    await retry[press]()
+    await page.waitForSelector('[data-photo].visible')
+    await assertSeparated(page, [...items.slice(1), '.diagnostics section'])
+    assert.equal(await page.locator('.caption .album').innerText(), many ? '图集 12/12' : '图集 1/2')
+    if (!touch) {
+      await page.locator('.nav-zone.right .nav-face').click()
+      await page.getByText('图集 2/2').waitFor()
+    }
+    assert.equal(calls.length, 2)
+  })
+}
 
 for (const state of ['photo failed', 'photo loading', 'page loading', 'landscape caption']) {
   test('[A3 A5 A7] enlarged viewer separates measurement and feedback under weak network, ' + state, async t => {

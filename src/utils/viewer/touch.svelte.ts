@@ -1,7 +1,7 @@
 import type { SwitchInput } from './diagnostics'
 import { onDestroy } from 'svelte'
 import { reducedMotion } from '../motion'
-import { beginZoom, isDoubleTap, touchPair } from './gestures'
+import { beginZoom, isDoubleTap, swipeAxis, touchPair } from './gestures'
 import { DETAIL_ZOOM_FACTOR } from './zoom'
 import type { PhotoView, createPhotoZoom } from './photoZoom.svelte'
 import { createPager, type PagerView } from './pager.svelte'
@@ -173,15 +173,24 @@ export function createViewerTouch(view: TouchView, zoom: ReturnType<typeof creat
       if (event.touches.length >= 2) gesture?.pinch(event, maxWidth)
       return
     }
-    if (tapZoom && event.touches.length === 1) {
-      event.preventDefault()
-      moveTapZoom(event.touches[0])
-      if (tapZoom.on) return
-    }
     if (event.touches.length !== 1) return
     const touch = event.touches[0]
     const dx = touch.clientX - swipeX
     const dy = touch.clientY - swipeY
+    if (tapZoom) {
+      event.preventDefault()
+      // A second touch can start an album swipe. Wait through the small
+      // horizontal lead, but never steal an established one-thumb zoom.
+      if (!tapZoom.on && !isZoomed && Math.abs(dx) > Math.abs(dy)) {
+        if (swipeAxis(dx, dy) === 'x') {
+          tapZoom = null
+          resetTap()
+        }
+      } else {
+        moveTapZoom(touch)
+        if (tapZoom.on) return
+      }
+    }
     if (!touchMoved && Math.hypot(dx, dy) > 10) touchMoved = true
     if (swipeBlocked || isZoomed) return
     event.preventDefault()

@@ -44,7 +44,8 @@ export function viewportRegion(width: number, height: number, rect: DOMRect, vie
   let cropWidth = cssWidth * w / rect.width, cropHeight = cssHeight * h / rect.height
   // At 1:1 CSS layout can round a third of a CSS pixel. Snap both ends
   // to the original pixel grid so a pan never interpolates a reused pixel.
-  if (Math.abs(rect.width * dpr - width) < 0.5 && Math.abs(rect.height * dpr - height) < 0.5) {
+  const original = Math.abs(rect.width * dpr - width) < 0.5 && Math.abs(rect.height * dpr - height) < 0.5
+  if (original) {
     cropWidth = Math.round(x + cropWidth) - Math.round(x)
     cropHeight = Math.round(y + cropHeight) - Math.round(y)
     x = Math.round(x)
@@ -53,8 +54,33 @@ export function viewportRegion(width: number, height: number, rect: DOMRect, vie
   const targetW = Math.ceil(Math.min(cropWidth, cssWidth * dpr))
   const targetH = Math.ceil(Math.min(cropHeight, cssHeight * dpr))
   if (pad && targetW * targetH > MAX_PATCH_PIXELS) return viewportRegion(width, height, rect, view, dpr, Math.floor(pad / 2))
+  // Only exact original pixels justify multiple canvases. A fit or
+  // intermediate zoom keeps the single bounded, resampled surface.
+  if (original) return { x, y, width: cropWidth, height: cropHeight, denominator,
+    outputWidth: cropWidth, outputHeight: cropHeight }
   const scale = Math.min(1, Math.sqrt(MAX_PATCH_PIXELS / (targetW * targetH || 1)))
   return { x, y, width: cropWidth, height: cropHeight, denominator,
     outputWidth: Math.max(1, Math.floor(targetW * scale)),
     outputHeight: Math.max(1, Math.floor(targetH * scale)) }
+}
+
+// At 1:1 the unpadded viewport can itself exceed the decoder's limit.
+// Divide the visible pixels evenly, keeping edges on the same pixel grid
+// and patch dimensions stable for overlap reuse on the next pan.
+export function viewportPatches(region: ViewportRegion) {
+  const { x, y, outputWidth: w, outputHeight: h } = region
+  if (w * h <= MAX_PATCH_PIXELS) return [region]
+  const edge = 4096
+  const stepX = Math.ceil(w / Math.ceil(w / edge))
+  const maxRows = Math.min(edge, Math.floor(MAX_PATCH_PIXELS / stepX))
+  const stepY = Math.ceil(h / Math.ceil(h / maxRows))
+  const patches: ViewportRegion[] = []
+  for (let top = 0; top < h; top += stepY) {
+    const height = Math.min(stepY, h - top)
+    for (let left = 0; left < w; left += stepX) {
+      const width = Math.min(stepX, w - left)
+      patches.push({ x: x + left, y: y + top, width, height, outputWidth: width, outputHeight: height, denominator: 1 })
+    }
+  }
+  return patches
 }

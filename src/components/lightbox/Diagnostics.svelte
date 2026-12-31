@@ -180,7 +180,7 @@
     .brief { font-size: 12px; }
     .brief span { gap: 4px; }
   }
-  @media (orientation: landscape) and (max-height: 420px) {
+  @media (max-height: 600px) {
     /* Move the actions beside the readings so they keep full-height taps
        without covering the title and timeline of a short screen. */
     section {
@@ -196,8 +196,6 @@
       border-top: 0;
       border-left: 1px solid var(--line-color);
     }
-  }
-  @media (max-height: 600px) {
     /* Six video readings fit next to the two full-height action buttons. */
     :global(.has-timeline) .live { padding: 3px 8px; line-height: 1.2; }
   }

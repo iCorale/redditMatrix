@@ -3,7 +3,7 @@
   import { on } from 'svelte/events'
 
   import Lock from '~icons/mdi/lock'
-  import ViewerToolbar, { playbackActions } from './lightbox/ViewerToolbar.svelte'
+  import ViewerToolbar, { playbackActions, soundAction } from './lightbox/ViewerToolbar.svelte'
   import Caption from './lightbox/Caption.svelte'
   import Navigation from './lightbox/Navigation.svelte'
   import { createViewerHints } from './lightbox/hints.svelte'
@@ -14,7 +14,7 @@
   import { createVideoStage } from './lightbox/videoStage.svelte'
   import type { DeepVisit } from '@utils/viewer/deepVisit'
   import type { SwitchInput } from '@utils/viewer/diagnostics'
-  import { createVideoLookup } from './lightbox/videoLookup.svelte'
+  import { createVideoLookup, previewCover } from './lightbox/videoLookup.svelte'
   import { advance, mediaWindow, type Travel } from '@utils/viewer/window'
   import { guardMediaTouch, releaseImage } from '@utils/actions'
   import { readPreference, writePreference } from '@utils/preferences'
@@ -32,7 +32,7 @@
   import { drawOverview } from '@utils/photo/browser'
   import { createPhotoStage } from './lightbox/photoStage.svelte'
   import { PHOTO_PRIORITY } from '@utils/photo/grid'
-  import { watchPhoto, retryPhoto, photoDisplayError, restrictFullDecode, type Photo } from '@utils/photo/photos'
+  import { watchPhoto, retryPhoto, photoDisplayError, photoPrepared, restrictFullDecode, type Photo } from '@utils/photo/photos'
   import PhotoDetail from './PhotoDetail.svelte'
   import type { ClipboardSession } from './lightbox/clipboard'
 
@@ -79,14 +79,13 @@
   const url = $derived(current?.fullUrl ?? current?.url ?? '')
   const title = $derived(current?.title ?? '')
   const embedUrl = $derived(current?.embedUrl ?? '')
-  const lookup = createVideoLookup(() => current)
+  const lookup = createVideoLookup(() => current, id => diagnostics?.mark(id, 'lookup'))
   const { playback, failed: lookupFailed, videoUrl, posterUrl } = $derived(lookup)
   const photoStore = $derived(watchPhoto(embedUrl ? '' : url, PHOTO_PRIORITY.lightbox))
   const photo = $derived($photoStore)
   const large = $derived(photo?.kind === 'large' || photo?.kind === 'browser' ? photo : undefined)
   const huge = $derived(!!large && restrictFullDecode(large.width, large.height))
   let detailView = $state.raw<ReturnType<typeof PhotoDetail>>()
-  let detailFailed = $state(false)
   let pageVisible = $state(!document.hidden)
   const photos = createPhotoStage(photoDisplayError, visit?.summary)
   const { trackBox, trackImage, mountImage } = photos
@@ -210,17 +209,20 @@
     const postDelta = catalog.postOf[index] - previousPost
     const transfer = stage.switchTo(leaving, target, animateVideo, before, start, scheduler.take)
     const video = !!target.embedUrl
-    const prepared = video ? !!transfer?.prepared : !!photos.surface(target.id)?.loaded
-    if (import.meta.env.DEV || diagnostics) handoff = { id: target.id, at: start, prepared, video }
-    if (tools && diagnostics) diagnostics.begin(target.id, start, {
-      scope: postDelta ? 'post' : 'gallery', input,
-      direction: (postDelta || index - previous) > 0 ? 'next' : 'previous',
-      from: leaving.embedUrl ? 'video' : 'image',
-      viewport: `${viewW}×${viewH}@${pixelRatio}`
-    }, tools.handover(target, start, {
-      prepared, ready: transfer?.readyStateAtTake, ahead: transfer && bufferAt(transfer.node)?.media,
-      visible: video ? !!incoming || paintedPoster(target.id) : prepared
-    }))
+    if (import.meta.env.DEV || diagnostics) {
+      const photo = video ? undefined : photos.surface(target.id)
+      const prepared = video ? !!transfer?.prepared : !!photo?.loaded || photoPrepared(target.fullUrl ?? target.url)
+      handoff = { id: target.id, at: start, prepared, video }
+      if (tools && diagnostics) diagnostics.begin(target.id, start, {
+        scope: postDelta ? 'post' : 'gallery', input,
+        direction: (postDelta || index - previous) > 0 ? 'next' : 'previous',
+        from: leaving.embedUrl ? 'video' : 'image',
+        viewport: `${viewW}×${viewH}@${pixelRatio}`
+      }, tools.handover(target, start, {
+        prepared, ready: transfer?.readyStateAtTake, ahead: transfer && bufferAt(transfer.node)?.media,
+        visible: tools.visiblePreview(video ? videoPreview(target.id) : photo?.loaded ? photo.node : undefined)
+      }))
+    }
     travel = advance(travel, previous, index, postDelta)
     controls.changed(video)
     zoomOut()
@@ -248,7 +250,7 @@
     get width() { return viewW },
     get height() { return viewH },
     get ratio() { return pixelRatio },
-    clearFailure() { detailFailed = false },
+    cancelVideoPress() { player?.cancelPress() },
     markGesture,
     get photo() { return !embedUrl },
     get index() { return currentIndex },
@@ -310,6 +312,19 @@
   const { slot: activeSlot, departing, selection, incoming, retainCover } = $derived(stage)
   const scheduler = createMediaScheduler(stage.warm, () => { knownClips++ }, visit?.summary)
   onDestroy(scheduler.clear)
+
+  function setSound(enabled: boolean) {
+    // A failed lookup has no player. Changing the preference there or
+    // after a file error cannot grant playback permission to a surface.
+    if (!enabled || (player && !videoError)) stage.selectSoundPlayer(enabled)
+    soundOn = enabled
+    writeFlag(SOUND_KEY, enabled)
+  }
+
+  function toggleSound() {
+    if (player) player.toggleSound()
+    else if (lookupFailed && playback !== 'gone') setSound(!soundOn)
+  }
   $effect(() => {
     if (!nativeVideo || !audible || videoError) audio.suspend()
   })
@@ -352,7 +367,7 @@
     if (current && embedUrl && !showFrame && (retainCover || videoError || lookupFailed))
       items.push({ id: current.id, url: posterUrl, active: true })
     if (!departing && side?.embedUrl && !sideFrame && side.id !== current?.id) {
-      const url = sidePreview?.poster?.url ?? side.fullUrl ?? side.url
+      const url = sidePreview?.poster?.url ?? previewCover(side)
       items.push({ id: side.id, url, active: false })
     }
     return items
@@ -388,14 +403,27 @@
   // A late recorder starts empty. Only go() can begin a complete sample.
   const diagnostics = $derived(tools?.createViewerDiagnostics(visit?.summary))
   $effect(() => diagnostics?.finish)
-  // A keyed preview that already loaded during the drag won't fire load again.
-  function paintedPoster(id: string) {
-    return scrollContainer?.querySelector<HTMLImageElement>('[data-preview-id].painted')?.dataset.previewId === id
+  function videoPreview(id: string) {
+    const node = scrollContainer?.querySelector<HTMLImageElement | HTMLCanvasElement>('[data-preview-id].painted')
+    return node?.dataset.previewId === id ? node : undefined
   }
+  // A keyed poster loaded offscreen during a drag won't fire load again
+  // when it becomes the active cover. Keep an earlier visible zero intact.
+  $effect(() => {
+    const sample = handoff
+    if (sample?.video && diagnostics && scrollContainer?.querySelector('.loading-poster.painted'))
+      untrack(() => diagnostics?.mark(sample.id, 'content'))
+  })
   function startRetry(lookup = false) {
     // Unmeasured first posts and switches before the optional import stay out.
     if (diagnostics?.retry(current.id, !!embedUrl && !!scrollContainer?.querySelector('.loading-poster.painted'), lookup))
       handoff = { id: current.id, at: performance.now(), prepared: false, video: !!embedUrl }
+  }
+
+  function retryVideo() {
+    startRetry(lookupFailed)
+    if (lookupFailed) lookup.retry()
+    else player?.retryVideo()
   }
 
   let handoff = $state.raw<{ id: string; at: number; prepared: boolean; video: boolean }>()
@@ -406,7 +434,6 @@
       if (sample !== handoff) return
       if (import.meta.env.DEV)
         console.debug('[viewer]', { event, preparedAtRelease: sample.prepared, elapsedMs: Math.round(performance.now() - sample.at) })
-      if (sample.video && lookup.slug && tools) diagnostics?.note(sample.id, tools.lookupResult(lookup.slug))
       // The binding records its own presentation synchronously, including
       // subsequent authorization replacements in this very same attempt.
       if (!sample.video || outcome) diagnostics?.mark(sample.id, outcome ?? 'frame')
@@ -415,7 +442,6 @@
     if (!sample.video) {
       const failed = photo?.kind === 'error'
       if (!imgLoaded && !failed) return
-      if (tools) diagnostics?.note(sample.id, tools.photoResult(url))
       if (failed) return report('image-failed', 'failed')
       return report('image-ready')
     }
@@ -464,7 +490,7 @@
     get mediaId() { return current.id },
     get root() { return overlayEl },
     get draggingTimeline() { return draggingTimeline },
-    get videoError() { return videoError },
+    get videoError() { return videoError || lookupFailed },
     get obscured() { return pager.revealing || (boosting && lockProgress > 0) },
     resetTap: touch.resetTap
   })
@@ -527,7 +553,9 @@
     if (ended) return
     // A button removed by a dialog action can leave the key target on body.
     if (diagnostics && document.querySelector('dialog:modal')) return
-    const action = controls.shortcut(event, { isZoomed, photo: !embedUrl, video: playback === 'video' })
+    const action = controls.shortcut(event, {
+      isZoomed, photo: !embedUrl, video: playback === 'video' || (lookupFailed && playback !== 'gone')
+    })
     switch (action) {
       case 'cancel': player?.cancelDrag(); break
       case 'fit':
@@ -540,7 +568,7 @@
       case 'zoom': toggleZoom(); break
       case 'copy': void copyLink(); break
       case 'post': openPost(); break
-      case 'mute': player?.toggleSound(); break
+      case 'mute': toggleSound(); break
       case 'clean': toggleClean(); break
       case 'play': player?.togglePlay(); break
       case 'image-prev': shiftImage(-1, 'keyboard'); break
@@ -581,7 +609,7 @@
       <span aria-hidden="true">{boosting ? 2 : rate}×</span>
     {/if}
   </div>
-  {@render playbackActions(audible, () => player?.toggleSound(), toggleClean)}
+  {@render playbackActions(audible, toggleSound, toggleClean)}
 {/snippet}
 
 {#snippet pageProgress()}
@@ -629,12 +657,12 @@
 
   <ViewerToolbar mediaId={current.id} {controls} {finePointer} hidden={toolbarHidden}
     photo={embedUrl ? undefined : zoom.levels} {imgLoaded} onzoom={toggleZoom}
-    playback={playback === 'video' && !dockControls ? playbackControls : undefined}
+    playback={playback === 'video' && !videoError && !dockControls ? playbackControls : undefined}
     {postUrl} {canShare} oncopy={copyLink} onclose={close} />
 
-  {#if isZoomed && !touch.previewing && detailFailed}
+  {#if isZoomed && !touch.previewing && detailView?.status.failed}
     <div class="detail-error rm-glass" role="status">原图细节加载失败
-      <button class="rm-glass-action" type="button" onclick={() => { detailFailed = false; detailView?.retry() }}>重试</button>
+      <button class="rm-glass-action" type="button" onclick={() => detailView?.retry()}>重试</button>
     </div>
   {/if}
 
@@ -663,7 +691,10 @@
   >
     {#if !departing && side?.embedUrl && sideFrame}
       <div class="page" aria-hidden="true" style:transform={pager.sideShift}>
-        <canvas class="slide" use:drawOverview={sideFrame.canvas}></canvas>
+        {#key sideFrame}
+          <canvas class="slide" data-preview-id={diagnostics ? side.id : undefined} use:drawOverview={sideFrame.canvas}
+            onload={event => event.currentTarget.classList.add('painted')} onerror={() => stage.discardFrame(sideFrame)}></canvas>
+        {/key}
       </div>
     {/if}
     {#each covers as cover (cover.id)}
@@ -681,7 +712,10 @@
       </div>
     {/each}
     {#if showFrame && incoming}
-      <canvas class="slide" use:drawOverview={incoming.canvas}></canvas>
+      {#key incoming}
+        <canvas class="slide" use:drawOverview={incoming.canvas}
+          onload={() => diagnostics?.mark(incoming?.id, 'content')} onerror={() => stage.discardFrame(incoming)}></canvas>
+      {/key}
     {/if}
     {#each pictures as item (item.id)}
       {@const active = item === current}
@@ -717,7 +751,7 @@
           {/if}
           {#if active && large && imgLoaded && imgEl && scrollContainer && pageVisible && (isZoomed || large.width * large.height <= 32_000_000)}
             <PhotoDetail bind:this={detailView} photo={large} image={imgEl} viewport={scrollContainer}
-              fit={!isZoomed} suspended={touch.previewing} onFailure={() => detailFailed = true}
+              density={pixelRatio} fit={!isZoomed} suspended={touch.previewing}
               onDrawn={diagnostics && (sample => diagnostics?.detail(item.id, sample))} />
           {/if}
         </div>
@@ -740,16 +774,12 @@
       style:bottom={-(pager.verticalOffset ?? 0) + 'px'}>
       <VideoPlayer {visit} {audio} pageProgress={progressOnTimeline ? pageProgress : undefined}
         nextVideo={scheduler.nextVideo} measure={diagnostics}
-        onretry={startRetry} host={hosts[activeSlot]} bind:this={player} ondenied={stage.restoreSoundPlayer} {selection} {soundOn} {rateLocked} rate={rateLocked ? 2 : rate}
+        host={hosts[activeSlot]} bind:this={player} ondenied={stage.restoreSoundPlayer} {selection} {soundOn} {rateLocked} rate={rateLocked ? 2 : rate}
         {videoUrl} {current} currentIndex={offset + postIndex} count={offset + catalog.count} {done}
         aspectWidth={current?.width ?? 0}
         aspectHeight={current?.height ?? 0}
         {finePointer} {clean} hidden={chromeOff} controls={dockControls ? playbackControls : undefined}
-        onsound={enabled => {
-          if (!enabled || !videoError) stage.selectSoundPlayer(enabled)
-          soundOn = enabled
-          writeFlag(SOUND_KEY, enabled)
-        }}
+        onsound={setSound}
         onhold={() => { touch.cancelTouch(); markGesture() }}
         onlock={() => { rateLocked = true; if (!clean) reveal() }}
         onreset={() => { rateLocked = false; rate = 1 }}
@@ -757,24 +787,31 @@
         onbegin={controls.stopIdle}
         onwake={() => wake()} onreveal={reveal} />
     </div>
-  {:else if embedUrl && lookupFailed && !pager.moving}
-    <div class="detail-error rm-glass" role="alert">
-      {playback === 'failed' ? '视频加载失败' : '视频不可用，可能已被删除'}
-      {#if playback !== 'gone'}
-        <button type="button" class="rm-glass-action" onclick={() => { startRetry(true); lookup.retry() }}>重新加载</button>
-      {/if}
-      {#if playback !== 'failed'}
-        <a class="rm-glass-action" href={shareUrl} target="_blank" rel="noopener noreferrer">在 Redgifs 打开</a>
-      {/if}
-    </div>
   {/if}
   </div>
 
-  {#if !embedUrl && photo?.kind === 'error' && !pager.moving}
-    <div class="photo-error rm-glass" role="status">
-      <span>{photo.message}</span>
-      <button class="rm-glass-action" type="button" onclick={() => { startRetry(); retryPhoto(url) }}>重新加载图片</button>
-    </div>
+  {#if embedUrl && (lookupFailed || videoError) && !pager.moving}
+    {#key current.id}
+      <div class="detail-error video-error rm-glass" role="alert">
+        <span>{videoError || playback === 'failed' ? '视频加载失败' : '视频不可用，可能已被删除'}</span>
+        {#if playback !== 'gone'}
+          <div class="retry-actions">
+            {@render soundAction(soundOn, toggleSound)}
+            <button type="button" class="rm-glass-action" onclick={retryVideo}>重新加载</button>
+          </div>
+        {/if}
+        {#if lookupFailed && playback !== 'failed'}
+          <a class="rm-glass-action" href={shareUrl} target="_blank" rel="noopener noreferrer">在 Redgifs 打开</a>
+        {/if}
+      </div>
+    {/key}
+  {:else if !embedUrl && photo?.kind === 'error' && !pager.moving}
+    {#key current.id}
+      <div class="photo-error rm-glass" role="status">
+        <span>{photo.message}</span>
+        <button class="rm-glass-action" type="button" onclick={() => { startRetry(); retryPhoto(url) }}>重新加载图片</button>
+      </div>
+    {/key}
   {:else if resumeVideo}
     {#key current.id}
       <div class="resume-video rm-glass">
@@ -838,6 +875,7 @@
   .img-wrap .photo-box.regional {
     display: grid;
     position: relative;
+    overflow: clip;
     flex: none;
   }
   .photo-error, .detail-error {
@@ -885,7 +923,7 @@
     animation: spin 0.7s linear infinite;
   }
   .detail-error a { display: inline-flex; align-items: center; box-sizing: border-box; text-decoration: none; }
-  .detail-error {
+  .detail-error:not(.video-error) {
     position: absolute;
     bottom: 12%;
     inset-inline: 0;
@@ -894,6 +932,21 @@
     max-width: calc(100% - 2rem);
     box-sizing: border-box;
   }
+  // Keep the error near the bottom while reserving the real height of
+  // both the measurement panel above it and the pagination ring below it.
+  .overlay:has(.video-error) { grid-template-rows: minmax(min-content, 1fr) auto minmax(min-content, 12%); }
+  .video-error {
+    grid-area: 2 / 1;
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    justify-content: center;
+    column-gap: var(--space-s);
+    max-width: calc(100% - 2rem);
+    box-sizing: border-box;
+    margin-block: 4px;
+  }
+  .retry-actions { display: flex; align-items: center; }
 
   .stage {
     position: absolute;
@@ -1014,6 +1067,7 @@
     // Keep the player in the compositor under the cover until presentation.
     &.covering { z-index: 3; pointer-events: none; }
     .video-cover { background: #1a1c20; }
+    .video-cover img:not(:global(.painted)) { opacity: 0; }
     .video-cover img:global(.painted), canvas.slide { background: #000; }
 
     img.slide, canvas.slide {
@@ -1173,20 +1227,90 @@
     .feedback { --status-offset: calc(var(--tap) + 4px); }
     .notices { gap: 4px; }
     .hint { padding-block: var(--space-xs); }
-    .photo-error { padding-block: 2px; margin-block: 2px; }
   }
   @media (orientation: landscape) and (max-height: 360px) {
     .overlay:has(:global(.diagnostics section)) { --title-lines: 1; }
+    // Use the space beside retry instead of a fourth row above the album.
+    .overlay:has(.photo-error) .viewer-footer {
+      position: relative;
+      .edge-spinner { position: absolute; bottom: 100%; right: var(--lb-right); }
+    }
+    .photo-error { max-width: calc(100% - 2 * (var(--lb-right) + var(--icon) + 4px)); }
     .has-timeline:has(:global(.diagnostics:not(.hidden) section)) :global(.story .title) {
       margin-inline-start: var(--measure-width);
     }
   }
-  @media (max-height: 600px) {
-    .has-timeline .btn-spinner { width: min(1rem, var(--icon)); height: min(1rem, var(--icon)); }
+  @media (max-height: 600px), (orientation: portrait) and (max-height: 700px) {
+    .overlay:has(.photo-error, :global(.diagnostics section)) .viewer-footer {
+      --title-lines: 1;
+      :global(.caption) {
+        padding-block: 4px calc(4px + env(safe-area-inset-bottom));
+        padding-inline: calc(min(1rem, 4vw) + max(env(safe-area-inset-left), env(safe-area-inset-right)));
+      }
+      .edge-spinner { padding-bottom: 2px; }
+    }
+    .feedback { row-gap: 4px; }
+    .photo-error { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; }
+    .video-error { max-width: calc(100% - var(--lb-right) - 12px - env(safe-area-inset-left)); }
+    .photo-error, .video-error {
+      column-gap: var(--space-xs);
+      padding: 2px 8px;
+      margin-block: 2px;
+      .rm-glass-action { padding: 0.2rem 0.4rem; }
+    }
+    .btn-spinner { width: min(1rem, var(--icon)); height: min(1rem, var(--icon)); }
+  }
+  @media (orientation: portrait) and (max-height: 700px) {
+    .photo-error { max-width: calc(100% - 24px); }
+  }
+  @media (orientation: landscape) and (max-height: 520px), (hover: hover) and (pointer: fine) {
+    .hint.edge-notice {
+      font-size: min(0.82rem, 15px);
+      padding: 0.3em 0.45em;
+      line-height: 1.3;
+      border-radius: 1em;
+    }
+  }
+  // The readout and notice share the top row on very short screens.
+  // Leave the full row available and place mouse navigation below it.
+  @media (orientation: landscape) and (max-height: 520px) {
+    .feedback .notices { flex-basis: 0; }
+    .overlay:has(:global(.diagnostics section)) {
+      // 156px to the panel bottom, then half a button, a gap and one step.
+      --nav-center: max(50%, 226px + env(safe-area-inset-top));
+      --nav-step: 48px;
+    }
+  }
+  // Keep arrow faces outside the retry panel. The transparent part of
+  // the mouse navigation strip must not intercept clicks on feedback.
+  @media (hover: hover) and (pointer: fine) {
+    .overlay { --nav-space: calc(var(--lb-right) + var(--lb-btn) + 4px); }
+    .hint.edge-notice {
+      max-width: min(100%, 100vw - 2 * var(--nav-space));
+      pointer-events: auto;
+    }
+    .overlay .photo-error, .overlay .video-error {
+      z-index: 10;
+      max-width: calc(100% - 2 * var(--nav-space));
+    }
+    @media (orientation: landscape) and (max-height: 520px) {
+      .overlay:has(.photo-error, :global(.diagnostics section)) .viewer-footer :global(.caption) {
+        padding-inline: var(--nav-space);
+      }
+      .photo-error {
+        font-size: min(0.875rem, 4.4vw);
+        .rm-glass-action { padding-inline: 0.4em; }
+      }
+      .overlay:has(.photo-error) .viewer-footer .edge-spinner { right: var(--nav-space); }
+      .overlay:has(.viewer-footer .edge-spinner) .photo-error {
+        // Reserve the ring only on its own side, keeping a single row.
+        margin-right: calc(var(--icon) + 8px);
+        max-width: calc(100% - 2 * var(--nav-space) - var(--icon) - 8px);
+      }
+    }
   }
   @media (orientation: portrait) and (max-height: 600px) {
     .has-timeline {
-      .feedback { row-gap: 4px; }
       .resume-video, .clip-spinner { margin-block: 4px calc(2.5 * var(--tap) + env(safe-area-inset-bottom)); }
       &:has(.edge-spinner, :global(.diagnostics section)):has(.resume-video, .clip-spinner) { --title-lines: 1; }
     }

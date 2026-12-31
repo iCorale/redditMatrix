@@ -12,7 +12,6 @@ export interface PhotoView {
   readonly width: number
   readonly height: number
   readonly ratio: number
-  clearFailure(): void
   markGesture(): void
 }
 
@@ -63,7 +62,9 @@ export function createPhotoZoom(view: PhotoView) {
     if (!rect.width || !rect.height) return
     const x = view.left + view.width / 2, y = view.top + view.height / 2
     const width = oneToOne ? nativeWidth : nextZoomWidth
-    void zoomAt((x - rect.left) / rect.width, (y - rect.top) / rect.height, x, y, width)
+    // The track and image share an in-flight slide translation. Scroll
+    // offsets are local to the track, independent of that translation.
+    void zoomAt((x - rect.left) / rect.width, (y - rect.top) / rect.height, view.width / 2, view.height / 2, width)
   }
 
   /**
@@ -129,7 +130,6 @@ export function createPhotoZoom(view: PhotoView) {
 
   function zoomOut() {
     zoomWidth = 0
-    view.clearFailure()
     clearZoomBox()
   }
 

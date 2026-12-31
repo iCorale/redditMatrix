@@ -1096,6 +1096,80 @@ async function dragViewer(page, ...points) {
   await layer.dispatchEvent('touchend', { changedTouches: finger(points.at(-1)) })
 }
 
+test('[A4 A5] a horizontal stroke immediately after a tap still turns the album', async t => {
+  const { page, open, calls } = await albumFixture(t, true)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await open()
+  await page.locator('#card-0 .img').tap()
+  const photo = page.locator('[data-photo].visible')
+  await photo.waitFor()
+  // Dispatch each pair together. A slow driver should not turn the two
+  // strokes into unrelated gestures by exceeding the double-tap interval.
+  for (const dir of [-1, 1]) {
+    await photo.evaluate((el, dir) => {
+      const send = (type, dx = 0) => {
+        const point = { identifier: 0, clientX: 195 + dx, clientY: 410 }
+        const event = new Event('touch' + type, { bubbles: true, cancelable: true })
+        Object.assign(event, { touches: type === 'end' ? [] : [point], changedTouches: [point] })
+        el.dispatchEvent(event)
+      }
+      send('start')
+      send('end')
+      send('start')
+      for (const distance of [12, 30, 155]) send('move', dir * distance)
+      send('end', dir * 155)
+    }, dir)
+    await afterPaint(page)
+    assert.equal(await page.evaluate(() => history.state.rmLightbox), dir < 0 ? 't3_colors_lime' : 't3_colors_red')
+    assert.equal(await page.locator('.img-wrap.zoomed, .overlay.chrome-off').count(), 0)
+    await photo.waitFor()
+  }
+  assert.equal(calls.length, 1)
+})
+
+test('[A4 A5] zoom during a post animation centres the selected photo in local coordinates', async t => {
+  const { page, open } = await fixture(t)
+  await page.setViewportSize({ width: 600, height: 500 })
+  await open()
+  await page.locator('#card-0 .img').click()
+  await page.waitForSelector('[data-photo].visible')
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  // Hold the track at its actual release geometry. Exercise both directions
+  // before finishing the animation, independently of the runner's speed.
+  await page.evaluate(() => {
+    const animate = Element.prototype.animate
+    Element.prototype.animate = function (...args) {
+      const animation = animate.apply(this, args)
+      if (this.matches('.img-wrap')) {
+        animation.pause()
+        animation.currentTime = 0
+        window.entry = animation
+      }
+      return animation
+    }
+  })
+  for (const [key, title] of [['ArrowDown', 'sky1'], ['ArrowUp', 'sky0']]) {
+    await page.keyboard.press(key)
+    await page.waitForSelector('[data-photo].visible[alt="' + title + '"]')
+    const offset = await page.evaluate(key => {
+      const top = document.querySelector('.img-wrap').getBoundingClientRect().top
+      if (key === 'ArrowDown') window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z' }))
+      else document.querySelector('.original-size').click()
+      window.entry.finish()
+      return Math.round(top)
+    }, key)
+    assert.equal(offset, key === 'ArrowDown' ? 500 : -500)
+    await page.waitForSelector('.img-wrap.zoomed:not(.moving)')
+    const centre = await page.locator('[data-photo]').evaluate(img => {
+      const r = img.getBoundingClientRect()
+      return [r.left + r.width / 2, r.top + r.height / 2]
+    })
+    assert.deepEqual(centre, [300, 250])
+    await page.keyboard.press('Escape')
+    await page.waitForSelector('.img-wrap:not(.zoomed)')
+  }
+})
+
 for (const cancel of [false, true]) {
   test('[A5] one-thumb zoom ' + (cancel ? 'releases the next swipe after cancellation' : 'stays on the same post on release'), async t => {
     const { page, open, calls } = await fixture(t, () => rows(60), true)
@@ -3760,6 +3834,39 @@ for (const timing of ['before', 'after', 'reverse']) test('[A6] releasing the ra
   assert.ok(await video.evaluate((v, time) => v.paused && !v.seeking && Math.abs(v.currentTime - time) < 0.08, writes.at(-1)))
 })
 
+test('[A6] a playing seek does not rewind after landing while its next frame is delayed', async t => {
+  const page = await tonePlayer(t, false, undefined, true)
+  await page.keyboard.press('ArrowDown')
+  await page.waitForFunction(() => history.state.rmLightbox === 't3_again' &&
+    document.querySelector('.player video')?.currentTime > 0.1)
+  await page.locator('.brief').tap()
+  const result = await page.locator('.player video').evaluate(async v => {
+    const writes = []
+    let frame, clock = v.currentTime, pending = false
+    Object.defineProperty(v, 'currentTime', {
+      get: () => clock, set: position => { writes.push(position); clock = position; pending = true }
+    })
+    Object.defineProperty(v, 'seeking', { get: () => pending })
+    v.requestVideoFrameCallback = fn => { frame = fn; return 0 }
+    const rail = document.querySelector('.scrub')
+    rail.focus()
+    rail.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
+    const target = clock
+    pending = false
+    v.dispatchEvent(new Event('seeked'))
+    // The next frame of a sparse clip arrives after normal forward playback.
+    clock += 0.75
+    frame(performance.now(), { mediaTime: clock, presentationTime: performance.now() })
+    await Promise.resolve()
+    return { target, writes, clock, paused: v.paused, seeking: !!rail.querySelector('.preview') }
+  })
+  assert.deepEqual(result.writes, [result.target])
+  assert.equal(result.clock, result.target + 0.75)
+  assert.equal(result.seeking, false)
+  assert.equal(result.paused, false)
+  assert.match(await page.locator('.diagnostics .live').getAttribute('title'), /定位 1 次/)
+})
+
 test('[A6] keyboard seeks keep the last play or pause intent until the target frame arrives', async t => {
   const page = await tonePlayer(t, false)
   const video = page.locator('.player video')
@@ -4425,6 +4532,107 @@ for (const last of ['play', 'pause', 'mute', 'pending']) {
     const text = await page.locator('.diagnostics .live').getAttribute('title')
     if (last === 'play' || last === 'mute') assert.match(text, /手动恢复 1 次/)
     else assert.doesNotMatch(text, /手动恢复/)
+  })
+}
+
+test('[A4 A6] a short video drag that springs back never toggles play', async t => {
+  const page = await tonePlayer(t, false)
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.waitForFunction(() => document.querySelector('.player video')?.currentTime > 0.1)
+  const surface = page.locator('.video-gestures')
+  const video = page.locator('.player video')
+  const point = dy => [{ identifier: 0, clientX: 195, clientY: 422 - dy }]
+  for (const paused of [false, true]) {
+    for (const distance of [16, 17, 18, 19]) {
+      await surface.dispatchEvent('touchstart', { touches: point(0) })
+      await surface.dispatchEvent('touchmove', { touches: point(distance) })
+      assert.equal(await video.evaluate(v => v.parentElement.style.top), -distance + 'px')
+      await surface.dispatchEvent('touchend', { changedTouches: point(distance) })
+      await page.waitForSelector('.img-wrap:not(.moving)')
+      assert.equal(await video.evaluate(v => v.paused), paused)
+      assert.equal(await page.evaluate(() => history.state.rmLightbox), 't3_tone')
+    }
+    await page.touchscreen.tap(195, 422)
+    await page.waitForFunction(paused => document.querySelector('.player video').paused !== paused, paused)
+  }
+  await dragViewer(page, [195, 422], [195, 334])
+  await page.waitForFunction(() => history.state.rmLightbox === 't3_again')
+})
+
+for (const touch of [true, false]) {
+  test('[A6] a failed video can be muted before retry without a timeline, touch=' + touch, async t => {
+    const { page, open, calls } = await fixture(t, () => [phoneClip('broken'), phoneClip('next'), ...rows(40)], touch)
+    await page.setViewportSize({ width: touch ? 390 : 650, height: 844 })
+    let fail = true
+    await page.route('**/*.mp4', route => fail && route.request().url().endsWith('/broken.mp4')
+      ? route.fulfill({ status: 502, body: '' }) : serveTone(route))
+    await page.addInitScript(() => {
+      localStorage.setItem('redditMatrix:sound', '1')
+      const play = HTMLMediaElement.prototype.play
+      window.starts = []
+      HTMLMediaElement.prototype.play = function () { window.starts.push(this.muted); return play.call(this) }
+    })
+    await open()
+    const activate = touch ? 'tap' : 'click'
+    await page.locator('#card-0 .img')[activate]()
+    const retry = page.getByRole('button', { name: '重新加载', exact: true })
+    await retry.waitFor()
+    const mute = page.getByRole('button', { name: '静音', exact: true })
+    assert.ok(await mute.isVisible())
+    if (!touch) await page.setViewportSize({ width: 900, height: 650 })
+    await afterPaint(page)
+    assert.equal(await page.getByRole('button', { name: '清屏' }).count(), 0)
+    await mute[activate]()
+    assert.deepEqual(await page.evaluate(() => window.starts), [false])
+    assert.equal(await page.evaluate(() => localStorage.getItem('redditMatrix:sound')), '0')
+    fail = false
+    await retry[activate]()
+    await page.waitForFunction(() => document.querySelector('.player video')?.currentTime > 0.1)
+    assert.deepEqual(await page.evaluate(() => window.starts), [false, true])
+    await page.keyboard.press('ArrowDown')
+    await page.waitForFunction(() => history.state.rmLightbox === 't3_next' &&
+      document.querySelector('.player video')?.currentTime > 0.1)
+    assert.deepEqual(await page.evaluate(() => window.starts), [false, true, true])
+    assert.equal(calls.length, 1)
+  })
+}
+
+for (const lookup of [false, true]) {
+  test('[A1 A6 A7] video retry and sound stay clear of measurement and pagination, lookup=' + lookup, async t => {
+    const next = Promise.withResolvers()
+    t.after(() => next.resolve([]))
+    const clip = phoneClip('tone')
+    if (lookup) clip.data.url = 'https://www.redgifs.com/watch/landscape'
+    const { page, calls } = await fixture(t, n => n === 1 ? [...rows(1), clip] : next.promise, true)
+    let fail = true
+    await page.addInitScript(() => localStorage.setItem('redditMatrix:sound', '1'))
+    await page.route('**/redgifs-poster.json*', r => r.fulfill({
+      json: { url: '', video: fail ? '' : 'https://media.redgifs.com/tone.mp4' }
+    }))
+    await page.route('**/tone.mp4', r => fail ? r.fulfill({ status: 502, body: '' }) : serveTone(r))
+    await page.setViewportSize({ width: 568, height: 320 })
+    await page.goto(homeUrl() + 'r/space?debug=1')
+    await page.locator('#card-0 .img').tap()
+    await page.getByText('等待换帖', { exact: true }).tap()
+    await page.keyboard.press('ArrowDown')
+    const retry = page.getByRole('button', { name: '重新加载', exact: true })
+    await retry.waitFor()
+    await page.waitForSelector('.edge-spinner')
+    await page.evaluate(() => { document.documentElement.style.fontSize = '24px' })
+    for (const [width, height] of [[568, 320], [320, 568]]) {
+      await page.setViewportSize({ width, height })
+      await assertSeparated(page, ['.diagnostics section', '.detail-error', '.edge-spinner .btn-spinner'])
+      assert.ok(await page.getByRole('button', { name: '静音', exact: true }).isVisible())
+    }
+    await page.getByRole('button', { name: '静音', exact: true }).tap()
+    assert.equal(await page.evaluate(() => localStorage.getItem('redditMatrix:sound')), '0')
+    fail = false
+    await retry.tap()
+    await page.waitForFunction(() => {
+      const v = document.querySelector('.player video')
+      return v?.muted && v.currentTime > 0.1
+    })
+    assert.equal(calls.length, 2)
   })
 }
 

@@ -59,6 +59,65 @@ test('replacing a seek ignores late events and the previous waiting timer', asyn
   assert.deepEqual(events, ['ready'])
 })
 
+test('the seeked handler accounts for a running clock during a main-thread delay, but rejects a missed target', t => {
+  paints(t)
+  let now = 100
+  t.mock.method(performance, 'now', () => now)
+  for (const [paused, speed, clock, reached] of [
+    [false, 1, 5.14, true], [false, 2, 5.28, true],
+    [false, 1, 5.8, false], [false, 1, 4.5, false], [true, 2, 5.28, false]
+  ]) {
+    const video = new Video()
+    video.currentTime = 5
+    video.playbackRate = speed
+    video.paused = paused
+    const results = []
+    watchSeekFrame(video, 5, assert.fail, landed => results.push(landed))
+    now += 140
+    video.currentTime = clock
+    video.seeking = false
+    video.dispatchEvent(new Event('seeked'))
+    video.present(clock, now)
+    assert.deepEqual(results, [reached], JSON.stringify({ paused, speed, clock }))
+  }
+})
+
+test('queued seeked honours the preceding rate, pause and a witnessed loop, without accepting a missed target', t => {
+  const paint = paints(t)
+  let now = 100
+  t.mock.method(performance, 'now', () => now)
+  for (const [scenario, reached] of [
+    ['loop', true], ['slow', true], ['pause', true], ['non-loop', false],
+    ['stale-frame', false], ['too-early', false], ['already-paused', false], ['miss', false]
+  ]) {
+    const video = new Video()
+    video.duration = 14
+    video.loop = scenario !== 'non-loop'
+    const tail = ['loop', 'non-loop', 'stale-frame', 'too-early'].includes(scenario)
+    const target = tail ? 13.9 : 1.1
+    video.currentTime = target
+    video.playbackRate = scenario === 'slow' ? 2 : 1
+    video.paused = scenario === 'already-paused'
+    const results = []
+    watchSeekFrame(video, target, assert.fail, landed => results.push(landed), { from: 0.17 })
+    now += scenario === 'too-early' ? 10 : 250
+    video.present(tail ? 13.958 : 1.3, scenario === 'stale-frame' ? now - 300 : now - 5)
+    if (scenario === 'slow') {
+      video.playbackRate = 0.5
+      video.dispatchEvent(new Event('ratechange'))
+    }
+    if (scenario === 'pause') video.paused = true
+    video.seeking = false
+    video.currentTime = tail ? 0.02 : scenario === 'miss' ? 4 : scenario === 'slow' ? 1.48 : 1.3
+    if (video.paused) video.dispatchEvent(new Event('pause'))
+    video.dispatchEvent(new Event('seeked'))
+    if (!video.paused && video.frame) video.present(video.currentTime, now + 20)
+    paint()
+    paint()
+    assert.deepEqual(results, [reached], scenario)
+  }
+})
+
 function pausedClock() {
   const video = new Video(), events = []
   let selected = true

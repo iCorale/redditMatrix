@@ -157,6 +157,10 @@ export function describePatch(patch: DetailSample, index: number) {
         else parts.push(seek.resumed ? `索引命中 ${seek.resumed} 行` : '索引未命中')
       }
     }
+    if (patch.canvas) {
+      const { width, height, index, count } = patch.canvas
+      parts.push(`画布 ${width}×${height}` + (count > 1 ? ` 第 ${index}/${count} 块` : ''))
+    }
   }
   return parts.join(' ')
 }
@@ -294,6 +298,7 @@ export function diagnosticsReport(samples: readonly Sample[], environment: strin
   return [
     `redditMatrix 换帖测量 v2 · ${environment}`,
     '帧源 · 播放器有效帧 1',
+    '图片已备口径 2 · 已加载的预览或可接管的已解码节点。仅已显示的预览记为交接时可见。中断保留已完成的下载和查址耗时。',
     '首次尝试按跨帖/帖内和媒体分类。有效=前台首次成功，等待、中断、失败、跨后台、首帧前干预、数据就绪回退和手动重试不参与首帧分位。各阶段仅统计有值样本。等待=截至复制、失败或中断时已等的毫秒数。手动重试从点按起算，只展开最近一次。'
       + '中位/P90 毫秒，从提交换帖起算。交接=同步切换耗时，见=首个画面（预备帧、封面或首帧），帧=视频帧回调，图=图片可用，'
       + '撤=封面从视频下方移除，转圈=出现中央加载提示，长帧=头 1 秒超过 50 毫秒的帧，丢=首帧后前台有效区间丢帧/总帧。'

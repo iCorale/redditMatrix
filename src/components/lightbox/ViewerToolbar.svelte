@@ -4,7 +4,7 @@
 
   // Both placements share the same buttons and scoped icon styles. Only
   // the parent knows which player owns the current surface.
-  export { playbackActions }
+  export { playbackActions, soundAction }
 </script>
 
 <script lang="ts">
@@ -39,10 +39,14 @@
   let { controls, finePointer, hidden, photo, imgLoaded, onzoom, mediaId, playback, postUrl, canShare, oncopy, onclose }: Props = $props()
 </script>
 
-{#snippet playbackActions(audible: boolean, toggleSound: () => void, toggleClean: () => void)}
-  <button class="icon-btn rm-press" data-playback-action="sound" onclick={toggleSound} title={audible ? '静音 (M)' : '打开声音 (M)'} aria-label={audible ? '静音' : '打开声音'}>
+{#snippet soundAction(audible: boolean, toggleSound: () => void)}
+  <button type="button" class="icon-btn rm-press" data-playback-action="sound" onclick={toggleSound} title={audible ? '静音 (M)' : '打开声音 (M)'} aria-label={audible ? '静音' : '打开声音'}>
     {#if audible}<VolumeHigh />{:else}<VolumeOff />{/if}
   </button>
+{/snippet}
+
+{#snippet playbackActions(audible: boolean, toggleSound: () => void, toggleClean: () => void)}
+  {@render soundAction(audible, toggleSound)}
   <button type="button" class="icon-btn rm-press" data-playback-action="clean" onclick={toggleClean} title="清屏 (F) · 轻点画面恢复" aria-label="清屏">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" aria-hidden="true">
       <path d="M13 11l8-8m-7 0h7v7M11 13l-8 8m0-7v7h7" />

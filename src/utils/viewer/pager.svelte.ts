@@ -28,6 +28,7 @@ export interface PagerView {
   go(index: number, animateVideo: boolean, input: SwitchInput): boolean
   close(gesture: 'drag' | 'wheel'): void
   hitEdge(direction: Direction): void
+  cancelVideoPress(): void
   markGesture(): void
   settle(axis: Axis, from: number, to: number): Animation[]
 }
@@ -112,7 +113,11 @@ export function createPager(view: PagerView) {
     if (motion && motion.phase !== 'drag') return
     const axis = motion?.axis ?? swipeAxis(dx, dy)
     if (!axis) return
-    if (!motion) view.visit?.drag()
+    if (!motion) {
+      // Once the track moves, a spring back must not also tap the clip.
+      if (!view.photo) view.cancelVideoPress()
+      view.visit?.drag()
+    }
     neighbors ??= { prev: target(view.neighbor(axis, -1)), next: target(view.neighbor(axis, 1)) }
     const offset = axis === 'x' ? dx : dy
     const side = offset < 0 ? neighbors.next : neighbors.prev
