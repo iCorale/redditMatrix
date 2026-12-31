@@ -20,7 +20,7 @@
 
   let { photo, image, viewport, density, fit, suspended, onDrawn }: Props = $props()
   let patchHost: HTMLDivElement
-  const surfaces: { canvas: HTMLCanvasElement; region?: ViewportRegion }[] = []
+  const surfaces: { canvas: HTMLCanvasElement; paper?: HTMLElement; region?: ViewportRegion }[] = []
   let nativeHost: HTMLDivElement
   let nativeVisible = $state(false)
   let current: ViewportRegion | undefined
@@ -38,7 +38,8 @@
 
   function releasePatches(keep = 0) {
     while (surfaces.length > keep) {
-      const { canvas } = surfaces.pop()!
+      const { canvas, paper } = surfaces.pop()!
+      paper?.remove()
       canvas.remove()
       canvas.width = canvas.height = 0
     }
@@ -69,7 +70,10 @@
         if (patches.length > 1 || surfaces.length > 1) current = undefined
         releasePatches(patches.length)
         for (const [index, patch] of patches.entries()) {
-          const surface = surfaces[index] ??= { canvas: document.createElement('canvas') }
+          const surface = surfaces[index] ??= {
+            canvas: document.createElement('canvas'),
+            paper: photo.format === 'png' ? document.createElement('span') : undefined
+          }
           const { canvas } = surface
           const sample = trace && { ...trace }
           const requested = sample ? performance.now() : 0
@@ -79,8 +83,13 @@
           checkAbort(signal)
           surface.region = patch
           canvas.style.cssText = placement(patch)
+          if (surface.paper) {
+            surface.paper.style.cssText = placement(patch) +
+              `;--paper-x:${-patch.x / patch.width};--paper-y:${-patch.y / patch.height}`
+          }
           if (!canvas.parentNode) {
             canvas.className = 'detail'
+            if (surface.paper) patchHost.append(surface.paper)
             patchHost.append(canvas)
           }
           if (sample) {
@@ -261,5 +270,21 @@
     transform: scale(calc(1 / var(--density)));
   }
   .native { contain: strict; overflow: hidden; }
-  .native :global(img) { position: absolute; max-width: none; max-height: none; }
+  /* Each transparent detail must replace, not blend into, the overview.
+     Keep the paper out of decoded pixels, including reused 1:1 crops. */
+  .native :global(img) {
+    position: absolute;
+    max-width: none;
+    max-height: none;
+    background: var(--image-checks, var(--image-paper, black));
+  }
+  .patches :global(span) {
+    position: absolute;
+    /* A background offset of 100% is canvas size minus pattern size.
+       Anchor the repeated squares to the photo through pans and tile seams. */
+    --period: calc(20px * var(--density));
+    background: var(--image-checks, var(--image-paper, black));
+    background-size: var(--period) var(--period);
+    background-position: calc((100% + var(--period)) * var(--paper-x, 0)) calc((100% + var(--period)) * var(--paper-y, 0));
+  }
 </style>

@@ -1,6 +1,8 @@
 <script lang="ts">
   import { onDestroy, onMount, tick, untrack } from 'svelte'
+  import { SvelteMap } from 'svelte/reactivity'
   import { feedControls } from '@store/feed.svelte'
+  import { gridColumns } from '@store/columns.svelte'
   import { createJump, jumpTarget, type JumpDir } from '@store/jump.svelte'
   import { canLoadPage, nearViewerEnd, needsPage, type PageIntent, type PagePhase, type RequestKind } from '@utils/feed/paging'
   import Card from '@components/Card.svelte'
@@ -9,11 +11,11 @@
   import { readPreference } from '@utils/preferences'
   import { GALLERY_MODE, createPostIndexer } from '@utils/viewer/posts'
   import type { Post } from '@utils/feed/model'
-  import { showToast } from '@store/toast.svelte'
+  import { currentToast, showToast } from '@store/toast.svelte'
   import { createViewerSession, type Viewer } from './lightbox/session.svelte'
   import { focusCard, preserveCardFocus } from '@utils/feed/return'
-  import { captureGrid, restoredTop, type GridPosition } from '@utils/feed/position'
-  import { buildLayout, reflowLayout, mountedCards, GAP, MIN_CARD_HEIGHT, type Dimensions, type Layout, type Placement } from '@utils/photo/window'
+  import { captureGrid, readingPoint, readingTop, restoredTop, type GridPosition, type ReadingPoint } from '@utils/feed/position'
+  import { buildLayout, reflowLayout, mountedCards, isCompact, GAP, MIN_CARD_HEIGHT, type Dimensions, type Layout, type Placement } from '@utils/photo/window'
   import { createGridScheduler } from '@utils/feed/scheduler'
   import { createRetryGate } from '@utils/feed/retry'
   import { planPictures } from '@utils/feed/visibility'
@@ -38,7 +40,7 @@
   const indexPosts = createPostIndexer(expanded)
   const catalog = $derived(indexPosts(media))
   const posts = $derived(catalog.cards)
-  const opened = new Map<string, string>(untrack(() => position?.opened))
+  const opened = new SvelteMap<string, string>(untrack(() => position?.opened))
   let pendingPosition = untrack(() => {
     if (!position || position.expanded === expanded) return position
     // A changed mode invalidates measured card indices. Restore by media ID.
@@ -55,6 +57,12 @@
   function openCard(card: number) {
     const index = expanded ? card : catalog.resume(card, opened)
     if (index != null) void viewer.open(index)
+  }
+
+  function resumeAt(card: number) {
+    if (!catalog.gallerySize(card) || !opened.has(posts[card].postName)) return
+    const index = catalog.resume(card, opened)
+    return index == null ? undefined : catalog.gallery(index)?.at
   }
 
   let masonry: HTMLDivElement
@@ -76,6 +84,11 @@
   let active = $state.raw(new Map<number, number>())
   let targetWidth = $state(0)
   let layout: Layout | null = null
+  let columns = untrack(() => gridColumns.value)
+  let lastViewed: string | undefined
+  let pin: ReadingPoint | undefined
+  let alignedY: number | undefined
+  let withdrawJump: (() => void) | undefined
   let destroyed = false
   let sawFetch = false
   let visible = $state(!document.hidden)
@@ -91,13 +104,14 @@
   const viewer = createViewerSession({
     get catalog() { return catalog },
     opened,
+    recent: untrack(() => position?.recent),
     get phase() { return phase },
     get top() { return -masonry.getBoundingClientRect().top },
     endSession() { lightbox?.endSession() },
     layout: currentLayout,
     refresh: refreshActive,
     schedule: scheduleMaintain,
-    cancelJump() { bottomPosts = undefined; jump.cancel() },
+    cancelJump() { bottomPosts = undefined; pin = undefined; hideJumpReturn(); jump.cancel() },
     resetMotion
   })
   const Lightbox = $derived(viewer.component)
@@ -107,7 +121,7 @@
   const viewerPost = $derived(lightboxIndex === null ? null : catalog.postOf[lightboxIndex])
 
   $effect(() => {
-    if (visible && nearViewerEnd(viewerPost, catalog.count) && canLoadPage(phase, busy, 'auto')) {
+    if (visible && !viewer.localSelection && nearViewerEnd(viewerPost, catalog.count) && canLoadPage(phase, busy, 'auto')) {
       untrack(() => onneedmore('auto'))
     }
   })
@@ -117,6 +131,50 @@
       onneedmore('edge')
     }
   }
+
+  $effect(() => {
+    if (viewer.highlighted) lastViewed = viewer.highlighted
+  })
+
+  function capturePoint() {
+    if (!layout || (window.scrollY === 0 && !lastViewed)) return
+    const point = readingPoint(layout, posts, -masonry.getBoundingClientRect().top, innerHeight, lastViewed)
+    return window.scrollY === 0 && point?.id !== lastViewed ? undefined : point
+  }
+
+  // Keep the same image under the reader when a nearby image learns its
+  // size. Any new user input immediately releases this local correction.
+  function alignPoint() {
+    if (!pin || !layout || destroyed || document.hidden || posts[pin.index]?.id !== pin.id) return
+    const origin = window.scrollY + masonry.getBoundingClientRect().top
+    // WebKit floors scroll offsets. Round once to avoid drifting a pixel
+    // on every round trip between fractional column widths.
+    const y = Math.round(readingTop(pin, layout, origin, innerHeight))
+    if (Math.abs(y - window.scrollY) > 0.5) window.scrollTo({ top: y, behavior: 'instant' })
+    alignedY = window.scrollY
+  }
+
+  $effect(() => {
+    const next = gridColumns.value
+    if (next === columns) return
+    untrack(() => {
+      columns = next
+      if (!layout || !posts.length) return
+      viewer.cancelPending()
+      viewer.releaseReturn()
+      hideJumpReturn()
+      jump.cancel()
+      jump.pause()
+      bottomPosts = undefined
+      scheduler.cancel()
+      // Two cards can share the centre line. Keep the same media ID
+      // through another column choice until the reader moves away.
+      pin ??= capturePoint()
+      layout = null
+      currentLayout()
+      scheduleMaintain()
+    })
+  })
 
   // Extend the grid in the same flush that removes the loading footer.
   // Otherwise WebKit first clamps scrollY by the height of the old spinner.
@@ -143,6 +201,7 @@
 
   function onWheelGesture(event: WheelEvent) {
     if (event.ctrlKey || !event.deltaY) return
+    pin = undefined
     // A diagonal gesture can move the viewport even when it doesn't
     // qualify as a vertical paging retry.
     viewer.openingInput?.beginScroll(event)
@@ -156,6 +215,7 @@
   // Only a vertical, single-finger scroll should resume or retry the feed.
   let touchOrigin: { x: number; y: number } | undefined
   function onTouchStart(event: TouchEvent) {
+    if (!(event.target instanceof HTMLSelectElement)) pin = undefined
     viewer.releaseReturn()
     const finger = event.touches?.length === 1 ? event.touches[0] : undefined
     touchOrigin = finger && { x: finger.clientX, y: finger.clientY }
@@ -179,6 +239,7 @@
   // A layout change can clamp scrollY after a jump. Only input from the
   // reader resumes automatic paging, never a scroll or resize notification.
   function resumeOnInput() {
+    hideJumpReturn()
     if (jump.moving) jump.cancel()
     if (jump.moving || lightboxIndex !== null || feed.modal) return
     if (restoringVisit && pendingPosition) {
@@ -194,7 +255,8 @@
   function onNavigationKey(event: KeyboardEvent) {
     viewer.releaseReturn()
     if (event.defaultPrevented) return
-    if (event.target instanceof Element && event.target.closest('input, textarea, [contenteditable]')) return
+    if (event.target instanceof Element && event.target.closest('input, select, textarea, [contenteditable]')) return
+    pin = undefined
     if (event.key === ' ' && event.target instanceof Element && event.target.closest('button, [role="button"]')) {
       if (!event.repeat && event.target instanceof HTMLButtonElement) viewer.openingInput?.hold(event)
       return
@@ -208,6 +270,7 @@
   }
 
   function onPointerDown(event: PointerEvent) {
+    if (!(event.target instanceof HTMLSelectElement)) pin = undefined
     viewer.releaseReturn()
     // A scrollbar drag or middle-button autoscroll is also explicit input.
     const scrollPointer = event.button === 1 || event.clientX >= document.documentElement.clientWidth
@@ -242,6 +305,7 @@
 
   function onScroll(event: Event) {
     if (destroyed || pendingPosition || jump.moving || document.hidden || lightboxIndex !== null) return
+    if (window.scrollY !== alignedY) pin = undefined
     viewer.openingInput?.checkScroll(event)
     noteGridMotion()
     scheduler.scroll(window.scrollY, performance.now(), innerHeight)
@@ -252,7 +316,7 @@
     const width = masonry.clientWidth
     if (!width) return null
     if (!layout || layout.container !== width) {
-      layout = buildLayout(posts, width, sizes)
+      layout = buildLayout(posts, width, sizes, columns)
     } else {
       // Keep the landing coordinates fixed until the jump settles.
       if (jump.moving || (layout.byIndex.length === posts.length && changedFrom === Infinity)) return layout
@@ -271,7 +335,7 @@
       })
     }
     // Wait until the new absolute card positions are in the DOM.
-    void tick().then(viewer.alignReturn)
+    void tick().then(() => { viewer.alignReturn(); alignPoint() })
     return layout
   }
 
@@ -280,7 +344,7 @@
     // temporary top-of-page scroll offset does not belong to this visit.
     if (pendingPosition) return pendingPosition
     return { ...captureGrid(currentLayout(), -masonry.getBoundingClientRect().top, posts, sizes),
-      expanded, opened: new Map(opened) }
+      expanded, opened: new Map(opened), recent: viewer.recent.slice() }
   }
 
   export function prepareTrim(mediaCount: number) {
@@ -289,6 +353,8 @@
     const saved = lightboxIndex === null ? capturePosition() : undefined
     if (saved && (saved.anchorIndex === undefined || saved.anchorIndex < count)) return false
     if (!viewer.trimPrefix(mediaCount)) return false
+    pin = undefined
+    hideJumpReturn()
     for (let i = 0; i < mediaCount; i++) opened.delete(media[i].postName)
 
     const focused = document.activeElement?.closest('[id^="card-"]')
@@ -322,7 +388,7 @@
   }
 
   export function isReturning() {
-    return viewer.returning
+    return viewer.returning || (!!pin && window.scrollY === alignedY)
   }
 
   async function restorePosition(saved: GridPosition) {
@@ -347,7 +413,7 @@
     const remaining = refreshActive()
     if (!paging) return
     const vh = window.innerHeight || 1
-    if (!jump.paused && needsPage(remaining, vh, posts.length)) {
+    if (!jump.paused && needsPage(remaining, vh, posts.length, !!layout && isCompact(layout))) {
       if (canLoadPage(phase, busy, 'auto')) onneedmore('auto')
       else if (fromGesture && canLoadPage(phase, busy, 'gesture') && retries.take('gesture', performance.now())) {
         onneedmore('gesture')
@@ -411,6 +477,8 @@
   async function onVisibilityChange() {
     visible = !document.hidden
     if (!visible) {
+      pin = undefined
+      hideJumpReturn()
       jump.cancel()
       scheduler.cancel()
       retryGesture = false
@@ -421,13 +489,47 @@
     if (document.hidden) { clearIdlePhotos(); clearRecent() }
   }
 
+  function hideJumpReturn() {
+    withdrawJump?.()
+    withdrawJump = undefined
+  }
+
+  $effect.pre(() => {
+    if (feed.mode !== 'idle') untrack(hideJumpReturn)
+    if (feed.modal) {
+      bottomPosts = undefined
+      pin = undefined
+      jump.cancel()
+    }
+  })
+
+  function offerJumpReturn(edge: 'start' | 'end', point: ReadingPoint | undefined, y: number) {
+    const toast = currentToast()
+    if (feed.mode !== 'idle' || (toast && !toast.guide) || y === window.scrollY) return
+    const message = toast?.message ?? (edge === 'start' ? '已回到顶部' : '已到当前底部')
+    withdrawJump = showToast(message, { label: '返回原位', run() {
+      if (destroyed || feed.mode !== 'idle' || (point && posts[point.index]?.id !== point.id)) return
+      resetMotion()
+      bottomPosts = undefined
+      pin = point
+      if (point) alignPoint()
+      else window.scrollTo({ top: y, behavior: 'instant' })
+      refreshActive()
+      scheduleMaintain()
+    } }, 4500)
+  }
+
   async function onJump(dir: JumpDir) {
     if (pendingPosition || document.hidden || !posts.length || jump.moving || feed.mode === 'viewer' || feed.modal) return
     viewer.cancelPending()
     viewer.releaseReturn()
+    hideJumpReturn()
+    pin = undefined
     bottomPosts = undefined
     const local = posts
     const target = jumpTarget(dir, document.documentElement.scrollHeight - innerHeight - window.scrollY)
+    const point = capturePoint()
+    const y = window.scrollY
     const result = await jump.run(target, busy !== null)
     if (destroyed) return
     if (target === 'wait') {
@@ -438,6 +540,7 @@
     }
     leapFocus = null
     if (result === 'end' && posts === local) bottomPosts = local
+    if (result === 'start' || result === 'end') offerJumpReturn(result, point, y)
     refreshActive()
     scheduleMaintain()
   }
@@ -472,6 +575,7 @@
 
   onDestroy(() => {
     destroyed = true
+    hideJumpReturn()
     scheduler.cancel()
     jump.cancel()
     clearRecent()
@@ -503,6 +607,7 @@
           onmeasure={size => handleCardLoad(i, size)}
           onview={() => openCard(i)}
           gallerySize={catalog.gallerySize(i)}
+          resumeAt={resumeAt(i)}
           url={post.fullUrl ?? post.url}
           embedUrl={post.embedUrl ?? ''}
           title={post.title}
@@ -533,6 +638,7 @@
     audio={viewer.audio}
     {catalog}
     {opened}
+    recent={viewer.recent}
     offset={postOffset}
     currentIndex={lightboxIndex}
     onindexchange={viewer.change}

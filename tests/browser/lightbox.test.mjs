@@ -779,3 +779,79 @@ test('[A2 A3] a held middle button keeps scroll intent past the idle interval', 
   assert.equal(await page.evaluate(() => !!history.state.rmLightbox), false)
   assert.ok(await page.evaluate(() => scrollY > 1500))
 })
+
+test('[A3 A4 A8] tapping the photo picker backdrop above Back does not also close the viewer', async t => {
+  const { page, open, calls } = await fixture(t, () => rows(50), true)
+  await page.setViewportSize(phone)
+  await open()
+  await page.locator('#card-0 .img').tap()
+  await page.waitForSelector('[data-photo].visible')
+  await afterPaint(page)
+  const back = await page.locator('.overlay .close-btn').boundingBox()
+  const trigger = page.getByRole('button', { name: /本次回看/ })
+  const picker = page.getByRole('dialog', { name: '本次回看' })
+  await trigger.tap()
+  await picker.waitFor()
+  await page.touchscreen.tap(back.x + back.width / 2, back.y + back.height / 2)
+  await picker.waitFor({ state: 'detached' })
+  await afterPaint(page)
+  assert.equal(await page.locator('.overlay:not([inert]) [data-photo].visible').count(), 1)
+  assert.equal(await page.evaluate(() => history.state?.rmLightbox), 't3_sky0')
+  assert.ok(await trigger.evaluate(node => document.activeElement === node))
+  await trigger.press('Enter')
+  await picker.waitFor()
+  await page.keyboard.press('Escape')
+  await picker.waitFor({ state: 'detached' })
+  assert.ok(await trigger.evaluate(node => document.activeElement === node))
+  assert.equal(calls.length, 1)
+})
+
+test('[A4 A8] album picker centres the current image and releases offscreen drawings', async t => {
+  const ids = Array.from({ length: 80 }, (_, i) => 'moon' + i)
+  const gallery = { data: {
+    name: 't3_moon', title: 'Moon phases', url: 'https://www.reddit.com/gallery/moon',
+    is_gallery: true, gallery_data: { items: ids.map(media_id => ({ media_id })) },
+    media_metadata: Object.fromEntries(ids.map(id => [id, {
+      status: 'valid', e: 'Image', m: 'image/png', s: { u: 'https://i.redd.it/' + id + '.png', x: 20, y: 1 }
+    }]))
+  } }
+  const { page, open, calls } = await fixture(t, () => [gallery, ...rows(50)], true)
+  await page.setViewportSize(phone)
+  const { png } = await import('../support/png.mjs')
+  const requested = []
+  await page.route('https://i.redd.it/*.png', route => {
+    const id = new URL(route.request().url()).pathname.slice(1, -4)
+    requested.push(id)
+    const pixels = Buffer.alloc(1 + 20 * 3)
+    for (let i = 0; i < 20; i++) pixels[1 + i * 3] = ids.indexOf(id) + 1
+    return route.fulfill({ contentType: 'image/png', headers: { 'Access-Control-Allow-Origin': '*' },
+      body: png(20, 1, 2, pixels) })
+  })
+  await open()
+  await page.locator('#card-0 .img').tap()
+  await page.waitForSelector('[data-photo].visible')
+  const trigger = page.getByRole('button', { name: /图集速览/ })
+  const sheet = page.getByRole('dialog', { name: '图集速览' })
+  const at = number => sheet.getByRole('button', { name: '第 ' + number + ' 张', exact: true })
+  await trigger.tap()
+  await at(6).locator('canvas.ready').waitFor()
+  assert.equal(requested.includes('moon79'), false)
+  assert.equal(await at(6).locator('canvas').evaluate(c => c.getContext('2d').getImageData(0, 0, 1, 1).data[0]), 6)
+  await at(1).press('End')
+  await at(80).locator('canvas.ready').waitFor()
+  assert.equal(await at(1).locator('canvas').evaluate(c => c.width), 0)
+  assert.ok(await at(80).evaluate(node => document.activeElement === node))
+  assert.equal(await page.evaluate(() => history.state.rmLightbox), 't3_moon_moon0')
+  await at(80).press('Enter')
+  await page.getByText('图集 80/80').waitFor()
+  await page.waitForSelector('[data-photo].visible')
+  await trigger.tap()
+  await at(80).locator('canvas.ready').waitFor()
+  assert.equal(await at(80).getAttribute('aria-current'), 'true')
+  assert.ok(await at(80).evaluate(node => {
+    const box = node.getBoundingClientRect()
+    return box.top >= 0 && box.bottom <= innerHeight && node.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2))
+  }))
+  assert.equal(requested.filter(id => id === 'moon79').length, 1)
+  assert.equal(calls.length, 1)
+})

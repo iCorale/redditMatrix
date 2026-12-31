@@ -4699,3 +4699,191 @@ test('[A6] turning on sound after a muted load failure cannot authorize the fail
   ])
   assert.equal(await page.locator('.player video').evaluate(v => v === window.predicted), true)
 })
+
+for (const expanded of [false, true]) {
+  test('[A2 A3 A4 A8] picker and recent photos return to the ' + (expanded ? 'chosen card' : 'original cover'), async t => {
+    const { page, open, calls } = await albumFixture(t, true)
+    if (expanded) await page.addInitScript(() => localStorage.setItem('redditMatrix:gallery-mode', 'expanded'))
+    await page.setViewportSize({ width: 390, height: 844 })
+    await open()
+    await page.locator('#card-0 .img').tap()
+    await page.waitForSelector('[data-photo].visible')
+    await page.getByRole('button', { name: /图集速览/ }).tap()
+    const sheet = page.getByRole('dialog', { name: '图集速览' })
+    await sheet.getByRole('button', { name: '第 2 张' }).tap()
+    await page.getByText('图集 2/2').waitFor()
+    await page.waitForSelector('[data-photo].visible')
+    await afterPaint(page)
+    await checkPixels(page, [{ x: 190, y: 422, rgb: [0, 255, 0] }])
+    await page.keyboard.press('ArrowDown')
+    await page.waitForSelector('[data-photo][alt="sky0"].visible')
+    await afterPaint(page)
+    const recent = page.getByRole('button', { name: /本次回看/ })
+    const earlier = page.getByRole('dialog', { name: '本次回看' }).getByRole('button', { name: '第 1 帖，第 2 张' })
+    await recent.tap()
+    await earlier.tap()
+    await page.getByText('图集 2/2').waitFor()
+    assert.equal(await page.evaluate(() => history.state.rmLightbox), 't3_colors_lime')
+    const resume = page.getByRole('button', { name: '回到第 2 帖' })
+    await resume.tap()
+    await page.waitForSelector('[data-photo][alt="sky0"].visible')
+    assert.equal(await resume.count(), 0)
+    await recent.tap()
+    await earlier.tap()
+    await page.getByText('图集 2/2').waitFor()
+    await page.goBack()
+    await page.waitForSelector('#card-' + (expanded ? 1 : 0) + '[data-returned] .img:focus')
+    if (expanded) assert.equal(await page.locator('.gallery-badge').count(), 0)
+    else await page.getByText('续看 2/2', { exact: false }).waitFor()
+    assert.equal(calls.length, 1)
+  })
+}
+
+test('[A4 A7 A8] album picker back, wheel and selection leave a failed page alone', async t => {
+  const { page, open, calls } = await albumFixture(t, false, n => n === 1 ? [colorsAlbum()] : 502)
+  await open()
+  await page.getByText('加载失败', { exact: false }).waitFor()
+  await page.locator('#card-0 .img').press('Enter')
+  const button = page.getByRole('button', { name: /图集速览/ })
+  await button.press('Enter')
+  const sheet = page.getByRole('dialog', { name: '图集速览' })
+  await sheet.waitFor()
+  await page.mouse.wheel(0, 800)
+  await page.goBack()
+  await sheet.waitFor({ state: 'detached' })
+  await page.waitForFunction(() => history.state?.rmLightbox === 't3_colors_red')
+  assert.ok(await button.evaluate(el => document.activeElement === el))
+  await button.press('Enter')
+  await sheet.getByRole('button', { name: '第 2 张' }).press('Enter')
+  await page.getByText('图集 2/2').waitFor()
+  await afterPaint(page)
+  assert.equal(calls.length, 2)
+  assert.equal(await page.evaluate(() => history.state.rmLightbox), 't3_colors_lime')
+})
+
+test('[A1 A5] photo backdrop preference paints transparent pixels and resets to black', async t => {
+  const { page, open } = await fixture(t)
+  await page.route('https://images.example/sky0.svg', route => route.fulfill({
+    contentType: 'image/svg+xml',
+    body: '<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="900"><rect width="600" height="900" fill="red"/></svg>'
+  }))
+  const settings = async () => {
+    await page.goto(homeUrl())
+    await page.getByRole('button', { name: '外观与浏览设置' }).click()
+  }
+  const inspect = async color => {
+    await open()
+    await page.locator('#card-0 .img').click()
+    await page.waitForSelector('[data-photo].visible')
+    await checkPixels(page, [{ x: 160, y: 345, rgb: [255, 0, 0] }, { x: 620, y: 345, rgb: color }])
+  }
+  await settings()
+  const group = page.getByRole('radiogroup', { name: '图片背景' })
+  await group.getByRole('radio', { name: '纯白' }).click()
+  await page.reload()
+  await group.getByRole('radio', { name: '纯白', checked: true }).waitFor()
+  await inspect([255, 255, 255])
+  await settings()
+  await page.getByRole('button', { name: '恢复默认' }).click()
+  await group.getByRole('radio', { name: '纯黑', checked: true }).waitFor()
+  await inspect([0, 0, 0])
+})
+
+for (const button of ['.album', '.counter']) {
+  test('[A3 A4] a held picker button belongs only to the original photo ' + button, async t => {
+    const second = colorsAlbum(['blue', 'yellow'])
+    second.data.name = 't3_sun'
+    const { page, open } = await albumFixture(t, false, () => [colorsAlbum(), second, ...rows(40)])
+    await open()
+    await page.locator('#card-0 .img').click()
+    await page.waitForSelector('[data-photo].visible')
+    const trigger = page.locator('.caption ' + button)
+    for (const back of [false, true]) {
+      const box = await trigger.boundingBox()
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+      await page.mouse.down()
+      await page.keyboard.press(back ? 'ArrowUp' : 'ArrowDown')
+      await page.waitForFunction(id => history.state?.rmLightbox === id, back ? 't3_colors_red' : 't3_sun_blue')
+      await page.mouse.up()
+      await afterPaint(page)
+      assert.equal(await page.locator('dialog:modal').count(), 0)
+      assert.ok(await page.locator('.overlay').evaluate(el => document.activeElement === el))
+    }
+    await trigger.click()
+    await page.locator('dialog:modal .photo-picker').waitFor()
+    await page.keyboard.press('Escape')
+    await trigger.evaluate(el => { if (el !== document.activeElement) throw Error('lost picker trigger') })
+  })
+}
+
+test('[A3 A4 A8] recent photos omit a skipped pending image and release the old return on a new swipe', async t => {
+  const { page, open, calls } = await fixture(t, () => rows(50), true)
+  const gate = Promise.withResolvers()
+  t.after(() => gate.resolve())
+  await page.route('https://images.example/sky1.svg', async route => {
+    await gate.promise
+    await route.fallback()
+  })
+  await page.setViewportSize({ width: 390, height: 844 })
+  await open()
+  await page.locator('#card-0 .img').tap()
+  await page.waitForSelector('[data-photo][alt="sky0"].visible')
+  await afterPaint(page)
+  await page.keyboard.press('ArrowDown')
+  await page.waitForFunction(() => history.state.rmLightbox === 't3_sky1')
+  await page.keyboard.press('ArrowDown')
+  await page.waitForSelector('[data-photo][alt="sky2"].visible')
+  gate.resolve()
+  await afterPaint(page)
+  await page.getByRole('button', { name: /本次回看/ }).tap()
+  const recent = page.getByRole('dialog', { name: '本次回看' })
+  await recent.waitFor()
+  assert.deepEqual(await recent.locator('.tile').evaluateAll(buttons => buttons.map(el => el.ariaLabel)), ['第 3 帖', '第 1 帖'])
+  await recent.getByRole('button', { name: '第 1 帖' }).tap()
+  await page.getByRole('button', { name: '回到第 3 帖' }).waitFor()
+  await dragViewer(page, [180, 640], [180, 210])
+  await page.waitForSelector('[data-photo][alt="sky1"].visible')
+  assert.equal(await page.getByRole('button', { name: '回到第 3 帖' }).count(), 0)
+  assert.equal(calls.length, 1)
+})
+
+test('[A5] 1:1 reports a slow original independently of zoom scale, then clears on completion or exit', async t => {
+  const width = 2400, height = 1600, url = 'https://images.example/delayed.png'
+  const { page, open } = await fixture(t, () => [
+    { data: { name: 't3_lunar', title: 'Lunar', url, width, height } }, ...rows(40)
+  ], true)
+  const body = png(width, height, 0, Buffer.alloc((width + 1) * height))
+  await page.route(url, route => route.fulfill({ contentType: 'image/png', body, headers: { 'Access-Control-Allow-Origin': '*' } }))
+  await page.setViewportSize({ width: 390, height: 844 })
+  await open()
+  await page.locator('#card-0 .img').tap()
+  await page.waitForSelector('[data-photo].visible.fit')
+  await page.evaluate(() => {
+    const Native = window.Image
+    window.Image = class extends Native {
+      set src(url) {
+        if (url.startsWith('blob:') && window.delayDetail) window.releaseDetail = () => { super.src = url }
+        else super.src = url
+      }
+      get src() { return super.src }
+    }
+  })
+  const notice = page.getByText('正在加载原图细节')
+  for (const exit of [false, true]) {
+    await page.evaluate(() => { window.delayDetail = true; window.releaseDetail = null })
+    await page.locator('.original-size').tap()
+    await page.waitForFunction(() => !!window.releaseDetail)
+    await notice.waitFor()
+    assert.equal(await page.locator('.guide .ratio').innerText(), '1:1')
+    assert.equal(await page.locator('.detail.native img').count(), 0)
+    if (exit) await page.keyboard.press('Escape')
+    await page.evaluate(() => { window.delayDetail = false; window.releaseDetail() })
+    await notice.waitFor({ state: 'detached' })
+    if (!exit) {
+      await page.waitForSelector('.detail.native img')
+      await page.keyboard.press('Escape')
+    }
+    await page.waitForSelector('[data-photo].fit')
+    await page.locator('.detail.native img').waitFor({ state: 'detached' })
+  }
+})

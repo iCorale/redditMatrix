@@ -4,6 +4,9 @@
 
   // icons
   import { measurement } from '@store/diagnostics.svelte'
+  import { columnOptions, gridColumns } from '@store/columns.svelte'
+  import Grid from '~icons/mdi/view-dashboard-outline'
+  import Single from '~icons/mdi/view-agenda-outline'
   import ReportDialog from '../lightbox/ReportDialog.svelte'
   import Pulse from '~icons/mdi/pulse'
   import ArrowBack from '~icons/mdi/arrow-left'
@@ -102,10 +105,22 @@
     </div>
   {/snippet}
   {#snippet actions()}
+    <div class:stacked={searching} class="tools">
+      <label class="columns" class:double={gridColumns.value === 'double'} title="瀑布流列数">
+        {#if gridColumns.value === 'auto'}<Grid />{:else}<Single />{/if}
+        <select aria-label="瀑布流列数" value={gridColumns.value}
+          onpointerdown={feed.cancelPendingViewer}
+          onchange={event => gridColumns.set(columnOptions[event.currentTarget.selectedIndex].value)}>
+          {#each columnOptions as option (option.value)}
+            <option value={option.value}>{option.label}</option>
+          {/each}
+        </select>
+      </label>
       <button type="button" class="bar-btn" class:measuring={measurement.enabled}
         aria-label={measurement.enabled ? '换帖测量，已开启' : '换帖测量，已关闭'}
         title="换帖测量" aria-haspopup="dialog"
         onclick={feed.startReport}><Pulse /></button>
+    </div>
       <button
         type="button"
         class="bar-btn"
@@ -169,6 +184,34 @@
 {/if}
 
 <style lang="scss">
+  .tools { display: flex; }
+  @media (max-width: 22.5rem) {
+    .tools.stacked { flex-direction: column; }
+  }
+  .columns {
+    position: relative;
+    display: grid;
+    place-items: center;
+    width: var(--tap);
+    height: var(--tap);
+    font-size: 1.35rem;
+    border-radius: 50%;
+    &.double :global(svg) { rotate: 90deg; }
+    @media (hover: hover) {
+      &:hover { background: var(--glass-line); }
+    }
+    &:active { background: color-mix(in srgb, currentColor 20%, transparent); }
+    &:has(:focus-visible) { outline: 2px solid currentColor; outline-offset: -3px; }
+    select {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      opacity: 0;
+      cursor: pointer;
+      font-size: 1rem;
+    }
+  }
   .bar-btn.measuring {
     position: relative;
     &::after {

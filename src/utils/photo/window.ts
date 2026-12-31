@@ -1,6 +1,7 @@
 import { fitsOnCard, GRID_PIXELS, overviewSize, PHOTO_PRIORITY } from './grid'
 
 export type Dimensions = { width?: number; height?: number }
+export type ColumnMode = 'auto' | 'single' | 'double'
 export type Placement = { index: number; column: number; row: number; top: number; bottom: number }
 export type Layout = {
   columns: Placement[][]
@@ -13,13 +14,18 @@ export type Layout = {
 export const GAP = 3
 // Even a very wide panorama needs room for the gallery badge and retry button.
 export const MIN_CARD_HEIGHT = 48
+const AUTO_WIDTH = 720
+
+export function isCompact(layout: Layout) {
+  return layout.columns.length === 2 && layout.container <= AUTO_WIDTH
+}
 
 // Derive positions from aspect ratios, without requiring an element for every
 // post. The same coordinates drive scroll restoration, jumping and the DOM.
 export function buildLayout(
-  posts: readonly Dimensions[], container: number, learned: ReadonlyMap<number, Dimensions>
+  posts: readonly Dimensions[], container: number, learned: ReadonlyMap<number, Dimensions>, mode: ColumnMode = 'auto'
 ): Layout {
-  const count = Math.max(1, Math.ceil(container / 720))
+  const count = mode === 'single' ? 1 : mode === 'double' ? 2 : Math.max(1, Math.ceil(container / AUTO_WIDTH))
   const width = (container - GAP * (count - 1)) / count
   const columns: Placement[][] = Array.from({ length: count }, () => [])
   const layout: Layout = { columns, byIndex: [], height: 0, width, container }
@@ -58,7 +64,7 @@ export function reflowLayout(
 // Keep the current and destination windows separate on long jumps. Grouping
 // by column preserves the existing Tab order across a window update.
 export function mountedCards(layout: Layout, top: number, vh: number, focus: number | null, pinned?: number) {
-  const cards = new Set(cardsBetween(layout, top - 2 * vh, top + 7 * vh))
+  const cards = new Set(cardsBetween(layout, top - 2 * vh, top + (isCompact(layout) ? 3 : 7) * vh))
   if (focus !== null) {
     for (const card of cardsBetween(layout, focus - vh, focus + 2 * vh)) cards.add(card)
   }

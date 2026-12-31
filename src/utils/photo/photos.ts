@@ -289,12 +289,7 @@ export async function paintRegion(photo: LargePhoto, region: ViewportRegion, can
       canvas.width = region.outputWidth
       canvas.height = region.outputHeight
       if (image instanceof ArrayBuffer) context.putImageData(new ImageData(new Uint8ClampedArray(image), canvas.width, canvas.height), 0, 0)
-      else {
-        // A CSS background bleeds across fractional tile edges, and
-        // WebKit can show the overview through an alpha:false canvas.
-        if (photo.format === 'png') context.fillRect(0, 0, canvas.width, canvas.height)
-        context.drawImage(image, 0, 0)
-      }
+      else context.drawImage(image, 0, 0)
     }
   } finally {
     if (image instanceof ImageBitmap) image.close()

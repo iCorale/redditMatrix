@@ -1,5 +1,5 @@
 import type { Post } from '@utils/feed/model'
-import { cardsBetween, estimatePixels, planWindow, type Candidate, type Layout, type Placement } from '../photo/window'
+import { cardsBetween, estimatePixels, isCompact, planWindow, type Candidate, type Layout, type Placement } from '../photo/window'
 import { PHOTO_PRIORITY } from '../photo/grid'
 import { ACTIVE_PIXELS, photoPixels } from '../photo/photos'
 
@@ -13,8 +13,11 @@ export function planPictures(
 ) {
   const above = restoring ? 0 : motion < 0 ? SHOW_BELOW : SHOW_ABOVE
   const below = restoring ? 0 : motion < 0 ? SHOW_ABOVE : SHOW_BELOW
-  const start = top - vh * (motion < 0 ? PRIME_BELOW : above)
-  const end = top + vh * (1 + (restoring || motion < 0 ? below : PRIME_BELOW))
+  // Two columns on a phone can fit four times as many originals per screen.
+  // Keep a full screen ready on either side, then lead a fling by half a screen.
+  const ahead = isCompact(measured) ? (motion ? 1.5 : 1) : PRIME_BELOW
+  const start = top - vh * (motion < 0 ? ahead : above)
+  const end = top + vh * (1 + (restoring || motion < 0 ? below : ahead))
   const candidates: Candidate[] = []
   function consider({ index: i, top: y, bottom }: Placement) {
     const post = posts[i]

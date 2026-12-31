@@ -5,6 +5,7 @@ export type GridPosition = {
   sizes: ReadonlyMap<number, Dimensions>
   expanded?: boolean
   opened?: ReadonlyMap<string, string>
+  recent?: readonly string[]
   y: number
   anchor?: string
   anchorIndex?: number
@@ -12,6 +13,38 @@ export type GridPosition = {
 }
 
 type Bounds = Pick<Placement, 'top' | 'bottom'>
+
+// A density change scales a card's height as well as moving it. Preserve
+// the point being read even on a very tall chart, not an absolute pixel offset.
+export function readingPoint(layout: Layout, posts: Post[], top: number, height: number, preferred?: string) {
+  const center = top + height / 2
+  let best: Placement | undefined
+  let distance = Infinity
+  for (const card of cardsBetween(layout, top, top + height)) {
+    if (posts[card.index].id === preferred) {
+      best = card
+      break
+    }
+    const d = Math.max(0, card.top - center, center - card.bottom)
+    if (d < distance) {
+      best = card
+      distance = d
+    }
+  }
+  if (!best) return
+  const point = (Math.max(top, best.top) + Math.min(top + height, best.bottom)) / 2
+  return {
+    index: best.index, id: posts[best.index].id,
+    fraction: (point - best.top) / (best.bottom - best.top), screen: (point - top) / height
+  }
+}
+
+export type ReadingPoint = NonNullable<ReturnType<typeof readingPoint>>
+
+export function readingTop(point: ReadingPoint, layout: Layout, origin: number, height: number) {
+  const card = layout.byIndex[point.index]
+  return origin + card.top + (card.bottom - card.top) * point.fraction - height * point.screen
+}
 
 export function inViewport(card: Bounds, height = innerHeight) {
   return card.bottom > 0 && card.top < height

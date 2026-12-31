@@ -65,6 +65,9 @@ export function createPostIndexer(expanded: boolean) {
 
     return {
       media, postOf, gallery, image, resume, expanded,
+      // A new snapshot also lets the picker react to a late sibling in
+      // the same mutable group. Grid card order is never an album index.
+      members: (index: number): readonly number[] => groups.get(postOf[index])?.slice() ?? [],
       gallerySize: (card: number) => expanded ? undefined : groups.get(card)?.length,
       cards: expanded ? media : covers,
       count: starts.length,

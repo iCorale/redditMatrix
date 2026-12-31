@@ -10,10 +10,26 @@
   function modal(node: HTMLDialogElement) {
     const trigger = document.activeElement
     document.body.append(node)
-    // Dispatch the controls' delegated handlers before stopping the event
-    // here. The report owns arrows and scrolling while the viewer is inert.
+    // Dispatch delegated handlers before stopping input at this layer.
     const release = ['keydown', 'wheel', 'touchmove', 'touchstart', 'pointerdown']
       .map(name => on(node, name, e => e.stopPropagation()))
+    // On WebKit closedby="any" can remove the modal on touchend and
+    // deliver the compatibility click to the underlying viewer's Back
+    // button. Keep the sheet in place until that click is consumed.
+    function outside(event: MouseEvent) {
+      if (event.target !== node) return false
+      const box = node.getBoundingClientRect()
+      return event.clientX < box.left || event.clientX >= box.right ||
+        event.clientY < box.top || event.clientY >= box.bottom
+    }
+    let backdrop = false
+    release.push(
+      on(node, 'pointerdown', event => { backdrop = outside(event) }),
+      on(node, 'click', event => {
+        if (backdrop && outside(event)) onclose()
+        backdrop = false
+      })
+    )
     node.showModal()
     return { destroy() {
       release.forEach(off => off())
@@ -24,7 +40,7 @@
   }
 </script>
 
-<dialog class="measure-sheet rm-glass-before rm-menu" aria-label={label} use:modal oncancel={onclose} closedby="any">
+<dialog class="measure-sheet rm-glass-before rm-menu" aria-label={label} use:modal oncancel={onclose}>
   {@render children()}
 </dialog>
 

@@ -17,14 +17,14 @@ export function fittedPhoto(width: number, height: number, viewW: number, viewH:
 
 export function zoomLevels(
   sourceWidth: number, sourceHeight: number, viewW: number, viewH: number, pixelRatio: number,
-  zoomWidth: number, imgLoaded: boolean, large: boolean, pixelBudget: number, limitToNative = false
+  zoomWidth: number, imgLoaded: boolean, large: boolean, pixelBudget: number, limitToNative = false, reading = false
 ) {
   const fittedWidth = fittedPhoto(sourceWidth, sourceHeight, viewW, viewH)?.width ?? 0
   const nativeWidth = sourceWidth / pixelRatio
   const isZoomed = zoomWidth > 0
   // CSS layout rounds fractional widths. Treat less than half a physical pixel as equal.
   const originalSize = imgLoaded && Math.abs((zoomWidth || fittedWidth) - nativeWidth) * pixelRatio < 0.5
-  const zoomReturnsToFit = isZoomed && (originalSize || zoomWidth > nativeWidth)
+  const zoomReturnsToFit = isZoomed && (reading || originalSize || zoomWidth > nativeWidth)
   const canStepZoom = imgLoaded && (isZoomed || (nativeWidth - fittedWidth) * pixelRatio >= 0.5)
   const nextZoomWidth = Math.min(nativeWidth, isZoomed ? zoomWidth * 2 : fittedWidth * DETAIL_ZOOM_FACTOR)
   const zoomTitle = zoomReturnsToFit ? '返回适屏大小 (Z)'
@@ -42,7 +42,25 @@ export function zoomLevels(
   }
 
   const maxWidth = widestZoom()
-  return { fittedWidth, nativeWidth, isZoomed, originalSize, zoomReturnsToFit, canStepZoom, nextZoomWidth, zoomTitle, maxWidth }
+  // A landscape window alone must not turn every ordinary photo into a long read.
+  const canRead = imgLoaded && fittedWidth > 0 && sourceHeight >= 2 * sourceWidth &&
+    viewW > fittedWidth && viewW <= maxWidth && sourceHeight * viewW > sourceWidth * viewH
+  const scaleLabel = !isZoomed || !fittedWidth ? '' : reading && zoomWidth === viewW ? '适宽'
+    : originalSize ? '1:1' : `${Math.round(zoomWidth / fittedWidth * 10) / 10}×`
+  return { fittedWidth, nativeWidth, isZoomed, originalSize, zoomReturnsToFit, canStepZoom, nextZoomWidth, zoomTitle,
+    maxWidth, canRead, scaleLabel }
+}
+
+/** Fractions of the photo, including centred letterboxing and elastic scroll at an edge. */
+export function zoomWindow(x: number, y: number, viewW: number, viewH: number, width: number, height: number) {
+  const w = Math.min(1, viewW / width)
+  const h = Math.min(1, viewH / height)
+  return {
+    left: Math.min(1 - w, Math.max(0, x - w / 2)),
+    top: Math.min(1 - h, Math.max(0, y - h / 2)),
+    width: w,
+    height: h
+  }
 }
 
 // Keep the point under the gesture fixed. Recompute margins on both axes

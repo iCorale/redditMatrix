@@ -1243,3 +1243,176 @@ test('[A3 A5 A7] short landscape keeps the caption onscreen through a photo erro
   await assertSeparated(page, [...items, '.hint.edge-notice'])
   assert.equal(calls.length, 2)
 })
+
+test('[A4 A5] reading starts at the top, rotates around the same paragraph and releases the next swipe', async t => {
+  const width = 1080, height = 8000, url = 'https://images.example/atlas.png'
+  const { page, open, calls } = await fixture(t, () => [
+    { data: { name: 't3_atlas', title: 'Atlas', url, width, height } }, ...rows(60)
+  ], true, [], 3)
+  const body = png(width, height, 0, Buffer.alloc((width + 1) * height))
+  let requests = 0
+  await page.route(url, route => {
+    requests++
+    return route.fulfill({ contentType: 'image/png', body, headers: { 'Access-Control-Allow-Origin': '*' } })
+  })
+  await page.setViewportSize({ width: 390, height: 844 })
+  await open()
+  await page.waitForSelector('#card-0 .shown')
+  await page.touchscreen.tap(190, 340)
+  await page.waitForSelector('[data-photo].visible.fit')
+  const read = page.getByRole('button', { name: '适宽阅读' })
+  await read.tap()
+  await page.waitForSelector('.img-wrap.zoomed')
+  const image = page.locator('[data-photo].visible')
+  const original = page.getByRole('button', { name: '1:1 原始大小' })
+  assert.equal(await page.locator('.guide .ratio').textContent(), '适宽')
+  assert.equal(await original.getAttribute('aria-pressed'), 'false')
+  assert.equal((await image.boundingBox()).y, 0)
+  assert.equal((await image.boundingBox()).width, 390)
+  const track = page.locator('.img-wrap')
+  await track.evaluate(el => { el.scrollTop = el.scrollHeight * 0.66 - el.clientHeight / 2 })
+  await afterPaint(page)
+  for (const [w, h] of [[844, 390], [390, 844]]) {
+    await page.setViewportSize({ width: w, height: h })
+    await page.waitForFunction(w => {
+      const r = document.querySelector('[data-photo]').getBoundingClientRect()
+      return Math.abs(r.width - w) < 1 && Math.abs((innerHeight / 2 - r.top) / r.height - 0.66) < 0.001
+    }, w)
+  }
+  await track.evaluate(el => { el.scrollTop = el.scrollHeight })
+  const point = clientY => [{ clientX: 160, clientY, identifier: 0 }]
+  async function swipe() {
+    await image.dispatchEvent('touchstart', { touches: point(710) })
+    await image.dispatchEvent('touchmove', { touches: point(160) })
+    await image.dispatchEvent('touchend', { changedTouches: point(160) })
+  }
+  await swipe()
+  await afterPaint(page)
+  assert.equal(await page.evaluate(() => history.state.rmLightbox), 't3_atlas')
+  await page.getByRole('button', { name: '返回适屏大小' }).tap()
+  await read.waitFor()
+  await original.tap()
+  await page.waitForSelector('.img-wrap.zoomed')
+  assert.equal((await image.boundingBox()).width, 360)
+  assert.equal(await original.getAttribute('aria-pressed'), 'true')
+  await page.keyboard.press('Escape')
+  await read.waitFor()
+  await read.press('Enter')
+  await page.waitForSelector('.locator.vertical:focus')
+  await page.keyboard.press('End')
+  await page.waitForFunction(() => {
+    const track = document.querySelector('.img-wrap')
+    return track.scrollHeight > track.clientHeight && Math.abs(track.scrollTop + track.clientHeight - track.scrollHeight) <= 1
+  })
+  await page.keyboard.press('Escape')
+  await page.waitForSelector('.overlay:focus')
+  await read.waitFor()
+  await swipe()
+  await page.waitForSelector('[data-photo][alt="sky0"].visible')
+  assert.equal(await read.count(), 0)
+  assert.equal(requests, 1)
+  assert.equal(calls.length, 1)
+})
+
+test('[A5] the photo map tracks the visible area and the final tap wins without reloading', async t => {
+  const width = 2400, height = 1600, url = 'https://images.example/sky-map.png'
+  const { page, open } = await fixture(t, () => [
+    { data: { name: 't3_map', title: 'Map', url, width, height } }, ...rows(60)
+  ], true)
+  const body = png(width, height, 0, Buffer.alloc((width + 1) * height))
+  let requests = 0
+  await page.route(url, route => {
+    requests++
+    return route.fulfill({ contentType: 'image/png', body, headers: { 'Access-Control-Allow-Origin': '*' } })
+  })
+  await page.setViewportSize({ width: 390, height: 844 })
+  await open()
+  await page.locator('#card-0 .img').tap()
+  await page.waitForSelector('[data-photo].visible')
+  await page.locator('.original-size').tap()
+  const map = page.getByRole('button', { name: '原图导航' })
+  await map.waitFor()
+  assert.equal(await page.locator('.guide .ratio').textContent(), '1:1')
+  const box = await map.locator('canvas').boundingBox()
+  const tap = (x, y) => page.touchscreen.tap(box.x + x * box.width, box.y + y * box.height)
+  await tap(0.8, 0.7)
+  await tap(0.2, 0.3)
+  await page.waitForFunction(() => {
+    const rect = document.querySelector('[data-photo]').getBoundingClientRect()
+    return Math.abs((innerWidth / 2 - rect.left) / rect.width - 0.2) < 0.02 &&
+      Math.abs((innerHeight / 2 - rect.top) / rect.height - 0.3) < 0.02
+  })
+  const frame = await map.locator('.window').boundingBox()
+  assert.ok(Math.abs((frame.x + frame.width / 2 - box.x) / box.width - 0.2) < 0.02)
+  assert.ok(Math.abs((frame.y + frame.height / 2 - box.y) / box.height - 0.3) < 0.02)
+  await map.press('ArrowRight')
+  await page.waitForFunction(() => document.querySelector('.img-wrap').scrollLeft > 400)
+  await page.keyboard.press('Escape')
+  await page.waitForSelector('[data-photo].fit')
+  assert.equal(await map.count(), 0)
+  assert.equal(requests, 1)
+})
+
+for (const regional of [false, true]) {
+  test('[A5] a transparent PNG composites once on the paper behind ' + (regional ? 'tiled crops' : 'native detail'), async t => {
+    const [width, height] = regional ? [5850, 5500] : [2400, 1600]
+    const url = 'https://images.example/alpha.png'
+    const { page, open } = await fixture(t, () => [
+      { data: { name: 't3_alpha', title: 'Outline', url, width, height } }, ...rows(60)
+    ], true, [], regional ? 2 : 1)
+    await page.setViewportSize(regional ? { width: 1365, height: 1023 } : { width: 390, height: 844 })
+    const row = Buffer.alloc(width * 2 + 1)
+    if (!regional) row.fill(Buffer.from([0, 128]), 1)
+    const body = png(width, height, 4, Buffer.alloc(row.length * height, row))
+    await page.route(url, route => route.fulfill({ contentType: 'image/png', body, headers: { 'Access-Control-Allow-Origin': '*' } }))
+    await page.addInitScript(() => localStorage.setItem('CapacitorStorage.photo-backdrop', '"white"'))
+    await open()
+    await page.locator('#card-0 .shown').waitFor()
+    await page.locator('#card-0 .img').tap()
+    await page.waitForSelector('[data-photo].visible.fit')
+
+    async function sample(checker = false) {
+      const { left, top } = await page.locator('[data-photo]').evaluate(el => el.getBoundingClientRect())
+      const clip = { x: regional ? 664 : 180, y: regional ? 493 : 390, width: 40, height: 40 }
+      const shot = await page.screenshot({ clip, scale: 'css' })
+      const pixels = await page.evaluate(async data => {
+        const img = new Image()
+        img.src = 'data:image/png;base64,' + data
+        await img.decode()
+        const ctx = document.createElement('canvas').getContext('2d')
+        ctx.drawImage(img, 0, 0)
+        return Array.from(ctx.getImageData(0, 0, 40, 40).data)
+      }, shot.toString('base64'))
+      for (let row = 0; row < 40; row++) for (let col = 0; col < 40; col++) {
+        const x = clip.x + col - left, y = clip.y + row - top
+        if (checker && (x % 10 < 2 || y % 10 < 2 || x % 10 > 8 || y % 10 > 8)) continue
+        const dark = checker && (Math.floor(x / 10) + Math.floor(y / 10)) % 2
+        const expected = (dark ? 210 : 255) * (regional ? 1 : 127 / 255)
+        const actual = pixels[(row * 40 + col) * 4]
+        assert.ok(Math.abs(actual - expected) <= 2, 'at ' + [x, y] + ' expected red ' + expected + ', got ' + actual)
+      }
+    }
+    await sample()
+    await page.locator('.original-size').tap()
+    if (regional) await page.locator('canvas.detail').nth(1).waitFor()
+    else await page.waitForSelector('.detail.native img')
+    await afterPaint(page)
+    await sample()
+    // Simulate another tab changing the setting while the same detail is visible.
+    await page.evaluate(() => {
+      const key = 'CapacitorStorage.photo-backdrop'
+      localStorage.setItem(key, '"checker"')
+      window.dispatchEvent(new StorageEvent('storage', { key, storageArea: localStorage, oldValue: '"white"', newValue: '"checker"' }))
+    })
+    await page.waitForFunction(() => getComputedStyle(document.querySelector('[data-photo]')).backgroundImage.includes('gradient'))
+    await sample(true)
+    const detail = page.locator(regional ? 'canvas.detail' : '.detail.native').last()
+    const before = await detail.getAttribute('style')
+    await page.locator('.img-wrap').evaluate(el => el.scrollBy(97, -83))
+    await page.waitForFunction(({ before, regional }) =>
+      [...document.querySelectorAll(regional ? 'canvas.detail' : '.detail.native')].at(-1).getAttribute('style') !== before,
+    { before, regional })
+    await afterPaint(page)
+    await sample(true)
+  })
+}

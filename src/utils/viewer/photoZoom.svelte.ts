@@ -1,6 +1,6 @@
 import { tick } from 'svelte'
 import { intrinsicHeight, intrinsicWidth, type PhotoSurface } from '../photo/browser'
-import { zoomAxis, zoomLevels } from './zoom'
+import { zoomAxis, zoomLevels, zoomWindow } from './zoom'
 
 export interface PhotoView {
   readonly image?: PhotoSurface
@@ -20,6 +20,8 @@ export interface PhotoView {
 export function createPhotoZoom(view: PhotoView) {
   const pixelBudget = navigator.maxTouchPoints > 0 ? 32_000_000 : 64_000_000
   let zoomWidth = $state(0)
+  let reading = $state(false)
+  let revision = 0
   const imgEl = $derived(view.image)
   const photoBox = $derived(view.box)
   const scrollContainer = $derived(view.viewport)
@@ -28,7 +30,7 @@ export function createPhotoZoom(view: PhotoView) {
   const sourceWidth = $derived(imgLoaded ? large?.width ?? intrinsicWidth(imgEl) : 0)
   const sourceHeight = $derived(imgLoaded ? large?.height ?? intrinsicHeight(imgEl) : 0)
   const levels = $derived(zoomLevels(
-    sourceWidth, sourceHeight, view.width, view.height, view.ratio, zoomWidth, imgLoaded, !!large, pixelBudget, view.huge
+    sourceWidth, sourceHeight, view.width, view.height, view.ratio, zoomWidth, imgLoaded, !!large, pixelBudget, view.huge, reading
   ))
 
   const {
@@ -53,6 +55,11 @@ export function createPhotoZoom(view: PhotoView) {
     else toggleZoom()
   }
 
+  function readWidth() {
+    if (!levels.canRead || !scrollContainer) return
+    void zoomAt(0.5, 0, scrollContainer.clientWidth / 2, 0, scrollContainer.clientWidth, true)
+  }
+
   function toggleZoom(oneToOne = false) {
     if (!imgEl || !imgLoaded || !scrollContainer) return
     if (oneToOne ? originalSize : zoomReturnsToFit) return zoomOut()
@@ -71,19 +78,26 @@ export function createPhotoZoom(view: PhotoView) {
    * Show the picture at a larger layout size and scroll so the point at
    * (fracX, fracY) of the picture lands at (viewX, viewY) on screen.
    */
-  async function zoomAt(fracX: number, fracY: number, viewX: number, viewY: number, width: number) {
+  async function zoomAt(fracX: number, fracY: number, viewX: number, viewY: number, width: number, fitWidth = false) {
     const img = imgEl
     if (!img || !(sourceWidth > 0 && sourceHeight > 0 && width > 0)) return
+    const request = ++revision
     const dw = width
     const dh = dw * sourceHeight / sourceWidth
     img.style.width = `${dw}px`
     img.style.height = `${dh}px`
     zoomWidth = width
+    reading = fitWidth
     await tick()
-    if (img !== imgEl || !isZoomed || !scrollContainer) return
+    if (request !== revision || img !== imgEl || !isZoomed || !scrollContainer) return
+    position(fracX, fracY, viewX, viewY, dw, dh)
+  }
+
+  function position(fracX: number, fracY: number, viewX: number, viewY: number, dw: number, dh: number) {
+    if (!imgEl || !scrollContainer) return
     const x = zoomAxis(scrollContainer.clientWidth, dw, fracX, viewX)
     const y = zoomAxis(scrollContainer.clientHeight, dh, fracY, viewY)
-    const box = large && photoBox ? photoBox : img
+    const box = large && photoBox ? photoBox : imgEl
     box.style.marginLeft = x.margin
     box.style.marginTop = y.margin
     scrollContainer.scrollLeft = x.offset
@@ -93,7 +107,18 @@ export function createPhotoZoom(view: PhotoView) {
 
   // Resizing can clamp scrollLeft/Top before the resize event is delivered.
   // Retain the last centre in image coordinates, independent of those changes.
-  let center = { x: 0.5, y: 0.5, width: 0, height: 0 }
+  let center = $state.raw({ x: 0.5, y: 0.5, width: 0, height: 0 })
+  const region = $derived(isZoomed && sourceWidth > 0 && center.width > 0
+    ? zoomWindow(center.x, center.y, center.width, center.height, zoomWidth, zoomWidth * sourceHeight / sourceWidth)
+    : null)
+
+  function locate(x: number, y: number) {
+    if (!region || !scrollContainer) return
+    revision++
+    position(x, y, scrollContainer.clientWidth / 2, scrollContainer.clientHeight / 2,
+      zoomWidth, zoomWidth * sourceHeight / sourceWidth)
+  }
+
   function rememberCenter() {
     if (!isZoomed || !imgEl || !scrollContainer) return
     const rect = imgEl.getBoundingClientRect()
@@ -112,11 +137,14 @@ export function createPhotoZoom(view: PhotoView) {
 
   async function resizeMedia() {
     const image = imgEl
+    const request = revision
     await tick()
-    if (!isZoomed || !image || imgEl !== image || !scrollContainer) return
+    if (request !== revision || !isZoomed || !image || imgEl !== image || !scrollContainer) return
     const { width, height } = scrollContainer.getBoundingClientRect()
     if (width === center.width && height === center.height) return
-    await zoomAt(center.x, center.y, width / 2, height / 2, zoomWidth)
+    const next = reading ? Math.min(width, maxWidth) : zoomWidth
+    if (reading && next <= fittedWidth) return zoomOut()
+    await zoomAt(center.x, center.y, width / 2, height / 2, next, reading)
   }
 
   function clearZoomBox() {
@@ -129,6 +157,8 @@ export function createPhotoZoom(view: PhotoView) {
   }
 
   function zoomOut() {
+    revision++
+    reading = false
     zoomWidth = 0
     clearZoomBox()
   }
@@ -170,8 +200,10 @@ export function createPhotoZoom(view: PhotoView) {
 
   return {
     get levels() { return levels },
+    get region() { return region },
+    get aspect() { return sourceHeight > 0 ? sourceWidth / sourceHeight : 1 },
     get panning() { return panning },
-    zoomAt, zoomIn, zoomOut, toggleZoom, photoKeydown, resizeMedia,
+    zoomAt, zoomIn, zoomOut, readWidth, locate, toggleZoom, photoKeydown, resizeMedia,
     panStart, panMove, panEnd, onPanScroll
   }
 }

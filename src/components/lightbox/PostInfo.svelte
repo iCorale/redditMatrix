@@ -11,12 +11,21 @@
     number: number
     count: number
     done: boolean
+    onpick?: (mode: 'album' | 'recent') => void
+    onreturn?: () => void
+    returnLabel?: string
   }
 
-  let { current, gallery, number, count, done }: Props = $props()
+  let { current, gallery, number, count, done, onpick, onreturn, returnLabel }: Props = $props()
   const title = $derived(current.title)
   const dots = $derived(gallery && gallery.count <= 5 ? galleryDots(gallery.count, gallery.at) : [])
   const hasMeta = $derived(!!(current.author || current.score != null || current.comments != null || current.createdAt))
+
+  function pick(event: MouseEvent, mode: 'album' | 'recent') {
+    // Taps on WebKit need not focus a button. Give the sheet a return target.
+    if (event.currentTarget instanceof HTMLElement) event.currentTarget.focus({ preventScroll: true })
+    onpick?.(mode)
+  }
 </script>
 
 <div class="info">
@@ -31,7 +40,10 @@
   {#if gallery || hasMeta || count > 1}
     <div class="foot">
       <div class="line">
-        {#if gallery}<span class="album rm-glass rm-badge">图集 {gallery.at}/{gallery.count}</span>{/if}
+        {#if gallery}
+          <button type="button" class="album rm-glass rm-badge" aria-haspopup="dialog"
+            aria-label={`图集速览，图集 ${gallery.at}/${gallery.count}`} onclick={event => pick(event, 'album')}>图集 {gallery.at}/{gallery.count}</button>
+        {/if}
         {#if hasMeta}
           <p class="meta">
             {#if current.author}<span class="author">u/{current.author}</span>{/if}
@@ -41,7 +53,12 @@
           </p>
         {/if}
       </div>
-      {#if count > 1}
+      {#if onpick && returnLabel}
+        <button type="button" class="counter resume" onclick={onreturn}>{returnLabel}</button>
+      {:else if onpick && (count > 1 || gallery)}
+        <button type="button" class="counter" aria-haspopup="dialog" aria-label={`本次回看，帖子 ${number} / ${count}${done ? '' : '+'}`}
+          onclick={event => pick(event, 'recent')}>帖子 {number} / {count}{done ? '' : '+'}</button>
+      {:else if count > 1}
         <span class="counter">帖子 {number} / {count}{done ? '' : '+'}</span>
       {/if}
     </div>
@@ -142,6 +159,25 @@
       :global(svg) { width: 0.85rem; height: 0.85rem; }
     }
   }
+  button {
+    position: relative;
+    pointer-events: auto;
+    padding: 0;
+    border: 0;
+    font: inherit;
+    cursor: pointer;
+    &::after {
+      content: '';
+      position: absolute;
+      inset: 50% 0 auto;
+      height: max(100%, var(--tap));
+      transform: translateY(-50%);
+    }
+    &:active { opacity: 0.72; }
+    @media (hover: hover) {
+      &:hover { text-decoration: underline; text-underline-offset: 2px; }
+    }
+  }
   .album, .counter {
     font-size: var(--text-meta);
     line-height: 1.25rem;
@@ -151,8 +187,6 @@
     flex: none;
     max-width: 100%;
     box-sizing: border-box;
-    overflow: hidden;
-    text-overflow: ellipsis;
     padding: 0 0.5rem;
     border-radius: 999px;
     text-shadow: none;
@@ -165,6 +199,14 @@
     margin-left: auto;
     font-weight: 600;
     color: rgb(255 255 255 / 86%);
+  }
+  button.counter {
+    background: transparent;
+    text-shadow: inherit;
+    text-decoration: underline dotted;
+    text-underline-offset: 3px;
+    text-decoration-color: rgb(255 255 255 / 60%);
+    &.resume { color: #fff; text-decoration-style: solid; }
   }
   @media (max-width: 30rem) {
     .line, .foot { gap: var(--space-xs); }

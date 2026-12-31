@@ -31,7 +31,7 @@ export function createJump(move: Move) {
       if (!arrived || current.signal.aborted) return
       paused = true
       ended = target === 'end'
-      if (ended) return 'end'
+      return target
     } finally {
       motion = undefined
       status = ended ? 'ended' : 'idle'
@@ -42,6 +42,7 @@ export function createJump(move: Move) {
     get status() { return status },
     get moving() { return !!motion },
     get paused() { return paused },
+    pause() { paused = true },
     run,
     finishRequest() {
       if (status === 'preparing') status = 'idle'

@@ -1,10 +1,14 @@
 <script lang="ts">
-  import { onDestroy, onMount, untrack } from 'svelte'
+  import { onDestroy, onMount, tick, untrack } from 'svelte'
   import { on } from 'svelte/events'
 
   import Lock from '~icons/mdi/lock'
   import ViewerToolbar, { playbackActions, soundAction } from './lightbox/ViewerToolbar.svelte'
   import Caption from './lightbox/Caption.svelte'
+  import Picker from './lightbox/Picker.svelte'
+  import PhotoTools from './lightbox/PhotoTools.svelte'
+  import { createPhotoPicker } from './lightbox/photoPicker.svelte'
+  import { backdrop, checks } from '@store/backdrop.svelte'
   import Navigation from './lightbox/Navigation.svelte'
   import { createViewerHints } from './lightbox/hints.svelte'
   import { SOUND_KEY, type AudioSession } from '@utils/viewer/audioSession'
@@ -43,9 +47,10 @@
     tools?: typeof import('./lightbox/diagnosticTools')
     catalog: PostIndex
     opened: ReadonlyMap<string, string>
+    recent: string[]
     offset: number
     currentIndex: number
-    onindexchange: (index: number) => boolean
+    onindexchange: (index: number, local?: boolean) => boolean
     phase: PagePhase
     busy: RequestKind
     onedge: () => void
@@ -53,7 +58,7 @@
   }
 
   let {
-    clipboard, audio, tools, visit: providedVisit, catalog, opened, offset, currentIndex, onindexchange,
+    clipboard, audio, tools, visit: providedVisit, catalog, opened, recent, offset, currentIndex, onindexchange,
     phase, busy, onedge, onclose
   }: Props = $props()
 
@@ -79,6 +84,7 @@
   const url = $derived(current?.fullUrl ?? current?.url ?? '')
   const title = $derived(current?.title ?? '')
   const embedUrl = $derived(current?.embedUrl ?? '')
+  const paper = $derived(embedUrl ? '0 0 0' : backdrop.rgb)
   const lookup = createVideoLookup(() => current, id => diagnostics?.mark(id, 'lookup'))
   const { playback, failed: lookupFailed, videoUrl, posterUrl } = $derived(lookup)
   const photoStore = $derived(watchPhoto(embedUrl ? '' : url, PHOTO_PRIORITY.lightbox))
@@ -194,14 +200,15 @@
     event.stopPropagation()
   }
 
-  function go(index: number, animateVideo: boolean, input: SwitchInput) {
+  function go(index: number, animateVideo: boolean, input: SwitchInput, local = false) {
     const previous = currentIndex
     const previousPost = postIndex
     // Read the old slide before requesting a move. Only commit the preview
     // if the session accepts it, so a rejected move keeps its keyed image.
     const before = { hadFirstFrame: !!player?.status.hasFirstFrame, poster: covers.find(cover => cover.active) }
     const start = import.meta.env.DEV || diagnostics ? performance.now() : 0
-    if (!onindexchange(index)) return false
+    if (!onindexchange(index, local)) return false
+    if (!local) picker.leave()
     visit?.switched()
     if (catalog.postOf[index] !== previousPost) hints.leavePost()
     const leaving = posts[previous]
@@ -277,8 +284,8 @@
         }
       } else if (pager.revealing || to) {
         animations.push(overlayEl.animate([
-          { backgroundColor: `rgb(0 0 0 / ${pager.fade})` },
-          { backgroundColor: to ? 'transparent' : 'black' }
+          { backgroundColor: `rgb(${paper} / ${pager.fade})` },
+          { backgroundColor: to ? 'transparent' : `rgb(${paper})` }
         ], swipeTiming))
       }
       return animations
@@ -379,6 +386,35 @@
     ? nativeVideo && !videoError && (!videoUrl || !player || player.status.waiting)
     : !imgLoaded && photo?.kind !== 'error')
   const canSignal = $derived(!ended && pageVisible && !pager.moving)
+  const picker = createPhotoPicker({
+    get catalog() { return catalog },
+    get index() { return currentIndex },
+    get offset() { return offset },
+    get recent() { return recent },
+    get active() { return !ended && pageVisible && !embedUrl && !pager.dismissing },
+    get ready() { return imgLoaded && canSignal },
+    interrupt: touch.interrupt,
+    select(index) {
+      const id = posts[index]?.id
+      if (!go(index, false, 'button', true)) return false
+      // The dialog's trigger belongs to the previous image. On selection
+      // restore keyboard scope only if no newer control has taken focus.
+      void tick().then(() => {
+        if (!ended && current?.id === id && document.activeElement === document.body)
+          overlayEl.focus({ preventScroll: true })
+      })
+      return true
+    }
+  })
+  // 1:1 describes scale, even while an ordinary photo is still decoding.
+  // Delay the announcement itself so reduced motion doesn't bypass the wait.
+  let refining = $state(false)
+  $effect(() => {
+    refining = false
+    if (!isZoomed || !canSignal || touch.previewing || !detailView?.status.loading) return
+    const timer = setTimeout(() => { refining = true }, 400)
+    return () => clearTimeout(timer)
+  })
   let spinnerFor = $state<string>()
   $effect(() => {
     const id = current?.id
@@ -463,6 +499,7 @@
   // needs its release geometry until the grid takes the surface back.
   export function endSession() {
     ended = true
+    picker.leave()
     overlayEl.inert = true
     lookup.stop()
     if (!pager.dismissing) touch.interrupt()
@@ -552,7 +589,7 @@
   function handleKeydown(event: KeyboardEvent) {
     if (ended) return
     // A button removed by a dialog action can leave the key target on body.
-    if (diagnostics && document.querySelector('dialog:modal')) return
+    if (picker.mode || (diagnostics && document.querySelector('dialog:modal'))) return
     const action = controls.shortcut(event, {
       isZoomed, photo: !embedUrl, video: playback === 'video' || (lookupFailed && playback !== 'gone')
     })
@@ -631,7 +668,9 @@
   aria-label={title || '查看图片'}
   tabindex="-1"
   bind:this={overlayEl}
-  style={pager.fade < 1 ? `background: rgb(0 0 0 / ${pager.fade})` : ''}
+  style:background-color={`rgb(${paper} / ${pager.fade})`}
+  style:--image-paper={`rgb(${paper})`}
+  style:--image-checks={backdrop.value === 'checker' ? checks : undefined}
   onclickcapture={swallowClick}
   onpointerdowncapture={pointerDown}
   ontouchstart={event => swipeStart(event)}
@@ -659,6 +698,12 @@
     photo={embedUrl ? undefined : zoom.levels} {imgLoaded} onzoom={toggleZoom}
     playback={playback === 'video' && !videoError && !dockControls ? playbackControls : undefined}
     {postUrl} {canShare} oncopy={copyLink} onclose={close} />
+
+  {#if !embedUrl && !ended}
+    {#key current.id}
+      <PhotoTools {zoom} {view} hidden={toolbarHidden || moreOpen || touch.previewing || !!detailView?.status.failed} />
+    {/key}
+  {/if}
 
   {#if isZoomed && !touch.previewing && detailView?.status.failed}
     <div class="detail-error rm-glass" role="status">原图细节加载失败
@@ -826,7 +871,8 @@
     <div class="viewer-footer">
       {@render pageProgress()}
       {#if showCaption}
-        <Caption {current} {gallery} number={offset + postIndex + 1} count={offset + catalog.count} {done} zoomed={isZoomed} hidden={chromeOff} />
+        <Caption {current} {gallery} number={offset + postIndex + 1} count={offset + catalog.count} {done} zoomed={isZoomed} hidden={chromeOff}
+          onpick={picker.open} onreturn={picker.resume} returnLabel={picker.returnLabel} />
       {/if}
     </div>
   {/if}
@@ -835,15 +881,19 @@
       <tools.Panel {diagnostics} {clipboard} hidden={toolbarHidden || moreOpen} />
     {/if}
     <div class="notices">
-      {#if isZoomed && huge && !touch.previewing && detailView?.status.loading}
+      {#if refining && isZoomed && detailView?.status.loading}
         <div class="hint refining rm-glass" role="status">正在加载原图细节</div>
-      {:else if hints.text}
+      {:else if hints.text && !isZoomed}
         <div class="hint rm-glass" class:edge-notice={hints.edgeHint} role="status">{hints.text}</div>
       {/if}
       <Toast viewer />
     </div>
   </div>
 </div>
+
+{#if picker.mode}
+  <Picker {catalog} {currentIndex} {offset} mode={picker.mode} {recent} onchoose={picker.choose} onclose={picker.dismiss} />
+{/if}
 
 <style lang="scss">
   .overlay {
@@ -1035,7 +1085,7 @@
         user-select: none;
         -webkit-user-drag: none;
 
-        &.visible { opacity: 1; }
+        &.visible { opacity: 1; background: var(--image-checks, transparent); }
 
         // Normal: fit the viewport, zoom-in cursor
         &.fit {
@@ -1201,8 +1251,6 @@
     text-wrap: balance;
     animation: hintIn 0.22s var(--ease-out);
   }
-
-  .hint.refining { animation-delay: 400ms; animation-fill-mode: backwards; }
 
   @media (orientation: landscape) and (max-height: 420px) {
     /* The video's title and rail live on its own full-bleed surface.

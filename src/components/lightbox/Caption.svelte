@@ -11,13 +11,18 @@
     done: boolean
     zoomed: boolean
     hidden: boolean
+    onpick: (mode: 'album' | 'recent') => void
+    onreturn: () => void
+    returnLabel?: string
   }
 
-  let { current, gallery, number, count, done, zoomed, hidden }: Props = $props()
+  let { current, gallery, number, count, done, zoomed, hidden, onpick, onreturn, returnLabel }: Props = $props()
 </script>
 
-<div class="caption chrome" class:zoomed class:concealed={hidden}>
-  <PostInfo {current} {gallery} {number} {count} {done} />
+<div class="caption chrome" class:zoomed class:concealed={hidden} inert={zoomed || hidden}>
+  {#key current.id}
+    <PostInfo {current} {gallery} {number} {count} {done} {onpick} {onreturn} {returnLabel} />
+  {/key}
 </div>
 
 <style lang="scss">

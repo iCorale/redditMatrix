@@ -7,10 +7,10 @@ import pkg from '../package.json' with { type: 'json' }
 // Keep engine assignments in the same place as deploy.sh and the full review.
 export const units = {
   A1: ['state', 'listing', 'viewer', 'measurement'],
-  A2: ['state', 'feed-scale'],
+  A2: ['state', 'feed-scale', 'grid-columns'],
   A3: ['viewer', 'history', 'measurement'],
-  A4: ['viewer', 'listing', 'measurement'],
-  A5: ['state', 'photo-fallback', 'jpeg', 'measurement'],
+  A4: ['viewer', 'listing', 'measurement', 'recent'],
+  A5: ['state', 'photo-fallback', 'jpeg', 'measurement', 'photo-tools'],
   A6: ['viewer', 'video-source', 'video-scrub', 'seek-frame', 'soundtrack', 'wsola', 'measurement'],
   A7: ['listing', 'state', 'partial'],
   A8: ['history', 'state', 'feed-scale', 'cleanup', 'measurement']
@@ -141,6 +141,9 @@ const areas = [
   ['A1 A4 A6', 'components/lightbox/{*Report*,*Measure*,diagnostic*,measurement*}', 'utils/viewer/{diagnostics,report}.ts'],
   ['A1 A3 A4 A5 A6 A8', 'utils/viewer/deepVisit.ts', 'components/lightbox/Measurement*.svelte'],
   ['A1 A4 A6', 'utils/viewer/{videoMetrics,videoTrace}.ts'],
+  ['A1 A2 A4', 'store/columns.svelte.ts'],
+  ['A1 A5', 'components/PhotoBackdropSetting.svelte', 'store/backdrop.svelte.ts'],
+  ['A3 A4 A7 A8', 'components/lightbox/{Picker.svelte,photoPicker.svelte.ts,pickerPhotos.ts}', 'utils/viewer/recent.ts'],
   ['A2 A4', 'utils/feed/model.ts'],
   ['A2 A7', 'components/{Grid,ScrollButton}.svelte', 'store/jump.svelte.ts', 'utils/feed/{scheduler,scroll}.ts'],
   ['A2 A3 A8', 'utils/feed/{landing,position,return,visibility}.ts'],
@@ -157,7 +160,7 @@ const areas = [
   ['A4 A6', 'components/lightbox/{Caption,Navigation,PostInfo}.svelte', 'components/lightbox/hints.svelte.ts',
     'utils/viewer/{mediaScheduler,preload,window,caption}.ts'],
   ['A4 A7', 'utils/viewer/{posts,pager.svelte}.ts'],
-  ['A5', 'components/PhotoDetail.svelte', 'utils/viewer/{zoom,photoZoom.svelte}.ts', 'tools/jpeg/**'],
+  ['A5', 'components/PhotoDetail.svelte', 'components/lightbox/PhotoTools.svelte', 'utils/viewer/{zoom,photoZoom.svelte}.ts', 'tools/jpeg/**'],
   ['A6', 'components/Video*.svelte', 'components/lightbox/SpeedFeedback.svelte', 'utils/{video*,seekFrame}.ts',
     'utils/viewer/{clip*,audioSession,soundtrack,wsola,playback,playbackRate,videoHold.svelte}.ts'],
   ['A7', 'utils/feed/{paging,retry}.ts'],

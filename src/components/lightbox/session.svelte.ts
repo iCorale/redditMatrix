@@ -22,6 +22,7 @@ export type Viewer = typeof import('@components/Lightbox.svelte').default
 interface ViewerGrid {
   readonly catalog: PostIndex
   readonly opened: Map<string, string>
+  readonly recent?: readonly string[]
   readonly phase: PagePhase
   readonly top: number
   layout(): Layout | null
@@ -36,6 +37,8 @@ interface ViewerGrid {
 // planning, while the session owns pending imports, history, focus and motion.
 export function createViewerSession(grid: ViewerGrid) {
   const feed = feedControls()
+  const recent = grid.recent?.slice() ?? []
+  let localSelection = $state(false)
   const audio = createAudioSession()
   const returnAnchor = createReturnAnchor()
   let highlighted = $state<string>()
@@ -94,8 +97,12 @@ export function createViewerSession(grid: ViewerGrid) {
   }
 
   // Only an explicit viewer action should change the history entry.
-  function changePhoto(index: number) {
+  function changePhoto(index: number, local = false) {
     if (!opened || index === lightboxIndex || !grid.catalog.media[index]) return false
+    // A picker jump and any album steps after it stay local. Resume edge
+    // prediction only when the reader actually changes posts again.
+    if (local || lightboxIndex === null || grid.catalog.postOf[index] !== grid.catalog.postOf[lightboxIndex])
+      localSelection = local
     clipboard.cancel()
     remember(index)
     lightboxIndex = index
@@ -124,8 +131,13 @@ export function createViewerSession(grid: ViewerGrid) {
   // An open viewer can keep its keyed photo while the local index changes.
   function trimPrefix(count: number) {
     if (pending || restoreId || returningTo !== null) return false
-    if (lightboxIndex === null) return !opened
-    if (!opened || lightboxIndex < count) return false
+    if (lightboxIndex === null ? !!opened : !opened || lightboxIndex < count) return false
+    if (recent.length) {
+      const retained = new Set(recent)
+      for (let i = 0; i < count; i++) retained.delete(grid.catalog.media[i].id)
+      recent.splice(0, recent.length, ...retained)
+    }
+    if (lightboxIndex === null) return true
     lightboxIndex -= count
     opened = {}
     return true
@@ -134,6 +146,7 @@ export function createViewerSession(grid: ViewerGrid) {
   function hideViewer() {
     audio.close()
     lightboxIndex = null
+    localSelection = false
     feed.endViewer()
   }
 
@@ -415,6 +428,8 @@ export function createViewerSession(grid: ViewerGrid) {
     get openingInput() { return pending?.events },
     get openingMessage() { return openingMessage },
     get index() { return lightboxIndex },
+    get localSelection() { return localSelection },
+    recent,
     get active() { return !!opened },
     get returningTo() { return returningTo },
     get returning() { return returningTo !== null || returnAnchor.ownsScroll() },

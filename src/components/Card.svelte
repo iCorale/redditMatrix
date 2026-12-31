@@ -8,6 +8,7 @@
 
   interface Props {
     gallerySize?: number
+    resumeAt?: number
     title: string
     url: string
     embedUrl?: string
@@ -22,9 +23,10 @@
   }
 
   let {
-    gallerySize, title, url, embedUrl = '', isEmbed = false, priority = 0, rank = 0,
+    gallerySize, resumeAt, title, url, embedUrl = '', isEmbed = false, priority = 0, rank = 0,
     targetWidth = 0, panorama = false, onmeasure, onview
   }: Props = $props()
+  const badgeId = $props.id()
   const active = $derived(priority > 0)
   // Touch browsers can keep :active after release, even across a viewer round trip.
   let pressedPointer = $state<number>()
@@ -105,8 +107,8 @@
 
 <section class:pressing={pressedPointer !== undefined}>
   {#if gallerySize}
-    <div class="gallery-badge rm-glass rm-badge" aria-hidden="true">
-      <Images />{gallerySize}
+    <div id={badgeId} class="gallery-badge rm-glass rm-badge" aria-hidden="true">
+      <Images />{resumeAt ? `续看 ${resumeAt}/${gallerySize}` : gallerySize}
     </div>
   {/if}
   {#if isEmbed}
@@ -121,6 +123,7 @@
     role="button"
     tabindex="0"
     aria-label={gallerySize ? `${title || '图集'}，共 ${gallerySize} 张` : title || '查看图片'}
+    aria-describedby={resumeAt ? badgeId : undefined}
     class:onscreen={priority >= PHOTO_PRIORITY.visible}
     class:pending
     class:panorama

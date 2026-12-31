@@ -162,9 +162,10 @@ export function createViewerControls(view: Viewer) {
 
   function changed(video: boolean) {
     view.resetTap()
-    // Retiring a focused zoom button would otherwise leave focus on body.
+    // A selection retires the old photo's zoom and caption controls.
     const active = document.activeElement
-    if (active?.hasAttribute('data-zoom-action') && view.root.contains(active)) view.root.focus({ preventScroll: true })
+    if (active === document.body || (active?.matches('[data-zoom-action], .caption button') && view.root.contains(active)))
+      view.root.focus({ preventScroll: true })
     if (mode === 'menu' || mode === 'clean' || (!view.finePointer && video)) reveal()
   }
 

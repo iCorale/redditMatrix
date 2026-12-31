@@ -10,8 +10,8 @@ export function canLoadPage(phase: PagePhase, busy: RequestKind, intent: PageInt
   return intent !== 'auto' || phase === 'ready'
 }
 
-export function needsPage(bottom: number | null, viewport: number, postCount: number) {
-  return !postCount || (bottom !== null && bottom < viewport * 8)
+export function needsPage(bottom: number | null, viewport: number, postCount: number, compact = false) {
+  return !postCount || (bottom !== null && bottom < viewport * (compact ? 3 : 8))
 }
 
 /** Both arguments count posts, independent of grid mode and gallery position. */

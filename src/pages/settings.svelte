@@ -4,6 +4,9 @@
   import { readPreference, writePreference } from '@utils/preferences'
   import { GALLERY_MODE } from '@utils/viewer/posts'
   import SegmentedChoice from '@components/SegmentedChoice.svelte'
+  import PhotoBackdropSetting from '@components/PhotoBackdropSetting.svelte'
+  import { backdrop } from '@store/backdrop.svelte'
+  import { columnOptions, gridColumns } from '@store/columns.svelte'
   import Check from '~icons/mdi/check'
   import { theme, DEFAULT_GLASS, solidText, ACCENTS, type Accent, type Scheme } from '@store/theme'
 
@@ -20,6 +23,8 @@
     glass.preview = undefined
     theme.reset()
     setGallery(false)
+    gridColumns.set('auto')
+    backdrop.set('black')
     schemeGroup.focusFirst()
   }
 
@@ -42,7 +47,8 @@
   // A cancelled drag or navigation must not leave a temporary weight active.
   onDestroy(() => { glass.preview = undefined })
 
-  const isDefault = $derived(glass.weight === DEFAULT_GLASS && scheme === 'system' && selected === 'rose' && !customAccent && !expanded)
+  const isDefault = $derived(glass.weight === DEFAULT_GLASS && scheme === 'system' && selected === 'rose' &&
+    !customAccent && !expanded && gridColumns.value === 'auto' && backdrop.value === 'black')
 </script>
 
 <svelte:head><title>外观与浏览 · RMatrix</title></svelte:head>
@@ -111,21 +117,29 @@
   </section>
 
   <section>
+    <h2>瀑布流列数</h2>
+    <p class="hint">自动按可用宽度排版，也可以在版块顶栏随时切换。</p>
+    <SegmentedChoice label="瀑布流列数" options={columnOptions} value={gridColumns.value} onchange={gridColumns.set} />
+  </section>
+
+  <section>
     <h2>图集展示</h2>
-    <p class="hint">{expanded ? '每张图片单独展示，点按可直接查看。' : '只显示首图和张数，打开后可左右换图。'}</p>
+    <p class="hint">{expanded ? '每张图片单独展示，点按可直接查看。' : '只显示封面和张数，再次打开时接着看。'}</p>
     <SegmentedChoice label="图集展示" value={expanded} onchange={setGallery}
       options={[{ value: false, label: '折叠图集' }, { value: true, label: '展开图集' }]} />
   </section>
 
+  <PhotoBackdropSetting />
+
   <section class="preview">
     <h2>外观预览</h2>
     <div class="sample" aria-hidden="true">
-      <div class="tiles" class:expanded>
+      <div class="tiles" class:expanded class:double={gridColumns.value === 'double'} class:single={gridColumns.value === 'single'}>
         {#each [1, 2, 3] as index}
           <span class="tile">{index}</span>
         {/each}
       </div>
-      <span>{expanded ? '3 张独立图片' : '1 组 · 3 张图片'}</span>
+      <span>{expanded ? '3 张独立图片' : '1 组 · 3 张图片'} · {columnOptions.find(o => o.value === gridColumns.value)?.label}</span>
     </div>
   </section>
 
@@ -320,6 +334,8 @@
     display: grid;
     gap: 4px;
     grid-auto-flow: column;
+    &.expanded.single, &.expanded.double { grid-auto-flow: row; }
+    &.expanded.double { grid-template-columns: repeat(2, auto); }
     &:not(.expanded) {
       padding-right: 16px;
       .tile {
