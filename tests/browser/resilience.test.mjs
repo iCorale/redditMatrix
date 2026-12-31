@@ -711,12 +711,20 @@ test('[A5] resizing or closing a tiled JPEG releases redundant canvases and pend
   await tiles.nth(1).waitFor()
   const spare = await tiles.nth(1).elementHandle()
   await page.setViewportSize({ width: 390, height: 844 })
-  await page.waitForFunction(() => document.querySelectorAll('canvas.detail').length === 1)
+  // The spare is removed before the resized crop is painted. Panning to a
+  // disjoint area during that decode would intentionally cancel the worker.
+  await page.waitForFunction(() => {
+    const canvases = document.querySelectorAll('canvas.detail')
+    if (canvases.length !== 1) return false
+    const r = canvases[0].getBoundingClientRect()
+    return r.left <= 0 && r.top <= 0 && r.right >= innerWidth && r.bottom >= innerHeight
+  })
   assert.equal(await spare.evaluate(el => el.width * el.height), 0)
   await page.evaluate(() => { window.hold = true })
   await page.locator('.img-wrap').evaluate(el => { el.scrollLeft = 0 })
   await page.waitForFunction(() => window.blocked)
   const crops = await page.evaluate(() => window.crops)
+  assert.equal(crops.at(-1).region.x, 0)
   assert.equal(crops.filter(crop => crop.file).length, 1)
   assert.ok(crops.every(({ region }) => region.outputWidth * region.outputHeight <= 4_194_304))
   await page.keyboard.press('Escape')
