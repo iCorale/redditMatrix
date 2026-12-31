@@ -16,7 +16,9 @@ async function deferChunk(t, page, chunk) {
   }
 }
 
-for (const input of ['wheel', 'PageDown', 'diagonal wheel', 'modified key', 'busy wheel', 'busy PageDown', 'rotate', 'second tap', 'cancel', 'slight', 'layout']) {
+for (const input of ['wheel', 'PageDown', 'diagonal wheel', 'modified key', 'busy wheel', 'busy PageDown',
+  'rotate', 'second tap', 'cancel', 'slight', 'layout', 'deferred wheel', 'rotated wheel',
+  'wheel after layout', 'wheel before tap', 'wheel before rotation']) {
   test('[A2 A3 A8] pending viewer follows the latest grid input: ' + input, async t => {
     const { page, open, calls } = await fixture(t, () => rows(180), true)
     await page.setViewportSize(phone)
@@ -26,6 +28,10 @@ for (const input of ['wheel', 'PageDown', 'diagonal wheel', 'modified key', 'bus
     const first = page.locator('#card-0 .img')
     const length = await page.evaluate(() => history.length)
     const key = input.endsWith('PageDown')
+    const queueWheel = () => page.evaluate(() => {
+      window.queuedWheel = new WheelEvent('wheel', { deltaX: -2100, deltaY: 1800 })
+    })
+    if (input === 'wheel before tap') await queueWheel()
     if (key) await first.press('Enter')
     else await first.tap()
     await page.waitForSelector('.opening')
@@ -46,15 +52,38 @@ for (const input of ['wheel', 'PageDown', 'diagonal wheel', 'modified key', 'bus
         dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', metaKey: true }))
         scrollTo(0, 1200)
       })
+    } else if (input === 'deferred wheel' || input === 'rotated wheel' || input.startsWith('wheel before')) {
+      if (input === 'wheel before rotation') await queueWheel()
+      if (input === 'rotated wheel' || input === 'wheel before rotation') {
+        await page.setViewportSize({ width: 844, height: 390 })
+        await afterPaint(page)
+        // Returning to the original width must not revive an old event.
+        if (input === 'wheel before rotation') {
+          await page.setViewportSize(phone)
+          await afterPaint(page)
+        }
+      }
+      // The compositor can scroll before the main thread delivers the wheel.
+      if (!input.startsWith('wheel before')) await queueWheel()
+      await page.evaluate(() => {
+        addEventListener('scroll', () => dispatchEvent(window.queuedWheel), { once: true })
+        scrollTo(0, 1800)
+      })
+      await page.waitForFunction(() => scrollY > 1500)
     } else if (input.endsWith('wheel')) {
       await page.mouse.wheel(input === 'diagonal wheel' ? -6500 : 0, 5800)
       await page.waitForFunction(() => scrollY > 5500)
     } else if (input === 'slight') {
       await page.mouse.wheel(0, 33)
       await page.waitForFunction(() => scrollY > 0)
-    } else if (input === 'layout') {
+    } else if (input === 'layout' || input === 'wheel after layout') {
       await page.evaluate(() => window.scrollTo(0, 1900))
       await page.waitForFunction(() => scrollY > 1500)
+      if (input === 'wheel after layout') {
+        // A later wheel with no movement must not claim the layout shift.
+        await afterPaint(page)
+        await page.evaluate(() => dispatchEvent(new WheelEvent('wheel', { deltaY: 1900 })))
+      }
     } else if (input === 'rotate') {
       await page.setViewportSize({ width: 844, height: 390 })
       await page.evaluate(() => dispatchEvent(new Event('scroll')))

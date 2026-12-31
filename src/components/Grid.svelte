@@ -145,7 +145,7 @@
     if (event.ctrlKey || !event.deltaY) return
     // A diagonal gesture can move the viewport even when it doesn't
     // qualify as a vertical paging retry.
-    viewer.openingInput?.beginScroll()
+    viewer.openingInput?.beginScroll(event)
     viewer.releaseReturn()
     if (Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return
     retries.wheel(event.timeStamp)
@@ -236,12 +236,13 @@
   // currentLayout compares the container width. A height-only resize or
   // resuming the page can reuse the existing column placements.
   function onResize() {
+    viewer.openingInput?.resize()
     scheduleMaintain()
   }
 
-  function onScroll() {
+  function onScroll(event: Event) {
     if (destroyed || pendingPosition || jump.moving || document.hidden || lightboxIndex !== null) return
-    viewer.openingInput?.checkScroll()
+    viewer.openingInput?.checkScroll(event)
     noteGridMotion()
     scheduler.scroll(window.scrollY, performance.now(), innerHeight)
   }

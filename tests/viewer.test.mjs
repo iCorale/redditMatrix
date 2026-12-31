@@ -197,6 +197,36 @@ test('a deleted Redgifs clip is final, a cover without a file is asked again whe
   assert.deepEqual(asked, ['deletedclip', 'reddit404', 'coveronly', 'coveronly'])
 })
 
+test('a pending viewer yields to an undelivered wheel only after the grid has moved', async t => {
+  const { createOpeningInput } = await server.ssrLoadModule('/src/components/lightbox/openingInput.ts')
+  const frames = new Set(), order = []
+  const viewport = { scrollY: 0 }
+  setGlobal(t, 'window', viewport)
+  setGlobal(t, 'innerWidth', 390)
+  setGlobal(t, 'requestAnimationFrame', callback => { frames.add(callback); return callback })
+  setGlobal(t, 'cancelAnimationFrame', callback => frames.delete(callback))
+
+  const tap = createOpeningInput(() => assert.fail('ordinary tap'))
+  const ready = tap.wait()
+  assert.equal(frames.size, 0)
+  await ready
+
+  const pending = createOpeningInput(() => {
+    order.push('cancel')
+    pending.dispose()
+  })
+  const wheel = { timeStamp: performance.now(), deltaY: 1800 }
+  viewport.scrollY = 1800
+  pending.events.checkScroll({ timeStamp: performance.now() })
+  const loaded = pending.wait().then(() => order.push('resume'))
+  await Promise.resolve()
+  assert.deepEqual(order, [])
+  pending.events.beginScroll(wheel)
+  await loaded
+  assert.deepEqual(order, ['cancel', 'resume'])
+  assert.equal(frames.size, 0)
+})
+
 test('mouse notches are throttled, controls keep focus and trackpad momentum only turns once', async t => {
   const { createWheel } = await server.ssrLoadModule('/src/utils/viewer/wheel.ts')
   t.mock.timers.enable({ apis: ['setTimeout'] })
