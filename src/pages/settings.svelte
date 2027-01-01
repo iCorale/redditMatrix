@@ -5,6 +5,7 @@
   import { GALLERY_MODE } from '@utils/viewer/posts'
   import SegmentedChoice from '@components/SegmentedChoice.svelte'
   import PhotoBackdropSetting from '@components/PhotoBackdropSetting.svelte'
+  import FootprintSetting from '@components/FootprintSetting.svelte'
   import { backdrop } from '@store/backdrop.svelte'
   import { columnOptions, gridColumns } from '@store/columns.svelte'
   import Check from '~icons/mdi/check'
@@ -130,6 +131,7 @@
   </section>
 
   <PhotoBackdropSetting />
+  <FootprintSetting />
 
   <section class="preview">
     <h2>外观预览</h2>

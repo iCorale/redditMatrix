@@ -1,5 +1,7 @@
 <script lang="ts">
   import Images from '~icons/mdi/image-multiple-outline'
+  import Eye from '~icons/mdi/eye-outline'
+  import type { WatchPhoto } from './footprintVisit.svelte'
   import { releaseImage } from '@utils/actions'
   import { getRedgifsMedia, peekRedgifsMedia, redgifsSlug, sharpCover } from '@utils/api'
   import { mountOverview, intrinsicHeight, intrinsicWidth, rememberSurface, showRecent, type PhotoSurface } from '@utils/photo/browser'
@@ -11,6 +13,9 @@
     resumeAt?: number
     title: string
     url: string
+    mediaId: string
+    seen?: { label: string; text?: string }
+    watch?: WatchPhoto
     embedUrl?: string
     isEmbed?: boolean
     /** Attach the original only while this card is on screen or pinned. */
@@ -23,10 +28,11 @@
   }
 
   let {
-    gallerySize, resumeAt, title, url, embedUrl = '', isEmbed = false, priority = 0, rank = 0,
+    gallerySize, resumeAt, title, mediaId, seen, watch, url, embedUrl = '', isEmbed = false, priority = 0, rank = 0,
     targetWidth = 0, panorama = false, onmeasure, onview
   }: Props = $props()
   const badgeId = $props.id()
+  const seenId = badgeId + '-seen'
   const active = $derived(priority > 0)
   // Touch browsers can keep :active after release, even across a viewer round trip.
   let pressedPointer = $state<number>()
@@ -106,9 +112,19 @@
 </script>
 
 <section class:pressing={pressedPointer !== undefined}>
-  {#if gallerySize}
-    <div id={badgeId} class="gallery-badge rm-glass rm-badge" aria-hidden="true">
-      <Images />{resumeAt ? `续看 ${resumeAt}/${gallerySize}` : gallerySize}
+  {#if gallerySize || (seen && !isEmbed)}
+    <div class="badges" aria-hidden="true">
+      {#if gallerySize}
+        <div id={badgeId} class="gallery-badge rm-glass rm-badge" class:resume={resumeAt}>
+          <Images />{resumeAt ? `续看 ${resumeAt}/${gallerySize}` : gallerySize}
+        </div>
+      {/if}
+      {#if seen && !isEmbed}
+        <span class="footprint rm-glass rm-badge" title={seen.label}>
+          <Eye />{#if seen.text}<span>{seen.text}</span>{/if}
+        </span>
+        <span hidden id={seenId}>{seen.label}</span>
+      {/if}
     </div>
   {/if}
   {#if isEmbed}
@@ -123,7 +139,8 @@
     role="button"
     tabindex="0"
     aria-label={gallerySize ? `${title || '图集'}，共 ${gallerySize} 张` : title || '查看图片'}
-    aria-describedby={resumeAt ? badgeId : undefined}
+    aria-describedby={[resumeAt && badgeId, seen && seenId].filter(Boolean).join(' ') || undefined}
+    {@attach watch && loaded && displayUrl && !failedImage && !isEmbed ? node => watch?.(node, mediaId) : undefined}
     class:onscreen={priority >= PHOTO_PRIORITY.visible}
     class:pending
     class:panorama
@@ -202,20 +219,48 @@
       transition-duration: var(--press-duration);
     }
   }
-  .gallery-badge {
+  .badges {
     z-index: 3;
+    width: 100%;
     pointer-events: none;
+    container-type: inline-size;
     align-self: start;
     display: flex;
     align-items: center;
-    gap: 0.3rem;
-    margin: 0.55rem;
-    padding: 0.28rem 0.5rem;
-    border-radius: 0.6rem;
+    gap: 0.25rem;
+  }
+  .gallery-badge, .footprint {
+    display: flex;
+    align-items: center;
+    margin-block: min(0.55rem, 4cqi);
     font: 600 0.82rem/1 var(--font-sans);
     font-variant-numeric: tabular-nums;
-    justify-self: start;
+    white-space: nowrap;
     :global(svg) { width: 1rem; height: 1rem; }
+  }
+  .gallery-badge {
+    margin-inline-start: min(0.55rem, 4cqi);
+    gap: 0.3rem;
+    padding: 0.28rem 0.5rem;
+    border-radius: 0.6rem;
+  }
+  .footprint {
+    margin-inline: auto min(0.55rem, 4cqi);
+    gap: 0.25rem;
+    border-radius: 99px;
+    padding: 0.28rem;
+    span { margin-inline-end: 0.18rem; }
+  }
+  @container (width < 13.5rem) {
+    .footprint span { display: none; }
+  }
+  @container (width < 10rem) {
+    .gallery-badge {
+      padding-inline: 0.35rem;
+      font-size: min(0.82rem, 10cqi);
+      &.resume :global(svg) { display: none; }
+    }
+    .footprint :global(svg) { width: min(1rem, 12cqi); height: min(1rem, 12cqi); }
   }
   div.play-badge {
     justify-self: start;

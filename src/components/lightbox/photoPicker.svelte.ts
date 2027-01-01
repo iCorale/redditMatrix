@@ -8,6 +8,7 @@ interface Viewer {
   readonly recent: string[]
   readonly ready: boolean
   readonly active: boolean
+  shown(id: string): void
   interrupt(): void
   select(index: number): boolean
 }
@@ -30,11 +31,13 @@ export function createPhotoPicker(view: Viewer) {
   $effect(() => {
     if (!view.active || !view.ready || mode) return
     const id = view.catalog.media[view.index]?.id
-    if (!id || view.recent[0] === id) return
+    if (!id) return
     let frame = requestAnimationFrame(() => {
       frame = requestAnimationFrame(() => {
-        if (view.active && view.ready && !mode && view.catalog.media[view.index]?.id === id)
-          rememberPhoto(view.recent, id)
+        if (view.active && view.ready && !mode && view.catalog.media[view.index]?.id === id) {
+          if (view.recent[0] !== id) rememberPhoto(view.recent, id)
+          view.shown(id)
+        }
       })
     })
     return () => cancelAnimationFrame(frame)

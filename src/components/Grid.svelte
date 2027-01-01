@@ -13,6 +13,7 @@
   import type { Post } from '@utils/feed/model'
   import { currentToast, showToast } from '@store/toast.svelte'
   import { createViewerSession, type Viewer } from './lightbox/session.svelte'
+  import { createFootprintVisit, seenLabel } from './footprintVisit.svelte'
   import { focusCard, preserveCardFocus } from '@utils/feed/return'
   import { captureGrid, readingPoint, readingTop, restoredTop, type GridPosition, type ReadingPoint } from '@utils/feed/position'
   import { buildLayout, reflowLayout, mountedCards, isCompact, GAP, MIN_CARD_HEIGHT, type Dimensions, type Layout, type Placement } from '@utils/photo/window'
@@ -24,6 +25,7 @@
   import { clearIdlePhotos, createPrimeWindow, noteGridMotion } from '@utils/photo/photos'
 
   interface Props {
+    subreddit: string
     media: Post[]
     postOffset: number
     offset: number
@@ -34,7 +36,7 @@
     oncover: (cover: { rank: number; url: string }) => void
   }
 
-  let { media, offset, postOffset, position, phase, busy, onneedmore, oncover }: Props = $props()
+  let { subreddit, media, offset, postOffset, position, phase, busy, onneedmore, oncover }: Props = $props()
   // The parent keys a fresh grid for every restored entry or new feed.
   const expanded = readPreference(GALLERY_MODE) === 'expanded'
   const indexPosts = createPostIndexer(expanded)
@@ -118,6 +120,8 @@
   let lightbox = $state.raw<ReturnType<Viewer>>()
   const revealingGrid = $derived(!viewer.active || !!lightbox?.isRevealingGrid())
   const lightboxIndex = $derived(viewer.index)
+  const footprints = createFootprintVisit(untrack(() => subreddit), untrack(() => position?.footprints),
+    () => visible && feed.mode === 'idle' && !jump.moving && lightboxIndex === null && viewer.returningTo === null)
   const viewerPost = $derived(lightboxIndex === null ? null : catalog.postOf[lightboxIndex])
 
   $effect(() => {
@@ -344,7 +348,7 @@
     // temporary top-of-page scroll offset does not belong to this visit.
     if (pendingPosition) return pendingPosition
     return { ...captureGrid(currentLayout(), -masonry.getBoundingClientRect().top, posts, sizes),
-      expanded, opened: new Map(opened), recent: viewer.recent.slice() }
+      expanded, opened: new Map(opened), recent: viewer.recent.slice(), footprints: footprints.baseline }
   }
 
   export function prepareTrim(mediaCount: number) {
@@ -604,6 +608,9 @@
         style:width={columnWidth + 'px'} style:height={height + 'px'}
         style:--card-left={cell.column * (columnWidth + GAP) + 'px'} style:top={cell.top + 'px'}>
         <Card
+          mediaId={post.id}
+          watch={footprints.watch}
+          seen={seenLabel(catalog, i, footprints.prior)}
           onmeasure={size => handleCardLoad(i, size)}
           onview={() => openCard(i)}
           gallerySize={catalog.gallerySize(i)}
@@ -639,6 +646,8 @@
     {catalog}
     {opened}
     recent={viewer.recent}
+    seen={footprints.prior}
+    onshown={footprints.record}
     offset={postOffset}
     currentIndex={lightboxIndex}
     onindexchange={viewer.change}

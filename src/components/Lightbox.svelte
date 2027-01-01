@@ -48,6 +48,8 @@
     catalog: PostIndex
     opened: ReadonlyMap<string, string>
     recent: string[]
+    seen?: ReadonlySet<string>
+    onshown: (id: string) => void
     offset: number
     currentIndex: number
     onindexchange: (index: number, local?: boolean) => boolean
@@ -58,7 +60,7 @@
   }
 
   let {
-    clipboard, audio, tools, visit: providedVisit, catalog, opened, recent, offset, currentIndex, onindexchange,
+    clipboard, audio, tools, visit: providedVisit, catalog, opened, recent, seen, onshown, offset, currentIndex, onindexchange,
     phase, busy, onedge, onclose
   }: Props = $props()
 
@@ -391,6 +393,7 @@
     get index() { return currentIndex },
     get offset() { return offset },
     get recent() { return recent },
+    shown(id) { onshown(id) },
     get active() { return !ended && pageVisible && !embedUrl && !pager.dismissing },
     get ready() { return imgLoaded && canSignal },
     interrupt: touch.interrupt,
@@ -892,7 +895,7 @@
 </div>
 
 {#if picker.mode}
-  <Picker {catalog} {currentIndex} {offset} mode={picker.mode} {recent} onchoose={picker.choose} onclose={picker.dismiss} />
+  <Picker {catalog} {seen} {currentIndex} {offset} mode={picker.mode} {recent} onchoose={picker.choose} onclose={picker.dismiss} />
 {/if}
 
 <style lang="scss">

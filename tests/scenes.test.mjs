@@ -161,6 +161,8 @@ test('the runner distinguishes a passing parameter from skipped and unexecuted c
   for (const name of units.A1) write('tests/' + name + '.test.mjs', '')
   for (const file of new Set(browserCases().map(item => item.file))) write(file, '')
   const setup = "import { test } from 'node:test'\ntest('[A1] other', () => {})\n"
+  write('tests/browser/web.test.mjs', setup +
+    "test('[A1 A8] footprint clearing in another tab supersedes buffered writes', () => {})")
   write('tests/browser/navigation.test.mjs', setup +
     "test('[A1 A3] a late refresh cannot interrupt the first viewer import', () => {})\n" +
     "test('[A1 A7 A8] search snapshots restore their own next page', () => {})")

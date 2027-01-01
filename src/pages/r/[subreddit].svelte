@@ -142,7 +142,7 @@
     <div class="foot note" role="status">为节省内存，已释放最早的 {offset} 张图片。刷新后可从头浏览。</div>
   {/if}
   {#key revision}
-    <Grid bind:this={grid} media={list.posts} {offset} postOffset={list.postOffset ?? 0} phase={list.phase} {position} {busy}
+    <Grid bind:this={grid} subreddit={navigation.route.subreddit} media={list.posts} {offset} postOffset={list.postOffset ?? 0} phase={list.phase} {position} {busy}
       oncover={loadedCover} onneedmore={loadPage} />
   {/key}
 </div>

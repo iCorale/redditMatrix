@@ -6,6 +6,7 @@ export type GridPosition = {
   expanded?: boolean
   opened?: ReadonlyMap<string, string>
   recent?: readonly string[]
+  footprints?: { revision: string | number; ids: Promise<ReadonlySet<string> | undefined> }
   y: number
   anchor?: string
   anchorIndex?: number

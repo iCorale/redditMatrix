@@ -2010,3 +2010,132 @@ test('[A1 A3] measurement sheet uses one placement at the tablet breakpoint', as
     assert.deepEqual(placement, { centered: width < 736, side: width >= 736, anchored: true, roundRight: width < 736 }, String(width))
   }
 })
+
+test('[A1] footprint settings require opt-in and keep visibility, retention and appearance independent', async t => {
+  const { page } = await fixture(t, undefined, true)
+  await page.setViewportSize({ width: 320, height: 680 })
+  await page.goto(homeUrl() + 'settings')
+  const recording = page.getByRole('switch', { name: '记录浏览足迹' })
+  const visible = page.getByRole('switch', { name: '显示已浏览标记' })
+  const days = page.getByRole('radiogroup', { name: '足迹保留时间' })
+  const last = days.getByRole('radio', { name: '90 天' })
+  const first = days.getByRole('radio', { name: '7 天' })
+  const confirm = page.getByRole('dialog')
+  assert.equal(await recording.getAttribute('aria-checked'), 'false')
+  assert.equal(await visible.count(), 0)
+  await recording.tap()
+  assert.equal(await visible.getAttribute('aria-checked'), 'true')
+  assert.equal(await last.getAttribute('aria-checked'), 'true')
+  await visible.press('Space')
+  await recording.tap()
+  await page.reload()
+  assert.equal(await recording.getAttribute('aria-checked'), 'false')
+  assert.equal(await visible.getAttribute('aria-checked'), 'false')
+  await recording.tap()
+  assert.equal(await visible.getAttribute('aria-checked'), 'false')
+  await last.press('Home')
+  await confirm.getByRole('button', { name: '取消' }).waitFor()
+  assert.equal(await last.getAttribute('aria-checked'), 'true')
+  await page.keyboard.press('Escape')
+  await confirm.waitFor({ state: 'detached' })
+  assert.ok(await last.evaluate(el => document.activeElement === el))
+  await first.tap()
+  await confirm.getByRole('button', { name: '确认更改' }).tap()
+  await confirm.waitFor({ state: 'detached' })
+  assert.equal(await first.getAttribute('aria-checked'), 'true')
+  await first.press('ArrowRight')
+  await page.getByRole('radio', { name: '深色' }).tap()
+  await page.getByRole('button', { name: '恢复默认' }).tap()
+  await page.reload()
+  assert.equal(await recording.getAttribute('aria-checked'), 'true')
+  assert.equal(await visible.getAttribute('aria-checked'), 'false')
+  await days.getByRole('radio', { name: '30 天', checked: true }).waitFor()
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320)
+})
+
+test('[A1 A8] footprint management confirms exact scope and allows cancellation before clearing', async t => {
+  const { page, calls } = await fixture(t, undefined, true)
+  await page.setViewportSize({ width: 320, height: 590 })
+  await page.goto(homeUrl() + 'settings')
+  await page.getByRole('switch', { name: '记录浏览足迹' }).tap()
+  const manage = page.getByRole('button', { name: '管理足迹' })
+  const dialog = page.getByRole('dialog')
+  const empty = page.getByText('还没有浏览足迹')
+  const board = page.getByRole('button', { name: '清除 r/space 的足迹' })
+  const all = page.getByRole('button', { name: '清除全部足迹' })
+  await manage.tap()
+  await empty.waitFor()
+  await manage.tap()
+  // Seed only this isolated fixture context, independently of the grid's visibility tests.
+  await page.evaluate(() => new Promise((resolve, reject) => {
+    const request = indexedDB.open('redditMatrix:footprints')
+    request.onerror = () => reject(request.error)
+    request.onsuccess = () => {
+      const db = request.result
+      const tx = db.transaction('photos', 'readwrite')
+      for (const subreddit of ['space', 'northernwintermorning']) {
+        tx.objectStore('photos').put({ subreddit, id: 't3_sky', at: Date.now() })
+      }
+      tx.oncomplete = () => { db.close(); resolve() }
+      tx.onabort = () => reject(tx.error)
+    }
+  }))
+  await manage.tap()
+  await board.press('Enter')
+  await dialog.getByText(/r\/space/).waitFor()
+  assert.deepEqual(await smallTaps(page, 'dialog[open]'), [])
+  await page.keyboard.press('Escape')
+  await dialog.waitFor({ state: 'detached' })
+  assert.ok(await board.evaluate(el => document.activeElement === el))
+  await board.tap()
+  // A rejected transaction keeps the exact confirmation open and permits a retry.
+  await page.evaluate(() => {
+    const original = IDBDatabase.prototype.transaction
+    IDBDatabase.prototype.transaction = function (...args) {
+      if (this.name !== 'redditMatrix:footprints') return original.apply(this, args)
+      IDBDatabase.prototype.transaction = original
+      throw new DOMException('Temporary failure', 'InvalidStateError')
+    }
+  })
+  await dialog.getByRole('button', { name: '确认清除' }).tap()
+  await dialog.getByRole('alert').waitFor()
+  await dialog.getByText(/r\/space/).waitFor()
+  await dialog.getByRole('button', { name: '确认清除' }).tap()
+  await dialog.waitFor({ state: 'detached' })
+  await page.getByRole('button', { name: '清除 r/northernwintermorning 的足迹' }).waitFor()
+  assert.equal(await board.count(), 0)
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320)
+  await all.tap()
+  await dialog.getByRole('button', { name: '取消' }).tap()
+  assert.ok(await all.isVisible())
+  await all.tap()
+  await dialog.getByRole('button', { name: '确认清除' }).tap()
+  await empty.waitFor()
+  await page.reload()
+  await manage.tap()
+  await empty.waitFor()
+  assert.equal(calls.length, 0)
+})
+
+test('[A1] footprint settings distinguish a blocked database from an empty list and retry without recording', async t => {
+  const { page } = await fixture(t)
+  await page.addInitScript(() => {
+    localStorage.setItem('redditMatrix:footprints:recording', '0')
+    localStorage.setItem('redditMatrix:footprints:show', '0')
+    const open = IDBFactory.prototype.open
+    IDBFactory.prototype.open = function (...args) {
+      if (args[0] !== 'redditMatrix:footprints') return open.apply(this, args)
+      IDBFactory.prototype.open = open
+      throw new DOMException('Access blocked', 'SecurityError')
+    }
+  })
+  await page.goto(homeUrl() + 'settings')
+  await page.getByRole('button', { name: '管理足迹' }).click()
+  await page.getByRole('alert').waitFor()
+  const empty = page.getByText('还没有浏览足迹')
+  assert.equal(await empty.count(), 0)
+  await page.getByRole('button', { name: '重试' }).click()
+  await empty.waitFor()
+  assert.equal(await page.getByRole('alert').count(), 0)
+  assert.equal(await page.getByRole('switch', { checked: false }).count(), 2)
+})

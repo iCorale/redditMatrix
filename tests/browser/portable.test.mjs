@@ -4887,3 +4887,191 @@ test('[A5] 1:1 reports a slow original independently of zoom scale, then clears 
     await page.locator('.detail.native img').waitFor({ state: 'detached' })
   }
 })
+
+async function enableFootprints(page) {
+  await page.setViewportSize({ width: 360, height: 780 })
+  await page.addInitScript(() => {
+    localStorage.setItem('redditMatrix:footprints:recording', '1')
+    localStorage.setItem('redditMatrix:footprints:show', '1')
+    localStorage.setItem('redditMatrix:grid-columns', 'double')
+  })
+}
+
+test('[A1 A2 A7 A8] footprints follow shown IDs across new posts, failed refresh and local jumps', async t => {
+  const previous = rows(120)
+  const { page, open, calls } = await fixture(t, n =>
+    n === 1 ? previous : n === 2 ? 502 : [...rows(3, 'extra'), ...previous], true)
+  await enableFootprints(page)
+  await page.route('**/sky1.svg*', route => route.fulfill({ status: 404, body: 'missing' }))
+  await open()
+  await page.waitForSelector('#card-1 .image-error')
+  await page.waitForSelector('#card-3 .shown')
+  await afterPaint(page)
+  const marks = page.locator('.footprint')
+  assert.equal(await marks.count(), 0)
+  await page.locator('.scroll-btn').tap()
+  await page.waitForSelector('#card-119 .shown')
+  await afterPaint(page)
+  await page.getByRole('button', { name: '返回原位' }).tap()
+  await page.waitForSelector('#card-0 .shown')
+  assert.equal(calls.length, 1)
+  await page.locator('.refresh-seg').tap()
+  await page.getByText('刷新失败，已保留原列表').waitFor()
+  await page.unroute('**/sky1.svg*')
+  assert.equal(await marks.count(), 0)
+  await page.locator('.refresh-seg').tap()
+  await page.waitForSelector('#card-0 img.shown[alt="extra0"]')
+  await page.waitForSelector('#card-3 .footprint')
+  await page.waitForSelector('#card-5 .footprint')
+  for (const i of [0, 1, 2, 4]) assert.equal(await page.locator('#card-' + i + ' .footprint').count(), 0)
+  // A jump over a long gap must not mark its intervening cards.
+  await page.evaluate(() => scrollTo(0, document.documentElement.scrollHeight / 2))
+  await page.waitForSelector('#card-62 .shown')
+  assert.equal(await marks.count(), 0)
+  await page.locator('.scroll-btn').tap()
+  await page.waitForSelector('#card-122 .footprint')
+  assert.equal(calls.length, 3)
+})
+
+test('[A2 A3 A4 A8] footprints keep nonconsecutive album views separate from resume and picker previews', async t => {
+  const album = colorsAlbum(['red', 'lime', 'cyan', 'blue', 'white', 'navy', 'yellow', 'silver', 'black', 'pink', 'purple', 'green'])
+  const { page, open, calls } = await albumFixture(t, true, () => [album, ...rows(80)])
+  await enableFootprints(page)
+  await open()
+  await page.locator('#card-0 .img').tap()
+  await page.waitForSelector('[data-photo].visible')
+  const trigger = page.getByRole('button', { name: /图集速览/ })
+  const sheet = page.getByRole('dialog', { name: '图集速览' })
+  for (const n of [4, 7]) {
+    await afterPaint(page)
+    await trigger.tap()
+    await sheet.getByRole('button', { name: '第 ' + n + ' 张', exact: true }).tap()
+    await page.getByText('图集 ' + n + '/12').waitFor()
+    await page.waitForSelector('[data-photo].visible')
+    await afterPaint(page)
+  }
+  await page.goBack()
+  const counter = page.locator('#card-0 .gallery-badge')
+  await counter.filter({ hasText: '续看 7/12' }).waitFor()
+  assert.equal(await page.locator('.footprint').count(), 0)
+  await page.locator('.refresh-seg').tap()
+  const badge = page.locator('#card-0 .footprint')
+  await badge.waitFor()
+  assert.equal(await badge.getAttribute('title'), '刷过 3 张，共 12 张')
+  await page.locator('#card-0 .img').tap()
+  await page.waitForSelector('[data-photo].visible')
+  await trigger.tap()
+  await sheet.getByText(/刷过 3 张/).waitFor()
+  assert.deepEqual(await sheet.locator('.tile[data-seen]').evaluateAll(tiles =>
+    tiles.map(tile => tile.getAttribute('aria-label'))), ['第 1 张', '第 4 张', '第 7 张'])
+  await sheet.getByRole('button', { name: '第 12 张', exact: true }).tap()
+  await page.getByText('图集 12/12').waitFor()
+  await page.waitForSelector('[data-photo].visible')
+  await afterPaint(page)
+  await page.goBack()
+  await page.waitForSelector('#card-0[data-returned]')
+  await counter.filter({ hasText: '续看 12/12' }).waitFor()
+  for (const [width, font] of [[320, 20], [390, 24]]) {
+    await page.setViewportSize({ width, height: 700 })
+    await page.evaluate(size => { document.documentElement.style.fontSize = size + 'px' }, font)
+    await afterPaint(page)
+    const left = await counter.boundingBox()
+    const right = await badge.boundingBox()
+    const card = await page.locator('#card-0').boundingBox()
+    assert.ok(left.x + left.width < right.x && right.x + right.width <= card.x + card.width, JSON.stringify({ left, right, card }))
+  }
+  await page.evaluate(() => localStorage.setItem('redditMatrix:gallery-mode', 'expanded'))
+  await page.reload()
+  await page.waitForSelector('#card-6 .footprint')
+  for (const i of [0, 1, 2, 3, 4, 5, 6]) {
+    assert.equal(await page.locator('#card-' + i + ' .footprint').count(), [0, 3, 6].includes(i) ? 1 : 0)
+  }
+  assert.equal(calls.length, 3)
+})
+
+test('[A1 A2 A8] footprints keep the restored baseline when another tab reduces retention or clears it', async t => {
+  const { page, calls } = await fixture(t, n =>
+    n === 1 ? rows(60) : [...rows(1, 'moon'), ...rows(60)], true)
+  await enableFootprints(page)
+  await page.goto(homeUrl())
+  await page.locator(homeInput).fill('space')
+  await page.locator(homeInput).press('Enter')
+  await page.waitForSelector('#card-0 .shown')
+  await afterPaint(page)
+  await page.locator('.refresh-seg').tap()
+  await page.waitForSelector('#card-0 .shown[alt=moon0]')
+  await page.waitForSelector('#card-1 .footprint')
+  await page.goBack()
+  await page.waitForSelector('.cover')
+  const settings = await page.context().newPage()
+  await settings.goto(homeUrl() + 'settings')
+  await settings.getByRole('radio', { name: '7 天' }).click()
+  await settings.getByRole('button', { name: '确认更改' }).click()
+  await page.waitForFunction(() => localStorage.getItem('redditMatrix:footprints:changed'))
+  await page.goForward()
+  await page.waitForSelector('#card-1 .footprint')
+  assert.equal(await page.locator('#card-0 .footprint').count(), 0)
+  assert.equal(calls.length, 2)
+  await settings.getByRole('button', { name: '管理足迹' }).click()
+  await settings.getByRole('button', { name: '清除全部足迹' }).click()
+  await settings.getByRole('button', { name: '确认清除' }).click()
+  await page.locator('.footprint').first().waitFor({ state: 'detached' })
+  await settings.close()
+  await afterPaint(page)
+  assert.equal(await page.locator('.footprint').count(), 0)
+})
+
+test('[A2] footprints notice a short photo revealed from under the navigation bar', async t => {
+  const items = rows(180)
+  for (const i of [40, 41]) items[i].data.height = 300
+  const { page, open } = await fixture(t, n => n === 1 ? items : [items[40], ...rows(60, 'new')], true)
+  await enableFootprints(page)
+  await page.route('**/sky40.svg*', route => route.fulfill({
+    contentType: 'image/svg+xml',
+    body: '<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="300"><rect width="1200" height="300" fill="green"/></svg>'
+  }))
+  await open()
+  await page.waitForSelector('#card-0 .shown')
+  await page.evaluate(() => scrollTo(0, 3300))
+  await page.waitForSelector('#card-52 .shown')
+  await page.evaluate(() => {
+    const bar = document.querySelector('header').offsetHeight
+    const card = document.querySelector('#card-40')
+    scrollBy(0, card.getBoundingClientRect().bottom - bar + 25)
+  })
+  await page.waitForSelector('#card-40 .shown')
+  await page.waitForFunction(() =>
+    document.querySelector('#card-40').getBoundingClientRect().bottom < document.querySelector('header').getBoundingClientRect().bottom)
+  await afterPaint(page)
+  // The card was already geometrically inside the viewport before this step.
+  await page.evaluate(() => scrollBy(0, -100))
+  await afterPaint(page)
+  await page.locator('.refresh-seg').tap()
+  await page.waitForSelector('#card-0 .shown[alt=sky40]')
+  await page.waitForSelector('#card-0 .footprint')
+})
+
+test('[A1 A2 A8] footprints survive a browser reload immediately after a second frame of photos', async t => {
+  const { page, open } = await fixture(t, () => rows(80), true)
+  await enableFootprints(page)
+  let release
+  const blocked = new Promise(resolve => { release = resolve })
+  await page.route('**/sky2.svg*', async route => {
+    await blocked
+    await route.fulfill({
+      contentType: 'image/svg+xml',
+      body: '<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="900"><rect width="1200" height="900" fill="green"/></svg>'
+    })
+  })
+  await open()
+  await page.waitForSelector('#card-0 .shown')
+  await afterPaint(page)
+  release()
+  await page.waitForSelector('#card-2 .shown')
+  await afterPaint(page)
+  await page.reload()
+  await page.waitForSelector('#card-2 .shown')
+  await page.waitForSelector('#card-2 .footprint')
+  await page.waitForSelector('#card-0 .footprint')
+  assert.equal(await page.locator('#card-15 .footprint').count(), 0)
+})

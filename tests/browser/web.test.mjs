@@ -730,3 +730,186 @@ test('[A3 A4 A5] a replacement photo owns readiness, errors and release even if 
   assert.deepEqual(result, { pending: true, promoted: true, released: true,
     errors: [['original', 'https://images.example/current.svg']] })
 })
+
+let footprintStoreTest
+
+async function attachFootprintStore(page) {
+  // Real IndexedDB and storage events in a same-origin document with no running feed.
+  const url = homeUrl() + 'footprints-fixture'
+  await page.route(url, route => route.fulfill({ contentType: 'text/html', body: '<!doctype html>' }))
+  await page.goto(url)
+  footprintStoreTest ??= build({
+    configFile: false, logLevel: 'error', plugins: [svelte()], resolve: { tsconfigPaths: true },
+    build: { write: false, lib: {
+      entry: 'src/store/footprints.svelte.ts', name: 'FootprintsTest', formats: ['iife']
+    } }
+  })
+  const [{ output }] = await footprintStoreTest
+  await page.addScriptTag({ content: output[0].code })
+}
+
+test('[A1 A2 A8] footprint snapshots exclude later views and expire without restoring removed dates', async t => {
+  const { page } = await fixture(t)
+  await attachFootprintStore(page)
+  const result = await page.evaluate(async () => {
+    const store = window.FootprintsTest.footprints
+    store.record('Space', 'before')
+    const before = [store.configured, store.recording, store.show, store.days,
+      (await store.snapshot('space')).size, (await store.stats()).length, (await indexedDB.databases()).length]
+    store.setRecording(true)
+    const enabled = [store.recording, store.show]
+    const day = 86400000
+    const now = Date.now()
+    Date.now = () => now - 8 * day
+    store.record('Space', 'moon')
+    store.record('space', 'moon')
+    const first = store.snapshot('space')
+    Date.now = () => now
+    store.record('space', 'sky')
+    store.setShow(false)
+    store.record('Space', 'sun')
+    const second = store.snapshot('Space')
+    store.setRecording(false)
+    store.record('space', 'after')
+    const paused = await store.stats()
+    store.setDays(7)
+    store.setDays(90)
+    const final = await store.snapshot('space')
+    return { before, enabled, first: [...await first], second: [...await second].sort(),
+      paused, final: [...final].sort(), error: store.error }
+  })
+  assert.deepEqual(result, {
+    before: [false, false, false, 90, 0, 0, 0], enabled: [true, true], first: ['moon'],
+    second: ['moon', 'sky', 'sun'], paused: [{ subreddit: 'space', count: 3 }],
+    final: ['sky', 'sun'], error: ''
+  })
+})
+
+test('[A1 A8] footprint clearing in another tab supersedes buffered writes only for the cleared board', async t => {
+  const { page } = await fixture(t)
+  const peer = await page.context().newPage()
+  await Promise.all([page, peer].map(attachFootprintStore))
+  await page.evaluate(async () => {
+    const store = window.FootprintsTest.footprints
+    store.setRecording(true)
+    store.record('space', 'start')
+    await store.stats()
+  })
+  await peer.waitForFunction(() => window.FootprintsTest.footprints.recording)
+  await peer.evaluate(() => {
+    const store = window.FootprintsTest.footprints
+    const later = window.setTimeout
+    window.setTimeout = (fn, ms, ...args) => later(fn, ms === 150 ? 60000 : ms, ...args)
+    store.record('space', 'delayed')
+    store.record('nature', 'safe')
+  })
+  await page.evaluate(() => window.FootprintsTest.footprints.clear('space'))
+  await peer.waitForFunction(() => window.FootprintsTest.footprints.revision('space') > 0)
+  const counts = () => peer.evaluate(() => window.FootprintsTest.footprints.stats())
+  assert.deepEqual(await counts(), [{ subreddit: 'nature', count: 1 }])
+  await peer.evaluate(() => window.FootprintsTest.footprints.record('nature', 'transient'))
+  await page.evaluate(async () => {
+    const store = window.FootprintsTest.footprints
+    store.setRecording(false)
+    await store.clear()
+  })
+  await peer.waitForFunction(() => !window.FootprintsTest.footprints.recording)
+  await peer.evaluate(() => window.FootprintsTest.footprints.record('nature', 'disabled'))
+  assert.deepEqual(await counts(), [])
+})
+
+test('[A1 A8] footprint storage errors remain recoverable and never masquerade as a successful clear', async t => {
+  const { page } = await fixture(t)
+  await attachFootprintStore(page)
+  const result = await page.evaluate(async () => {
+    const store = window.FootprintsTest.footprints
+    const original = IDBFactory.prototype.open
+    IDBFactory.prototype.open = () => { throw new Error('unavailable') }
+    store.setRecording(true)
+    store.record('space', 'sky')
+    const missing = await store.snapshot('space')
+    const clearFailed = await store.clear().then(() => false, () => true)
+    const failed = !!store.error
+    IDBFactory.prototype.open = original
+    store.retry()
+    const after = [...await store.snapshot('space')]
+    return { missing: missing.size, clearFailed, failed, after, error: store.error }
+  })
+  assert.deepEqual(result, { missing: 0, clearFailed: true, failed: true, after: ['sky'], error: '' })
+})
+
+test('[A1 A8] footprint records written again past expiry stay visible after a reload', async t => {
+  const { page } = await fixture(t)
+  await attachFootprintStore(page)
+  await page.evaluate(async () => {
+    const store = window.FootprintsTest.footprints
+    const now = Date.now
+    store.setRecording(true)
+    Date.now = () => now() - 95 * 86400_000
+    store.record('space', 'moon')
+    store.record('space', 'stale')
+    await store.stats()
+    Date.now = now
+    store.record('space', 'moon')
+    await store.stats()
+  })
+  await attachFootprintStore(page)
+  assert.deepEqual(await page.evaluate(async () => [...await window.FootprintsTest.footprints.snapshot('space')]), ['moon'])
+})
+
+test('[A1 A8] footprint checkpoint survives an immediate reload but cannot reappear after a peer clears it', async t => {
+  const { page } = await fixture(t)
+  await attachFootprintStore(page)
+  await page.evaluate(async () => {
+    const store = window.FootprintsTest.footprints
+    store.setRecording(true)
+    await store.snapshot('space')
+    store.record('space', 'firstimage')
+  })
+  await attachFootprintStore(page)
+  assert.deepEqual(await page.evaluate(async () => [...await window.FootprintsTest.footprints.snapshot('space')]), ['firstimage'])
+  const peer = await page.context().newPage()
+  await attachFootprintStore(peer)
+  await page.evaluate(() => {
+    const later = window.setTimeout
+    window.setTimeout = (fn, ms, ...args) => later(fn, ms === 150 ? 60000 : ms, ...args)
+    window.FootprintsTest.footprints.record('space', 'latestimage')
+  })
+  await peer.evaluate(() => window.FootprintsTest.footprints.clear('space'))
+  await page.close()
+  const stores = await peer.evaluate(() => new Promise((resolve, reject) => {
+    const request = indexedDB.open('redditMatrix:footprints')
+    request.onerror = () => reject(request.error)
+    request.onsuccess = () => {
+      const db = request.result
+      const names = Array.from(db.objectStoreNames)
+      const tx = db.transaction(names)
+      const values = names.flatMap(name => [tx.objectStore(name).getAllKeys(), tx.objectStore(name).getAll()])
+      tx.oncomplete = () => { db.close(); resolve(JSON.stringify(values.map(request => request.result))) }
+      tx.onabort = () => reject(tx.error)
+    }
+  }))
+  assert.doesNotMatch(stores, /space|firstimage|latestimage/)
+})
+
+test('[A1 A8] footprint retention cannot revive observations that expired while the app was closed', async t => {
+  const { page } = await fixture(t)
+  await attachFootprintStore(page)
+  await page.evaluate(async () => {
+    const store = window.FootprintsTest.footprints
+    store.setRecording(true)
+    store.setDays(7)
+    store.record('space', 'first')
+    await store.stats()
+  })
+  await attachFootprintStore(page)
+  const result = await page.evaluate(async () => {
+    const store = window.FootprintsTest.footprints
+    const later = Date.now() + 8 * 86400_000
+    Date.now = () => later
+    store.setDays(90)
+    store.record('space', 'second')
+    return [...await store.snapshot('space')]
+  })
+  assert.deepEqual(result, ['second'])
+})

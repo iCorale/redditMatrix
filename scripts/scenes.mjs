@@ -63,6 +63,8 @@ export function browserCases() {
 // Only cross-module regressions that must actually run in the selected scenes.
 // Check the package's engine assignment, not just the existence of a matching title.
 const critical = [
+  ['A1 A8', 'webkit', 'web', 'footprint clearing in another tab', 'D33 清除先于旧标签页的迟到写入'],
+  ['A2 A3 A4 A8', 'webkit', 'portable', 'footprints keep nonconsecutive album views', 'D33 续看序号与刷过的张数独立'],
   ['A1 A8', 'chromium', 'listing', 'old automatic defaults give way', 'D08 忽略旧自动默认值，保留手动排序'],
   ['A1 A3', 'webkit', 'navigation', 'a late refresh cannot interrupt the first viewer import', 'D15 迟到的刷新不能打断首次开图'],
   ['A1 A7 A8', 'webkit', 'navigation', 'search snapshots restore their own next page', 'D06、D18 同词搜索各自延续原列表'],
@@ -141,6 +143,8 @@ const areas = [
   ['A1 A4 A6', 'components/lightbox/{*Report*,*Measure*,diagnostic*,measurement*}', 'utils/viewer/{diagnostics,report}.ts'],
   ['A1 A3 A4 A5 A6 A8', 'utils/viewer/deepVisit.ts', 'components/lightbox/Measurement*.svelte'],
   ['A1 A4 A6', 'utils/viewer/{videoMetrics,videoTrace}.ts'],
+  ['A1 A8', 'components/FootprintSetting.svelte', 'store/footprintDatabase.ts', 'store/footprints.svelte.ts'],
+  ['A2 A3 A4 A7 A8', 'components/footprintVisit.svelte.ts'],
   ['A1 A2 A4', 'store/columns.svelte.ts'],
   ['A1 A5', 'components/PhotoBackdropSetting.svelte', 'store/backdrop.svelte.ts'],
   ['A3 A4 A7 A8', 'components/lightbox/{Picker.svelte,photoPicker.svelte.ts,pickerPhotos.ts}', 'utils/viewer/recent.ts'],
