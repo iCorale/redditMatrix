@@ -1,1 +1,0 @@
-import{lt as e}from"./index-v3xTMYjK.js";function t(t=()=>!0){let n=0,r;function i(){n++,r?.(),r=void 0}function a(){i();let a=n,o=()=>a===n&&t();return{current:o,notify(t){o()&&(r=e(t))},release(){a===n&&i()}}}return{cancel:i,start:a}}export{t};
