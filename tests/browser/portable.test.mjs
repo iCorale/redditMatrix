@@ -2611,9 +2611,18 @@ test('[A6] a starved current video defers predictions until playback recovers', 
       configurable: true,
       get() { return this.src.endsWith('one.mp4') ? { length: 0 } : original.get.call(this) }
     })
+    // Stall after the player handles its first playing event, before another
+    // frame can authorize a prediction while the test runner regains control.
+    document.addEventListener('loadeddata', ({ target }) => {
+      if (!target.src.endsWith('one.mp4')) return
+      target.addEventListener('playing', () => {
+        target.dispatchEvent(new Event('waiting'))
+        window.starved = true
+      }, { once: true })
+    }, true)
     window.recover = () => Object.defineProperty(HTMLMediaElement.prototype, 'buffered', original)
   })
-  await page.locator('.player video').evaluate(node => node.dispatchEvent(new Event('waiting')))
+  await page.waitForFunction(() => window.starved)
   await page.waitForTimeout(500)
   assert.deepEqual(requests, ['one.mp4'])
   const next = page.waitForRequest('**/two.mp4')
@@ -5073,5 +5082,40 @@ test('[A1 A2 A8] footprints survive a browser reload immediately after a second 
   await page.waitForSelector('#card-2 .shown')
   await page.waitForSelector('#card-2 .footprint')
   await page.waitForSelector('#card-0 .footprint')
+  assert.equal(await page.locator('#card-15 .footprint').count(), 0)
+})
+
+test('[A1 A2 A8] footprint reload retains both frames during a cold database open and delayed visibility delivery', async t => {
+  const { page, open } = await fixture(t, () => rows(80), true)
+  await enableFootprints(page)
+  await page.addInitScript(() => {
+    if (sessionStorage.coldStart) return
+    sessionStorage.coldStart = 'true'
+    // Neither callback can run before the reader reloads the document.
+    const open = IDBFactory.prototype.open
+    IDBFactory.prototype.open = function (...args) {
+      const request = open.apply(this, args)
+      if (args[0] === 'redditMatrix:footprints') {
+        request.addEventListener('success', event => event.stopImmediatePropagation())
+      }
+      return request
+    }
+    const Observer = window.IntersectionObserver
+    window.IntersectionObserver = class extends Observer {
+      constructor(deliver, options) {
+        super((entries, observer) => {
+          const remaining = entries.filter(entry => !entry.target.closest('#card-2'))
+          if (remaining.length) deliver(remaining, observer)
+        }, options)
+      }
+    }
+  })
+  await open()
+  await page.waitForSelector('#card-0 .shown')
+  await page.waitForSelector('#card-2 .shown')
+  await afterPaint(page)
+  await page.reload()
+  await page.waitForSelector('#card-0 .footprint')
+  await page.waitForSelector('#card-2 .footprint')
   assert.equal(await page.locator('#card-15 .footprint').count(), 0)
 })

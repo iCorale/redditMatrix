@@ -1,4 +1,4 @@
-import { checkpointFootprints, MAX_PHOTOS, updateFootprints, type Footprint, type FootprintQuery } from './footprintDatabase'
+import { checkpointFootprints, MAX_PHOTOS, readFrames, updateFootprints, type Footprint, type FootprintQuery } from './footprintDatabase'
 
 type Days = 7 | 30 | 90
 const prefix = 'redditMatrix:footprints:'
@@ -48,8 +48,8 @@ const pending = new Map<string, Footprint>()
 const frame = new Map<string, Footprint>()
 let timer: ReturnType<typeof setTimeout> | undefined
 let tail = Promise.resolve()
+let queued = 0
 const failed = new Map<string, Footprint>()
-let waiting = 0
 
 function key(row: Footprint) { return row.subreddit + '/' + row.id }
 
@@ -61,36 +61,42 @@ function submit(operation: Pick<FootprintQuery, 'read' | 'clear'> = {}) {
   const query = { until: Date.now(), days, expiredBefore, ...operation }
   const batch = [...pending.values()]
   pending.clear()
-  frame.clear()
-  waiting++
+  stageFrame()
+  queued++
+  const reserved = readFrames().catch(() => undefined)
   const result = tail.then(async () => {
     for (const row of batch) {
       failed.set(key(row), row)
       if (failed.size > MAX_PHOTOS) failed.delete(failed.keys().next().value!)
     }
-    try {
-      const keys = await updateFootprints([...failed.values()], query)
-      failed.clear()
-      databaseError = false
-      return keys
-    } finally {
-      waiting--
-      if (!waiting && frame.size) stageFrame()
-    }
+    const frames = await reserved
+    if (!frames && query.clear !== undefined) throw new Error('无法清除暂存的浏览足迹')
+    const keys = await updateFootprints([...failed.values()], query, frames?.groups ?? [])
+    failed.clear()
+    await frames?.remove(query)
+    databaseError = false
+    return keys
   })
-  tail = result.then(() => {}, () => { databaseError = true })
+  tail = result.then(() => {}, () => { databaseError = true }).then(() => {
+    queued--
+    if (!queued && !timer && pending.size) flush()
+  })
   return result
 }
 
 function flush() {
-  if (pending.size) void submit()
+  clearTimeout(timer)
+  timer = undefined
+  // While a long transaction runs, stage new frames but coalesce periodic
+  // flushes. Only explicit reads and clears need their own reservation.
+  stageFrame()
+  if (!queued && pending.size) void submit()
 }
 
-// The first images can paint before the initial snapshot finishes. Keep
-// them queued until that transaction has established this visit's baseline.
 function stageFrame() {
-  if (waiting || !frame.size) return
-  checkpointFootprints([...frame.values()])
+  if (!frame.size) return
+  const start = revision
+  if (!databaseError) void checkpointFootprints([...frame.values()], () => revision === start)
   frame.clear()
 }
 
@@ -103,6 +109,7 @@ function record(subreddit: string, id: string) {
   if (!frame.size) queueMicrotask(stageFrame)
   frame.set(key(row), row)
   pending.set(key(row), row)
+  if (pending.size > MAX_PHOTOS) pending.delete(pending.keys().next().value!)
   timer ??= setTimeout(flush, 150)
 }
 

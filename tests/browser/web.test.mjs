@@ -877,8 +877,8 @@ test('[A1 A8] footprint checkpoint survives an immediate reload but cannot reapp
   })
   await peer.evaluate(() => window.FootprintsTest.footprints.clear('space'))
   await page.close()
-  const stores = await peer.evaluate(() => new Promise((resolve, reject) => {
-    const request = indexedDB.open('redditMatrix:footprints')
+  const contents = database => peer.evaluate(name => new Promise((resolve, reject) => {
+    const request = indexedDB.open(name)
     request.onerror = () => reject(request.error)
     request.onsuccess = () => {
       const db = request.result
@@ -888,8 +888,10 @@ test('[A1 A8] footprint checkpoint survives an immediate reload but cannot reapp
       tx.oncomplete = () => { db.close(); resolve(JSON.stringify(values.map(request => request.result))) }
       tx.onabort = () => reject(tx.error)
     }
-  }))
-  assert.doesNotMatch(stores, /space|firstimage|latestimage/)
+  }), database)
+  for (const name of ['redditMatrix:footprints', 'redditMatrix:footprintFrames']) {
+    assert.doesNotMatch(await contents(name), /space|firstimage|latestimage/)
+  }
 })
 
 test('[A1 A8] footprint retention cannot revive observations that expired while the app was closed', async t => {
@@ -912,4 +914,61 @@ test('[A1 A8] footprint retention cannot revive observations that expired while 
     return [...await store.snapshot('space')]
   })
   assert.deepEqual(result, ['second'])
+})
+
+test('[A1 A2 A8] footprint snapshots stay fixed when another tab merges observations during a slow open', async t => {
+  const { page } = await fixture(t)
+  const peer = await page.context().newPage()
+  await attachFootprintStore(peer)
+  await peer.evaluate(async () => {
+    const store = window.FootprintsTest.footprints
+    store.setRecording(true)
+    store.record('space', 'prior')
+    await store.stats()
+    // Simulate an earlier document that closed after staging but before
+    // merging. Keep the delayed periodic flush out of the new snapshot.
+    const later = window.setTimeout
+    window.setTimeout = (fn, ms, ...args) => later(fn, ms === 150 ? 60000 : ms, ...args)
+    store.record('space', 'staged')
+    const now = Date.now
+    Date.now = () => now() - 8 * 86400_000
+    store.record('space', 'expired')
+    Date.now = now
+  })
+  await attachFootprintStore(page)
+  await page.evaluate(() => {
+    const open = IDBFactory.prototype.open
+    IDBFactory.prototype.open = function (...args) {
+      const request = open.apply(this, args)
+      if (args[0] === 'redditMatrix:footprints') {
+        request.addEventListener('success', event => {
+          event.stopImmediatePropagation()
+          window.releaseRead = () => request.onsuccess(event)
+        })
+      }
+      return request
+    }
+    window.initial = window.FootprintsTest.footprints.snapshot('space')
+  })
+  await page.waitForFunction(() => !!window.releaseRead)
+  await page.evaluate(() => {
+    const store = window.FootprintsTest.footprints
+    store.record('space', 'prior')
+    store.record('space', 'staged')
+    store.record('space', 'later')
+  })
+  const counts = await peer.evaluate(async () => {
+    const store = window.FootprintsTest.footprints
+    const earlier = await store.stats()
+    store.setDays(7)
+    return [earlier, await store.stats()]
+  })
+  assert.deepEqual(counts, [[{ subreddit: 'space', count: 4 }], [{ subreddit: 'space', count: 3 }]])
+  const result = await page.evaluate(async () => {
+    window.releaseRead()
+    const before = [...await window.initial]
+    const after = [...await window.FootprintsTest.footprints.snapshot('space')].sort()
+    return { before, after }
+  })
+  assert.deepEqual(result, { before: ['prior', 'staged'], after: ['later', 'prior', 'staged'] })
 })

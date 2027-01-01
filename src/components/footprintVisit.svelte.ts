@@ -51,11 +51,14 @@ export function createFootprintVisit(subreddit: string, saved: Baseline, canSeeG
     if (!footprints.recording || !canSeeGrid()) return
     const ids = new WeakMap<Element, string>()
     const obscured = new Set<Element>()
+    const initial = new Set<Element>()
+    let firstPaint = 0
     const bar = document.querySelector('header.rm-navigation')
     const barBottom = () => Math.max(0, bar?.getBoundingClientRect().bottom ?? 0)
     let active = true
 
     function inspect(target: Element, rect: DOMRectReadOnly, top: number) {
+      initial.delete(target)
       const id = ids.get(target)
       if (!id || !target.isConnected) return
       if (rect.width && rect.height && rect.bottom > 0 && rect.top < innerHeight) {
@@ -65,6 +68,15 @@ export function createFootprintVisit(subreddit: string, saved: Baseline, canSeeG
         record(id)
       }
       obscured.delete(target)
+    }
+
+    // Observer delivery can be later than a reload on a busy WebKit page.
+    // Sample newly drawn cards together at their first paint opportunity.
+    function inspectInitial() {
+      firstPaint = 0
+      if (!active || !canSeeGrid() || document.hidden || !initial.size) return
+      const top = barBottom()
+      for (const node of initial) inspect(node, node.getBoundingClientRect(), top)
     }
 
     // A panorama may enter behind the fixed bar, then become visible
@@ -85,7 +97,12 @@ export function createFootprintVisit(subreddit: string, saved: Baseline, canSeeG
     watch = (node, id) => {
       ids.set(node, id)
       observer.observe(node)
+      if (node.classList.contains('onscreen')) {
+        initial.add(node)
+        if (!firstPaint) firstPaint = requestAnimationFrame(inspectInitial)
+      }
       return () => {
+        initial.delete(node)
         ids.delete(node)
         obscured.delete(node)
         observer.unobserve(node)
@@ -93,6 +110,7 @@ export function createFootprintVisit(subreddit: string, saved: Baseline, canSeeG
     }
     return () => {
       active = false
+      cancelAnimationFrame(firstPaint)
       observer.disconnect()
       window.removeEventListener('scroll', reveal)
       bar?.removeEventListener('transitionend', reveal)
