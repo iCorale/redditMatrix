@@ -5387,3 +5387,39 @@ test('[A2 A3 A6] footprint recognizes advancing frames even when the playing eve
   await page.waitForSelector('#card-1 .footprint')
   assert.equal(await page.locator('.play-badge .footprint').count(), 1)
 })
+
+for (const cancelled of [false, true]) {
+  test('[A2 A5 A8] pending photo downloads yield to ' + (cancelled ? 'a cancelled navigation' : 'a reload'), async t => {
+    const { page, calls, open } = await fixture(t, () => rows(60), true)
+    await page.setViewportSize({ width: 360, height: 780 })
+    await page.addInitScript(() => localStorage.setItem('redditMatrix:grid-columns', 'double'))
+    const release = Promise.withResolvers()
+    t.after(() => release.resolve())
+    // Occupy both touch download slots until navigation interrupts them.
+    const images = 'https://images.example/'
+    let requests = 0
+    const busy = page.waitForRequest(request => request.url().startsWith(images) && ++requests === 2)
+    await page.route(images + '*.svg', async route => {
+      await release.promise
+      await route.fallback()
+    })
+    await Promise.all([open(), busy])
+    assert.equal(await page.locator('.shown').count(), 0)
+    const next = homeUrl() + 'r/space'
+    await page.route(next, async route => {
+      release.resolve()
+      if (cancelled) await route.fulfill({ status: 204 })
+      else await route.fallback()
+    })
+    if (cancelled) {
+      const response = page.waitForResponse(next)
+      await page.evaluate(() => location.reload())
+      assert.equal((await response).status(), 204)
+    } else {
+      await page.reload()
+    }
+    await page.waitForSelector('#card-0 .shown')
+    await page.waitForSelector('#card-3 .shown')
+    assert.equal(calls.length, cancelled ? 1 : 2)
+  })
+}

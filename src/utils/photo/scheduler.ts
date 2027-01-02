@@ -66,7 +66,8 @@ export function createPhotoScheduler(
   cache: ReturnType<typeof createPhotoCache>,
   prepare: (entry: Entry, signal: AbortSignal) => Promise<Photo>,
   downloadLimit: number,
-  galleryFileLimit = MAX_FILE
+  galleryFileLimit = MAX_FILE,
+  active = () => true
 ) {
   const { entries, trim } = cache
   function run(entry: Entry) {
@@ -118,6 +119,9 @@ export function createPhotoScheduler(
       if (!controller.signal.aborted) entry.cached = source
       record(source.file.size)
     }).catch(error => {
+      // A navigation cancellation says nothing about the host's ability
+      // to serve the original. Keep the demand for a possible return.
+      if (!active()) return controller.abort()
       trace.failure = readFailure(error)
       record(0)
       // Unreadable bytes can still be displayed through a native image request.
@@ -157,7 +161,7 @@ export function createPhotoScheduler(
         released.clear()
         trim()
       }
-      pump()
+      if (active()) pump()
     })
   }
 

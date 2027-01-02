@@ -25,7 +25,24 @@ const CACHE_BYTES = (touchDevice ? 24 : 64) * 1024 * 1024
 const cache = createPhotoCache(CACHE_BYTES)
 const { entries, recentEntry } = cache
 export const clearIdlePhotos = cache.clearIdlePhotos
-const schedulePump = createPhotoScheduler(cache, prepare, touchDevice ? 2 : 3, Math.floor(CACHE_BYTES / 3))
+let leaving = false
+const schedulePump = createPhotoScheduler(cache, prepare, touchDevice ? 2 : 3, Math.floor(CACHE_BYTES / 3), () => !leaving)
+
+// WebKit cancels fetches before pagehide, while the document is still visible.
+// It resumes animation frames if navigation is cancelled (e.g. a 204 response).
+if (typeof window !== 'undefined') {
+  function resume() {
+    if (!leaving) return
+    leaving = false
+    schedulePump()
+  }
+  window.addEventListener('beforeunload', () => {
+    leaving = true
+    requestAnimationFrame(resume)
+  }, { passive: true })
+  window.addEventListener('pagehide', () => { leaving = true })
+  window.addEventListener('pageshow', resume)
+}
 
 // A soft budget for live grid surfaces. Visible cards always take precedence.
 export const ACTIVE_PIXELS = (touchDevice ? 24 : 48) * 1024 * 1024
