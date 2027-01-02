@@ -2,7 +2,14 @@ import type { Post } from '../feed/model'
 
 export const GALLERY_MODE = 'redditMatrix:gallery-mode'
 export type PostIndex = ReturnType<typeof indexPosts>
+export type AlbumPositions = Pick<ReadonlyMap<string, string>, 'get'>
 export type GalleryPosition = { at: number; count: number }
+
+// A gallery member has a composite media ID even when its siblings
+// have yet to arrive on the next page.
+export function galleryName(item: Post) {
+  return item.id !== item.postName ? item.postName : undefined
+}
 
 export function indexPosts(media: Post[], expanded = false) {
   return createPostIndexer(expanded)(media)
@@ -50,7 +57,7 @@ export function createPostIndexer(expanded: boolean) {
       return group ? { at: group.indexOf(index) + 1, count: group.length } : null
     }
 
-    function resume(post: number, opened: ReadonlyMap<string, string>) {
+    function resume(post: number, opened: AlbumPositions) {
       const start = starts[post]
       if (start == null) return null
       const saved = opened.get(media[start].postName)

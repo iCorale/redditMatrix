@@ -287,7 +287,8 @@ test('a full review checks actual critical results for the requested scenes on t
   writeFileSync(join(cwd, 'tests/browser/web.test.mjs'),
     "import { test } from 'node:test'\ntest('[A1 A8] footprint clearing in another tab supersedes buffered writes', () => {})")
   writeFileSync(join(cwd, 'tests/browser/portable.test.mjs'),
-    "import { test } from 'node:test'\ntest('[A2 A3 A4 A8] footprints keep nonconsecutive album views separate from resume', () => {})")
+    "import { test } from 'node:test'\ntest('[A2 A3 A4 A8] footprints keep nonconsecutive album views separate from resume', () => {})\n" +
+    "test('[A2 A3 A4 A7 A8] footprint resume cannot replace a selection when a gallery arrives across pages', () => {})")
   for (const name of units.A8) writeFileSync(join(cwd, 'tests/' + name + '.test.mjs'), '')
   assert.equal(handoff(cwd, '--init', '旧设置', '排序').status, 0)
   const plan = JSON.parse(read('reports/handoff.json'))
@@ -310,5 +311,6 @@ test('a full review checks actual critical results for the requested scenes on t
   assert.match(read('reports/review.md'), /chromium.*D08.*通过 1.*跳过 1/)
   assert.match(read('reports/review.md'), /webkit.*D33 清除.*通过 1/)
   assert.match(read('reports/review.md'), /webkit.*D33 续看.*通过 1/)
+  assert.match(read('reports/review.md'), /webkit.*D33 跨页补图.*通过 1/)
   assert.match(read('reports/review.md'), /核验输入 /)
 })

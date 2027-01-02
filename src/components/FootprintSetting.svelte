@@ -1,11 +1,15 @@
 <script lang="ts">
   import { tick } from 'svelte'
   import Chevron from '~icons/mdi/chevron-down'
-  import Eye from '~icons/mdi/eye-outline'
   import { footprints } from '@store/footprints.svelte'
   import { showToast } from '@store/toast.svelte'
   import SegmentedChoice from './SegmentedChoice.svelte'
 
+  const modes = [
+    { value: 'seen', label: '标记刷过' },
+    { value: 'unseen', label: '标记未刷过' },
+    { value: 'off', label: '不显示' }
+  ] as const
   const periods = [7, 30, 90] as const
   type Days = typeof periods[number]
   type Confirmation = { days: Days } | { subreddit?: string }
@@ -86,25 +90,44 @@
   }
 </script>
 
+{#snippet marker(partial = false)}
+  <span class="sample" role="img" aria-label={partial ? '空心圆点' : '实心圆点'}>
+    <span class="rm-footprint-dot" class:partial></span>
+  </span>
+{/snippet}
+
 <section aria-labelledby="footprints-heading">
   <h2 id="footprints-heading">浏览足迹</h2>
   <p id="record-note">{footprints.configured && !footprints.recording
     ? '记录已暂停，已有足迹会保留至到期。'
-    : '开启后，快速滑过也算浏览。仅在此浏览器保存版块、图片标识和时间。'}</p>
+    : '图片滑过就算，视频播出画面才算。仅在此浏览器保存版块、媒体和图集标识及时间。'}</p>
   <div class="options">
     <button type="button" class="rm-plain toggle" role="switch" aria-checked={footprints.recording}
       aria-describedby="record-note" onclick={() => footprints.setRecording(!footprints.recording)}>
       记录浏览足迹 <i></i>
     </button>
-    {#if footprints.configured}
-      <button type="button" class="rm-plain toggle" role="switch" aria-checked={footprints.show}
-        aria-describedby="show-note" onclick={() => footprints.setShow(!footprints.show)}>
-        显示已浏览标记 <i></i>
-      </button>
-    {/if}
   </div>
   {#if footprints.configured}
-    <p class="mark" id="show-note"><Eye aria-hidden="true" />再次进入或刷新时，标记刷过的图片。</p>
+    <div class="modes">
+      <div class="row">
+        <h3>标记方式</h3>
+        <small>重进版块或刷新时更新</small>
+      </div>
+      <SegmentedChoice label="足迹标记方式" options={modes} value={footprints.mode} onchange={footprints.setMode} />
+      <p id="show-note" aria-live="polite" aria-atomic="true">
+        {#if footprints.mode === 'seen'}
+          <span class="hint">{@render marker()}刷过单图或整组，播过视频</span>
+          <span class="hint">{@render marker(true)}只刷过图集中的部分图片</span>
+        {:else if footprints.mode === 'unseen'}
+          <span class="hint">
+            {@render marker()}
+            <span>只标记没有足迹的卡片<br />整个版块无足迹时不标记</span>
+          </span>
+        {:else}
+          隐藏圆点和上次续看位置。<br />{footprints.recording ? '仍会记录浏览足迹。' : '本次选图仍可续看。'}
+        {/if}
+      </p>
+    </div>
     <div class="row">
       <h3>保留时间</h3>
       <button type="button" class="rm-plain manage" bind:this={manage} aria-expanded={expanded}
@@ -150,7 +173,7 @@
       <p id="footprints-warning">所有版块中超过 {pending.days} 天的浏览足迹都会被清除，无法恢复。</p>
     {:else}
       <h3 id="footprints-question">清除{scope}？</h3>
-      <p id="footprints-warning">清除后无法恢复。最近浏览的版块和搜索记录会保留。</p>
+      <p id="footprints-warning">图集续看位置也会清除，无法恢复。最近浏览的版块和搜索记录会保留。</p>
       {#if clearError}<p role="alert">清除失败，请重试。</p>{/if}
     {/if}
     <div class="row">
@@ -203,9 +226,26 @@
     .toggle i { outline: 1px solid ButtonText; }
     .toggle[aria-checked] i::before { forced-color-adjust: none; background: ButtonText; }
   }
-  .mark, .manage { display: flex; gap: var(--space-xs); align-items: center; }
-  .mark { margin-block: var(--space-s) 0; align-items: start; }
-  .mark :global(svg), .manage :global(svg) { flex: none; width: var(--icon-small); height: var(--icon-small); }
+  .modes { container-type: inline-size; margin-top: 1rem; }
+  .modes .row { margin-bottom: var(--space-s); flex-wrap: wrap; }
+  .modes :global(.segmented button) {
+    font-size: min(0.92rem, 5.7cqi);
+    padding-inline: 0;
+  }
+  #show-note { margin: var(--space-s) 0 var(--space-xs); min-height: 3em; }
+  .hint { display: flex; align-items: start; gap: var(--space-s); }
+  .sample {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 14px;
+    height: 14px;
+    margin-top: calc(0.75em - 7px);
+    border-radius: 3px;
+    background: rgb(0 0 0 / 64%);
+  }
+  .manage { display: flex; gap: var(--space-xs); align-items: center; }
+  .manage :global(svg) { flex: none; width: var(--icon-small); height: var(--icon-small); }
   .manage, .list button { padding: 0 var(--space-s); border-radius: 999px; font-size: var(--text-note); }
   .manage { margin-right: calc(-1 * var(--space-s)); }
   .manage[aria-expanded=true] :global(svg) { rotate: 180deg; }

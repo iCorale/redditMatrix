@@ -1,12 +1,13 @@
 import { cardsBetween, type Dimensions, type Layout, type Placement } from '../photo/window'
 import type { Post } from './model'
+import type { FootprintHistory } from '@store/footprints.svelte'
 
 export type GridPosition = {
   sizes: ReadonlyMap<number, Dimensions>
   expanded?: boolean
   opened?: ReadonlyMap<string, string>
   recent?: readonly string[]
-  footprints?: { revision: string | number; ids: Promise<ReadonlySet<string> | undefined> }
+  footprints?: { revision: string | number; history: Promise<FootprintHistory | undefined> }
   y: number
   anchor?: string
   anchorIndex?: number

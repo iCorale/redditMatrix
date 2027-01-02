@@ -1,8 +1,23 @@
 // Compound keys scope a media ID to its community and allow a visit to read
 // only that community's IDs. Neither URLs nor image bytes belong in the store.
-export type Footprint = { subreddit: string; id: string; at: number }
+type Sighting = { subreddit: string; id: string; at: number }
+type HistoryRow = Sighting & { since: number; gallery?: string }
+
+// A photo needs its first sighting. A position needs the previous distinct
+// selection instead, so A → B → A followed by a concurrent replay stays on A.
+// A checkpoint and the original batch can deliver the exact same timestamp.
+function includeTime(row: HistoryRow, at: number) {
+  if (at === row.at) return
+  if (!row.gallery) row.since = Math.min(row.since, at)
+  else if (at > row.at) row.since = row.at
+  else if (row.since === row.at || at > row.since) row.since = at
+  row.at = Math.max(row.at, at)
+}
+
+export type Footprint = Sighting & { resume?: { gallery: string; at: number } }
 export type FootprintQuery = {
   read?: string // an empty name lists all keys for settings
+  resumes?: Map<string, string>
   clear?: string // an empty name clears every community
   until: number
   days: number
@@ -12,35 +27,56 @@ export type FootprintQuery = {
 export const MAX_PHOTOS = 50_000
 const DAY = 86_400_000
 
-function openStore(name: string, create: (db: IDBDatabase) => void) {
+function openStore(name: string, version: number, create: (db: IDBDatabase) => void) {
   let opening: Promise<IDBDatabase> | undefined
-  return () => opening ??= new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open(name, 1)
-    request.onupgradeneeded = () => create(request.result)
-    request.onerror = () => reject(request.error)
-    request.onsuccess = () => {
-      const db = request.result
-      db.onversionchange = db.onclose = () => {
-        db.close()
-        opening = undefined
+  return async () => {
+    if (opening) return opening
+    const request = indexedDB.open(name, version)
+    return opening = new Promise<IDBDatabase>((resolve, reject) => {
+      let blocked = false
+      // An upgrade cannot be cancelled. Until it unblocks, fail retries
+      // immediately instead of queueing opens that may never get an event.
+      request.onblocked = () => {
+        blocked = true
+        reject(new Error('请关闭旧版页面后重试'))
       }
-      resolve(db)
-    }
-  }).catch(error => {
-    opening = undefined
-    throw error
-  })
+      request.onupgradeneeded = () => {
+        if (blocked) opening = undefined
+        create(request.result)
+      }
+      request.onerror = () => {
+        opening = undefined
+        reject(request.error)
+      }
+      request.onsuccess = () => {
+        const db = request.result
+        if (blocked) return db.close()
+        const close = () => {
+          db.close()
+          opening = undefined
+        }
+        db.onversionchange = db.onclose = close
+        resolve(db)
+      }
+    })
+  }
 }
 
-const database = openStore('redditMatrix:footprints', db => {
-  const photos = db.createObjectStore('photos', { keyPath: ['subreddit', 'id'] })
-  photos.createIndex('at', 'at')
-  db.createObjectStore('cleared').createIndex('time', 'at')
+const database = openStore('redditMatrix:footprints', 2, db => {
+  if (!db.objectStoreNames.contains('photos')) {
+    const photos = db.createObjectStore('photos', { keyPath: ['subreddit', 'id'] })
+    photos.createIndex('at', 'at')
+    db.createObjectStore('cleared').createIndex('time', 'at')
+  }
+  // v1 has no knowledge of which member was actually opened. Leave its
+  // footprints intact and start with no inferred positions.
+  const resumes = db.createObjectStore('resumes', { keyPath: ['subreddit', 'id'] })
+  resumes.createIndex('at', 'at')
 })
 
 // WebKit can discard a queued transaction at reload if the visit's initial
 // read is still running. Keep these small writes independent of that database.
-const queue = openStore('redditMatrix:footprintFrames', db => {
+const queue = openStore('redditMatrix:footprintFrames', 1, db => {
   db.createObjectStore('frames', { keyPath: 'serial', autoIncrement: true })
 })
 
@@ -114,7 +150,10 @@ export async function updateFootprints(batch: Footprint[], query: FootprintQuery
   const db = await database()
   return new Promise<[string, string][]>((resolve, reject) => {
     const legacy = db.objectStoreNames.contains('outbox')
-    const tx = db.transaction(legacy ? ['photos', 'cleared', 'outbox'] : ['photos', 'cleared'], 'readwrite')
+    const stores = ['photos', 'cleared', 'resumes']
+    if (legacy) stores.push('outbox')
+    const tx = db.transaction(stores, 'readwrite')
+    const resumes = tx.objectStore('resumes')
     const photos = tx.objectStore('photos')
     const cleared = tx.objectStore('cleared')
     const dates = photos.index('at')
@@ -128,6 +167,21 @@ export async function updateFootprints(batch: Footprint[], query: FootprintQuery
       const read = photos.getAllKeys(query.read ? range(query.read) : null)
       read.onsuccess = () => { keys = read.result as [string, string][] }
       if (!query.read) return
+      const selected = query.resumes
+      if (selected) {
+        const positions = resumes.getAll(range(query.read))
+        positions.onsuccess = () => {
+          // A peer may have opened another member or revisited the same one
+          // while we waited. Resolve each album as of this visit's cutoff.
+          const latest = new Map<string, number>()
+          for (const row of positions.result as HistoryRow[]) {
+            const at = row.at <= query.until ? row.at : row.since
+            if (!row.gallery || at > query.until || at <= (latest.get(row.gallery) ?? cutoff)) continue
+            latest.set(row.gallery, at)
+            selected.set(row.gallery, row.id)
+          }
+        }
+      }
       // Usually empty. Only deserialize photos that a peer could have merged
       // after this visit started, keeping older photos that were just revisited.
       const late = dates.getAll(IDBKeyRange.lowerBound(query.until, true))
@@ -148,7 +202,12 @@ export async function updateFootprints(batch: Footprint[], query: FootprintQuery
         if (excess <= 0) return finish()
         const oldest = dates.getAllKeys(null, excess)
         oldest.onsuccess = () => {
-          for (const key of oldest.result) photos.delete(key)
+          // Positions are secondary metadata. Evict them with their target
+          // image without consuming the media budget or changing its order.
+          for (const key of oldest.result) {
+            photos.delete(key)
+            resumes.delete(key)
+          }
           finish()
         }
       }
@@ -159,19 +218,21 @@ export async function updateFootprints(batch: Footprint[], query: FootprintQuery
     const horizon = query.until - DAY
     const floor = cleared.get('')
     const expiredRange = IDBKeyRange.upperBound(cutoff)
-    function expire() {
-      const expired = dates.getAllKeys(expiredRange, 512)
+    function expire(store: IDBObjectStore) {
+      const expired = store.index('at').getAllKeys(expiredRange, 512)
       expired.onsuccess = () => {
-        for (const key of expired.result) photos.delete(key)
-        if (expired.result.length === 512) expire()
+        for (const key of expired.result) store.delete(key)
+        if (expired.result.length === 512) expire(store)
+        else if (store === photos) expire(resumes)
         else merge()
       }
     }
 
     const latest = dates.getKey(IDBKeyRange.lowerBound(cutoff, true))
     latest.onsuccess = () => {
-      if (latest.result !== undefined) return expire()
+      if (latest.result !== undefined) return expire(photos)
       photos.clear()
+      resumes.clear()
       merge()
     }
 
@@ -186,32 +247,44 @@ export async function updateFootprints(batch: Footprint[], query: FootprintQuery
     }
 
     function reconcile(staged: Footprint[][]) {
-      const changes = new Map<string, Footprint & { since: number }>()
+      const changes = new Map<string, HistoryRow>()
+      const selected = new Map<string, HistoryRow>()
+      function observe(target: Map<string, HistoryRow>, key: string, sighting: Sighting, at: number, gallery?: string) {
+        const previous = target.get(key)
+        if (previous) return includeTime(previous, at)
+        const row: HistoryRow = { subreddit: sighting.subreddit, id: sighting.id, at, since: at }
+        if (gallery) row.gallery = gallery
+        target.set(key, row)
+      }
       for (const rows of [...staged, batch]) {
         for (const row of rows) {
           if (row.at <= cutoff || (rows === batch && row.at <= horizon)) continue
           const key = row.subreddit + '/' + row.id
-          const previous = changes.get(key)
-          if (previous) {
-            previous.since = Math.min(previous.since, row.at)
-            previous.at = Math.max(previous.at, row.at)
-          } else changes.set(key, { ...row, since: row.at })
+          observe(changes, key, row, row.at)
+          if (row.resume && row.resume.at > cutoff) {
+            observe(selected, key, row, row.resume.at, row.resume.gallery)
+          }
         }
       }
       const limits = new Map<string, IDBRequest>()
-      for (const row of changes.values()) {
+      function mergeRow(store: IDBObjectStore, row: HistoryRow) {
         if (!limits.has(row.subreddit)) limits.set(row.subreddit, cleared.get(fence(row.subreddit)))
-        const existing = photos.get([row.subreddit, row.id])
+        const existing = store.get([row.subreddit, row.id])
         existing.onsuccess = () => {
           const removed = Math.max(floor.result?.at ?? floor.result?.before ?? 0, limits.get(row.subreddit)?.result?.at ?? 0)
           if (row.at <= removed) return
           const prior = existing.result
-          const start = row.since <= removed ? row.at : row.since
-          const since = Math.max(cutoff, Math.min(start, prior?.since ?? prior?.at ?? start))
-          const at = Math.max(row.at, prior?.at ?? 0)
-          if (!prior || prior.at !== at || prior.since !== since) photos.put({ ...row, since, at })
+          if (row.since <= removed) row.since = row.at
+          if (prior) {
+            includeTime(row, prior.at)
+            if (prior.since !== undefined) includeTime(row, prior.since)
+          }
+          row.since = Math.max(cutoff, row.since)
+          if (!prior || prior.at !== row.at || prior.since !== row.since) store.put(row)
         }
       }
+      for (const row of changes.values()) mergeRow(photos, row)
+      for (const row of selected.values()) mergeRow(resumes, row)
 
       // Wait until the callbacks above have appended their writes before
       // clearing records or checking capacity.
@@ -227,12 +300,14 @@ export async function updateFootprints(batch: Footprint[], query: FootprintQuery
         const before = Math.max(current, query.expiredBefore, old.result.length ? horizon : 0)
         if (query.clear === '') {
           photos.clear()
+          resumes.clear()
           cleared.clear()
           cleared.put({ before: Math.max(before, query.until) }, '')
         } else {
           if (before > current) cleared.put({ before }, '')
           if (query.clear) {
             photos.delete(range(query.clear))
+            resumes.delete(range(query.clear))
             cleared.put({ at: query.until }, fence(query.clear))
           }
         }

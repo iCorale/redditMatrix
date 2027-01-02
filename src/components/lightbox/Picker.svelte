@@ -2,7 +2,6 @@
   import { onMount } from 'svelte'
   import Close from '~icons/mdi/close'
   import Check from '~icons/mdi/check'
-  import Eye from '~icons/mdi/eye-outline'
   import { guardMediaTouch } from '@utils/actions'
   import type { PostIndex } from '@utils/viewer/posts'
   import { recentIndices } from '@utils/viewer/recent'
@@ -16,11 +15,12 @@
     mode: 'album' | 'recent'
     recent: readonly string[]
     seen?: ReadonlySet<string>
+    inverse: boolean
     onchoose: (id: string) => void
     onclose: () => void
   }
 
-  let { catalog, currentIndex, offset, mode, recent, seen, onchoose, onclose }: Props = $props()
+  let { catalog, currentIndex, offset, mode, recent, seen, inverse, onchoose, onclose }: Props = $props()
   const seenId = $props.id()
   const album = $derived(mode === 'album')
   const heading = $derived(album ? '图集速览' : '本次回看')
@@ -59,7 +59,7 @@
 <svelte:document onvisibilitychange={visibility} />
 
 <MeasureDialog label={heading} {onclose}>
-  <span hidden id={seenId}>刷过</span>
+  <span hidden id={seenId}>{inverse ? '未刷过' : '刷过'}</span>
   <header>
     <h2>{heading}</h2>
     <span>{indices.length} 张{#if count} · 刷过 {count} 张{/if}</span>
@@ -69,19 +69,20 @@
     {#each indices as index, i (catalog.media[index].id)}
       {@const item = catalog.media[index]}
       {@const selected = index === currentIndex}
-      {@const marked = album && seen?.has(item.id)}
+      {@const visited = album && seen?.has(item.id)}
+      {@const marked = album && seen?.size && (inverse ? !visited : visited)}
       {@const post = offset + catalog.postOf[index] + 1}
       {@const position = !album && catalog.gallery(index)}
       {@const label = album ? `第 ${i + 1} 张` : `第 ${post} 帖` + (position ? `，第 ${position.at} 张` : '')}
       <button
         type="button" class="tile" aria-current={selected ? 'true' : undefined}
-        data-seen={marked || undefined} aria-describedby={marked ? seenId : undefined}
+        data-seen={visited || undefined} aria-describedby={marked ? seenId : undefined}
         aria-label={label} title={item.title || label}
         onkeydown={event => move(event, i)} onclick={() => onchoose(item.id)}
       >
         <canvas width="0" height="0" aria-hidden="true" use:draw={item.fullUrl ?? item.url}></canvas>
         <span class="number" aria-hidden="true">
-          {#if marked}<Eye />{/if}{album ? i + 1 : post}{position ? ' · ' + position.at : ''}
+          {#if marked}<span class="rm-footprint-dot"></span>{/if}{album ? i + 1 : post}{position ? ' · ' + position.at : ''}
         </span>
         {#if selected}<span class="selected" aria-hidden="true"><Check /></span>{/if}
       </button>
@@ -173,7 +174,6 @@
     display: inline-flex;
     gap: 0.2rem;
     align-items: center;
-    :global(svg) { width: 1em; height: 1em; }
     inset-block-end: var(--space-xs);
     inset-inline-start: var(--space-xs);
     padding: 0.125rem 0.4rem;

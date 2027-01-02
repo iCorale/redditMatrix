@@ -90,6 +90,7 @@
   const hasFirstFrame = $derived(firstFrameId === current.id)
   export const status = {
     get hasFirstFrame() { return hasFirstFrame },
+    get playing() { return playing && !paused && hasFirstFrame && !timelineActive && !videoError },
     get paused() { return paused },
     get decoded() { return decodedId === current.id },
     get playback() { return playback },
@@ -103,6 +104,7 @@
     get failed() { return videoError }
   }
 
+  let playing = $state(false)
   let paused = $state(true)
   let started = $state(false)
   let currentTime = $state(0)
@@ -511,7 +513,7 @@
     draggingTimeline = false
     followTarget = null
     currentTime = duration = 0
-    blocked = started = starved = false
+    playing = blocked = started = starved = false
     wantsPlay = true
     failedId = metadataId = decodedId = firstFrameId = prompt = undefined
     paused = true
@@ -565,7 +567,12 @@
       }
     }
     const media = playback = observeMedia(node, events.signal)
-    media.subscribe(() => { starved = media.since !== undefined }, events.signal)
+    media.subscribe(event => {
+      starved = media.since !== undefined
+      // A reused surface can already be moving when it becomes current.
+      // A frame held during buffering is no longer evidence of playback.
+      playing = media.playing && !starved && (media.moving || (media.running && (event === 'playing' || playing)))
+    }, events.signal)
     applySound(node)
     speed.set(node, rate)
     meter = measure?.bind(id, node, media, retry || !mounted ? 'current' : selection?.origin ?? 'new',

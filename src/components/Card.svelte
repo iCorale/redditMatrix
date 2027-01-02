@@ -1,6 +1,5 @@
 <script lang="ts">
   import Images from '~icons/mdi/image-multiple-outline'
-  import Eye from '~icons/mdi/eye-outline'
   import type { WatchPhoto } from './footprintVisit.svelte'
   import { releaseImage } from '@utils/actions'
   import { getRedgifsMedia, peekRedgifsMedia, redgifsSlug, sharpCover } from '@utils/api'
@@ -14,7 +13,7 @@
     title: string
     url: string
     mediaId: string
-    seen?: { label: string; text?: string }
+    mark?: { label: string; partial?: boolean }
     watch?: WatchPhoto
     embedUrl?: string
     isEmbed?: boolean
@@ -28,7 +27,7 @@
   }
 
   let {
-    gallerySize, resumeAt, title, mediaId, seen, watch, url, embedUrl = '', isEmbed = false, priority = 0, rank = 0,
+    gallerySize, resumeAt, title, mediaId, mark, watch, url, embedUrl = '', isEmbed = false, priority = 0, rank = 0,
     targetWidth = 0, panorama = false, onmeasure, onview
   }: Props = $props()
   const badgeId = $props.id()
@@ -111,35 +110,36 @@
   const pending = $derived(active && !loaded && !failedImage && !missingPoster && photo?.kind !== 'error')
 </script>
 
-<section class:pressing={pressedPointer !== undefined}>
-  {#if gallerySize || (seen && !isEmbed)}
-    <div class="badges" aria-hidden="true">
-      {#if gallerySize}
-        <div id={badgeId} class="gallery-badge rm-glass rm-badge" class:resume={resumeAt}>
-          <Images />{resumeAt ? `续看 ${resumeAt}/${gallerySize}` : gallerySize}
-        </div>
-      {/if}
-      {#if seen && !isEmbed}
-        <span class="footprint rm-glass rm-badge" title={seen.label}>
-          <Eye />{#if seen.text}<span>{seen.text}</span>{/if}
-        </span>
-        <span hidden id={seenId}>{seen.label}</span>
-      {/if}
-    </div>
+{#snippet dot()}
+  {#if mark}
+    <span class="footprint rm-footprint-dot" class:partial={mark.partial} title={mark.label} aria-hidden="true"></span>
   {/if}
-  {#if isEmbed}
-    <div class="play-badge rm-glass rm-badge">
+{/snippet}
+
+<section class:pressing={pressedPointer !== undefined}>
+  {#if gallerySize}
+    <div class="badges" aria-hidden="true">
+      <div id={badgeId} class="gallery-badge rm-glass rm-badge" class:resume={resumeAt} title={mark?.label}>
+        <Images />{resumeAt ? `续看 ${resumeAt}/${gallerySize}` : gallerySize}{#if !resumeAt}{@render dot()}{/if}
+      </div>
+    </div>
+  {:else if isEmbed}
+    <div class="play-badge rm-glass rm-badge" class:marked={mark} aria-hidden="true">
       <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
         <path d="M8 5.14v14l11-7-11-7z" />
       </svg>
+      {@render dot()}
     </div>
+  {:else}
+    {@render dot()}
   {/if}
+  {#if mark}<span id={seenId} hidden>{mark.label}</span>{/if}
   <div
     class="img"
     role="button"
     tabindex="0"
     aria-label={gallerySize ? `${title || '图集'}，共 ${gallerySize} 张` : title || '查看图片'}
-    aria-describedby={[resumeAt && badgeId, seen && seenId].filter(Boolean).join(' ') || undefined}
+    aria-describedby={[resumeAt && badgeId, mark && seenId].filter(Boolean).join(' ') || undefined}
     {@attach watch && loaded && displayUrl && !failedImage && !isEmbed ? node => watch?.(node, mediaId) : undefined}
     class:onscreen={priority >= PHOTO_PRIORITY.visible}
     class:pending
@@ -229,38 +229,27 @@
     align-items: center;
     gap: 0.25rem;
   }
-  .gallery-badge, .footprint {
+  section > .footprint {
+    z-index: 3;
+    place-self: start;
+    margin: 9px;
+  }
+  .gallery-badge {
     display: flex;
     align-items: center;
-    margin-block: min(0.55rem, 4cqi);
+    margin: min(0.55rem, 4cqi);
     font: 600 0.82rem/1 var(--font-sans);
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
-    :global(svg) { width: 1rem; height: 1rem; }
-  }
-  .gallery-badge {
-    margin-inline-start: min(0.55rem, 4cqi);
     gap: 0.3rem;
     padding: 0.28rem 0.5rem;
     border-radius: 0.6rem;
-  }
-  .footprint {
-    margin-inline: auto min(0.55rem, 4cqi);
-    gap: 0.25rem;
-    border-radius: 99px;
-    padding: 0.28rem;
-    span { margin-inline-end: 0.18rem; }
-  }
-  @container (width < 13.5rem) {
-    .footprint span { display: none; }
-  }
-  @container (width < 10rem) {
-    .gallery-badge {
+    :global(svg) { width: 1rem; height: 1rem; }
+    @container (width < 10rem) {
       padding-inline: 0.35rem;
       font-size: min(0.82rem, 10cqi);
       &.resume :global(svg) { display: none; }
     }
-    .footprint :global(svg) { width: min(1rem, 12cqi); height: min(1rem, 12cqi); }
   }
   div.play-badge {
     justify-self: start;
@@ -274,6 +263,12 @@
     align-items: center;
     justify-content: center;
     pointer-events: none;
+    &.marked {
+      gap: 0.25rem;
+      width: auto;
+      padding-inline: 0.38rem 0.58rem;
+      border-radius: 999px;
+    }
     svg {
       width: 0.85rem;
       height: 0.85rem;

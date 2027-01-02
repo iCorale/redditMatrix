@@ -800,13 +800,16 @@ test('[A1 A8] footprint clearing in another tab supersedes buffered writes only 
     const store = window.FootprintsTest.footprints
     const later = window.setTimeout
     window.setTimeout = (fn, ms, ...args) => later(fn, ms === 150 ? 60000 : ms, ...args)
-    store.record('space', 'delayed')
-    store.record('nature', 'safe')
+    store.record('space', 'delayed', 't3_x')
+    store.record('nature', 'safe', 't3_x')
   })
   await page.evaluate(() => window.FootprintsTest.footprints.clear('space'))
   await peer.waitForFunction(() => window.FootprintsTest.footprints.revision('space') > 0)
   const counts = () => peer.evaluate(() => window.FootprintsTest.footprints.stats())
+  const positions = name => peer.evaluate(async sub => [...(await window.FootprintsTest.footprints.visit(sub)).resumes], name)
   assert.deepEqual(await counts(), [{ subreddit: 'nature', count: 1 }])
+  assert.deepEqual(await positions('space'), [])
+  assert.deepEqual(await positions('nature'), [['t3_x', 'safe']])
   await peer.evaluate(() => window.FootprintsTest.footprints.record('nature', 'transient'))
   await page.evaluate(async () => {
     const store = window.FootprintsTest.footprints
@@ -816,6 +819,7 @@ test('[A1 A8] footprint clearing in another tab supersedes buffered writes only 
   await peer.waitForFunction(() => !window.FootprintsTest.footprints.recording)
   await peer.evaluate(() => window.FootprintsTest.footprints.record('nature', 'disabled'))
   assert.deepEqual(await counts(), [])
+  assert.deepEqual(await positions('nature'), [])
 })
 
 test('[A1 A8] footprint storage errors remain recoverable and never masquerade as a successful clear', async t => {
@@ -864,7 +868,7 @@ test('[A1 A8] footprint checkpoint survives an immediate reload but cannot reapp
     const store = window.FootprintsTest.footprints
     store.setRecording(true)
     await store.snapshot('space')
-    store.record('space', 'firstimage')
+    store.record('space', 'firstimage', 't3_gallery')
   })
   await attachFootprintStore(page)
   assert.deepEqual(await page.evaluate(async () => [...await window.FootprintsTest.footprints.snapshot('space')]), ['firstimage'])
@@ -873,7 +877,7 @@ test('[A1 A8] footprint checkpoint survives an immediate reload but cannot reapp
   await page.evaluate(() => {
     const later = window.setTimeout
     window.setTimeout = (fn, ms, ...args) => later(fn, ms === 150 ? 60000 : ms, ...args)
-    window.FootprintsTest.footprints.record('space', 'latestimage')
+    window.FootprintsTest.footprints.record('space', 'latestimage', 't3_gallery')
   })
   await peer.evaluate(() => window.FootprintsTest.footprints.clear('space'))
   await page.close()
@@ -890,7 +894,7 @@ test('[A1 A8] footprint checkpoint survives an immediate reload but cannot reapp
     }
   }), database)
   for (const name of ['redditMatrix:footprints', 'redditMatrix:footprintFrames']) {
-    assert.doesNotMatch(await contents(name), /space|firstimage|latestimage/)
+    assert.doesNotMatch(await contents(name), /space|firstimage|latestimage|t3_gallery/)
   }
 })
 
@@ -916,6 +920,26 @@ test('[A1 A8] footprint retention cannot revive observations that expired while 
   assert.deepEqual(result, ['second'])
 })
 
+async function delayFootprintRead(page, visit = false) {
+  await attachFootprintStore(page)
+  await page.evaluate(includePositions => {
+    const open = IDBFactory.prototype.open
+    IDBFactory.prototype.open = function (...args) {
+      const request = open.apply(this, args)
+      if (args[0] === 'redditMatrix:footprints') {
+        request.addEventListener('success', event => {
+          event.stopImmediatePropagation()
+          window.releaseRead = () => request.onsuccess(event)
+        })
+      }
+      return request
+    }
+    const store = window.FootprintsTest.footprints
+    window.initial = includePositions ? store.visit('space') : store.snapshot('space')
+  }, visit)
+  await page.waitForFunction(() => !!window.releaseRead)
+}
+
 test('[A1 A2 A8] footprint snapshots stay fixed when another tab merges observations during a slow open', async t => {
   const { page } = await fixture(t)
   const peer = await page.context().newPage()
@@ -935,22 +959,7 @@ test('[A1 A2 A8] footprint snapshots stay fixed when another tab merges observat
     store.record('space', 'expired')
     Date.now = now
   })
-  await attachFootprintStore(page)
-  await page.evaluate(() => {
-    const open = IDBFactory.prototype.open
-    IDBFactory.prototype.open = function (...args) {
-      const request = open.apply(this, args)
-      if (args[0] === 'redditMatrix:footprints') {
-        request.addEventListener('success', event => {
-          event.stopImmediatePropagation()
-          window.releaseRead = () => request.onsuccess(event)
-        })
-      }
-      return request
-    }
-    window.initial = window.FootprintsTest.footprints.snapshot('space')
-  })
-  await page.waitForFunction(() => !!window.releaseRead)
+  await delayFootprintRead(page)
   await page.evaluate(() => {
     const store = window.FootprintsTest.footprints
     store.record('space', 'prior')
@@ -971,4 +980,189 @@ test('[A1 A2 A8] footprint snapshots stay fixed when another tab merges observat
     return { before, after }
   })
   assert.deepEqual(result, { before: ['prior', 'staged'], after: ['later', 'prior', 'staged'] })
+})
+
+test('[A2 A4 A8] gallery positions stay fixed when a peer opens or revisits a member during a slow read', async t => {
+  const { page } = await fixture(t)
+  const peer = await page.context().newPage()
+  await attachFootprintStore(peer)
+  await peer.evaluate(async () => {
+    const store = window.FootprintsTest.footprints
+    store.setRecording(true)
+    store.record('space', 'one', 't3_g')
+    store.record('space', 'first', 't3_h')
+    await store.stats()
+    store.record('space', 'second', 't3_h')
+    store.record('space', 'first', 't3_h')
+    await store.stats()
+  })
+  await delayFootprintRead(page, true)
+  await peer.evaluate(async () => {
+    const store = window.FootprintsTest.footprints
+    store.record('space', 'two', 't3_g')
+    store.record('space', 'first', 't3_h')
+    await store.stats()
+  })
+  const results = await page.evaluate(async () => {
+    window.releaseRead()
+    const read = async visit => {
+      const { ids, resumes } = await visit
+      return [[...ids].sort(), [...resumes].sort()]
+    }
+    return [await read(window.initial), await read(window.FootprintsTest.footprints.visit('space'))]
+  })
+  assert.deepEqual(results, [
+    [['first', 'one', 'second'], [['t3_g', 'one'], ['t3_h', 'first']]],
+    [['first', 'one', 'second', 'two'], [['t3_g', 'two'], ['t3_h', 'first']]]
+  ])
+})
+
+for (const scope of ['space', undefined]) {
+  test('[A1 A8] footprint clear rejects same-tick buffered writes in ' + (scope || 'all boards'), async t => {
+    const { page } = await fixture(t)
+    const peer = await page.context().newPage()
+    await attachFootprintStore(page)
+    await page.evaluate(() => window.FootprintsTest.footprints.setRecording(true))
+    await attachFootprintStore(peer)
+    const tick = Date.now()
+    await peer.evaluate(now => {
+      Date.now = () => now
+      const later = window.setTimeout
+      window.setTimeout = (fn, ms, ...args) => later(fn, ms === 150 ? 60000 : ms, ...args)
+      const store = window.FootprintsTest.footprints
+      store.record('space', 'first')
+      store.record('space', 'second', 't3_g')
+    }, tick)
+    await page.evaluate(async ([now, board]) => {
+      Date.now = () => now
+      const store = window.FootprintsTest.footprints
+      await store.clear(board)
+      store.record('space', 'after', 't3_h')
+      await store.stats()
+    }, [tick, scope])
+    await peer.waitForFunction(() => window.FootprintsTest.footprints.revision('space') > 0)
+    const result = await peer.evaluate(async now => {
+      Date.now = () => now + 1000
+      const { ids, resumes } = await window.FootprintsTest.footprints.visit('space')
+      return [[...ids], [...resumes]]
+    }, tick)
+    assert.deepEqual(result, [['after'], [['t3_h', 'after']]])
+  })
+}
+
+test('[A1 A8] footprint modes preserve legacy visibility, opt-in and cross-tab changes', async t => {
+  const { page } = await fixture(t)
+  await attachFootprintStore(page)
+  const peer = await page.context().newPage()
+  await attachFootprintStore(peer)
+  const state = tab => tab.evaluate(() => {
+    const store = window.FootprintsTest.footprints
+    return [store.configured, store.recording, store.show, store.mode]
+  })
+  assert.deepEqual(await state(page), [false, false, false, 'off'])
+  await page.evaluate(() => window.FootprintsTest.footprints.setRecording(true))
+  assert.deepEqual(await state(page), [true, true, true, 'seen'])
+  await page.evaluate(() => window.FootprintsTest.footprints.setMode('unseen'))
+  await peer.waitForFunction(() => window.FootprintsTest.footprints.mode === 'unseen')
+  await attachFootprintStore(page)
+  assert.deepEqual(await state(page), [true, true, true, 'unseen'])
+  await peer.evaluate(() => localStorage.setItem('redditMatrix:footprints:show', '0'))
+  await page.waitForFunction(() => !window.FootprintsTest.footprints.show)
+  assert.deepEqual(await state(page), [true, true, false, 'off'])
+  await peer.evaluate(() => localStorage.setItem('redditMatrix:footprints:show', '1'))
+  await page.waitForFunction(() => window.FootprintsTest.footprints.mode === 'seen')
+  assert.deepEqual(await state(page), [true, true, true, 'seen'])
+})
+
+function legacyFootprints(page, keepOpen = false) {
+  return page.evaluate(block => new Promise((resolve, reject) => {
+    const req = indexedDB.open('redditMatrix:footprints', 1)
+    req.onerror = () => reject(req.error)
+    req.onupgradeneeded = () => {
+      const db = req.result
+      const photos = db.createObjectStore('photos', { keyPath: ['subreddit', 'id'] })
+      photos.createIndex('at', 'at')
+      db.createObjectStore('cleared').createIndex('time', 'at')
+      photos.put({ subreddit: 'space', id: 't3_g_one', at: Date.now() })
+    }
+    req.onsuccess = () => {
+      if (block) window.previousVersion = req.result
+      else req.result.close()
+      resolve()
+    }
+  }), keepOpen)
+}
+
+test('[A1 A8] footprint migration reports a blocked old connection and recovers on retry', async t => {
+  const { page } = await fixture(t)
+  await attachFootprintStore(page)
+  await legacyFootprints(page, true)
+  const results = await page.evaluate(async () => {
+    const store = window.FootprintsTest.footprints
+    store.setRecording(true)
+    const check = () => store.visit('space').then(() => false, () => !!store.error)
+    const blocked = await check()
+    const retryBlocked = await Promise.race([check(), new Promise(resolve => { setTimeout(() => resolve(false), 1000) })])
+    window.previousVersion.close()
+    store.retry()
+    const visit = await store.visit('space')
+    return { blocked, retryBlocked, ids: [...visit.ids], error: store.error }
+  })
+  assert.deepEqual(results, { blocked: true, retryBlocked: true, ids: ['t3_g_one'], error: '' })
+})
+
+test('[A2 A4 A8] gallery positions survive an immediate reload, cover passes and legacy database upgrade', async t => {
+  const { page } = await fixture(t)
+  await attachFootprintStore(page)
+  await legacyFootprints(page)
+  const initial = await page.evaluate(async () => {
+    const store = window.FootprintsTest.footprints
+    store.setRecording(true)
+    const history = await store.visit('Space')
+    store.record('space', 't3_g_one', 't3_g')
+    store.record('space', 't3_g_four', 't3_g')
+    store.record('space', 't3_g_seven', 't3_g')
+    store.record('space', 't3_g_one')
+    return [[...history.ids], [...history.resumes]]
+  })
+  assert.deepEqual(initial, [['t3_g_one'], []])
+  await attachFootprintStore(page)
+  const later = await page.evaluate(async () => {
+    const store = window.FootprintsTest.footprints
+    const read = async () => [...(await store.visit('space')).resumes]
+    const reopened = await read()
+    store.record('space', 't3_g_four')
+    const afterGrid = await read()
+    store.record('space', 't3_g_four', 't3_g')
+    const steppedBack = await read()
+    store.setRecording(false)
+    store.record('space', 't3_g_one', 't3_g')
+    return { reopened, afterGrid, steppedBack, paused: await read(), counts: await store.stats() }
+  })
+  assert.deepEqual(later, {
+    reopened: [['t3_g', 't3_g_seven']], afterGrid: [['t3_g', 't3_g_seven']],
+    steppedBack: [['t3_g', 't3_g_four']], paused: [['t3_g', 't3_g_four']],
+    counts: [{ subreddit: 'space', count: 3 }]
+  })
+})
+
+test('[A1 A4 A8] gallery positions expire independently of a more recent grid pass', async t => {
+  const { page } = await fixture(t)
+  await attachFootprintStore(page)
+  const results = await page.evaluate(async () => {
+    const store = window.FootprintsTest.footprints
+    store.setRecording(true)
+    const now = Date.now()
+    Date.now = () => now - 8 * 86400_000
+    store.record('space', 't3_g_one', 't3_g')
+    await store.stats()
+    Date.now = () => now
+    store.record('space', 't3_g_one')
+    store.record('space', 't3_h_two', 't3_h')
+    store.setDays(7)
+    store.setDays(90)
+    const history = await store.visit('space')
+    return { ids: [...history.ids], resumes: [...history.resumes] }
+  })
+  assert.deepEqual(results, { ids: ['t3_g_one', 't3_h_two'], resumes: [['t3_h', 't3_h_two']] })
 })

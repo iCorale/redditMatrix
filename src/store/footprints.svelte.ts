@@ -1,10 +1,12 @@
 import { checkpointFootprints, MAX_PHOTOS, readFrames, updateFootprints, type Footprint, type FootprintQuery } from './footprintDatabase'
 
+export type FootprintMode = 'seen' | 'unseen' | 'off'
+export type FootprintHistory = { ids: ReadonlySet<string>; resumes: ReadonlyMap<string, string> }
 type Days = 7 | 30 | 90
 const prefix = 'redditMatrix:footprints:'
 const empty = new Set<string>()
 let recording = $state(false)
-let show = $state(false)
+let mode = $state<FootprintMode>('off')
 let configured = $state(false)
 let days = $state<Days>(90)
 let expiredBefore = 0
@@ -21,7 +23,7 @@ function loadOptions() {
     const age = Number(read('days'))
     expiredBefore = Number(read('expiry')) || 0
     recording = record === '1'
-    show = marks === null ? recording : marks === '1'
+    mode = marks === 'unseen' ? 'unseen' : marks === '1' || (marks === null && recording) ? 'seen' : 'off'
     configured = record !== null || marks !== null
     days = age === 7 || age === 30 ? age : 90
     preferenceError = !!unsaved.size
@@ -49,26 +51,44 @@ const frame = new Map<string, Footprint>()
 let timer: ReturnType<typeof setTimeout> | undefined
 let tail = Promise.resolve()
 let queued = 0
+// Local selections can share a clock tick. Clear the entire tick, including
+// fractions from a peer, and start subsequent local observations after it.
+let last = 0
+let afterClear = 0
+function stamp(clearing = false) {
+  const now = Math.max(Date.now(), afterClear)
+  if (clearing) {
+    afterClear = now + 1
+    return now + 0.999
+  }
+  last = Math.floor(last) === now ? Math.min(now + 0.999, last + 0.001) : now
+  return last
+}
+
 const failed = new Map<string, Footprint>()
 
-function key(row: Footprint) { return row.subreddit + '/' + row.id }
+// A later grid observation updates the footprint, never the album position.
+// Carry a prior selection only within its batch, never into a later frame.
+function collect(target: Map<string, Footprint>, row: Footprint) {
+  const name = row.subreddit + '/' + row.id
+  const resume = target.get(name)?.resume
+  target.set(name, !row.resume && resume ? { ...row, resume } : row)
+  if (target.size > MAX_PHOTOS) target.delete(target.keys().next().value!)
+}
 
 // Detach the current batch before yielding. Later scroll frames belong to the
 // next batch, even if the previous visit is still waiting on the database.
-function submit(operation: Pick<FootprintQuery, 'read' | 'clear'> = {}) {
+function submit(operation: Pick<FootprintQuery, 'read' | 'clear' | 'resumes'> = {}) {
   clearTimeout(timer)
   timer = undefined
-  const query = { until: Date.now(), days, expiredBefore, ...operation }
+  const query = { until: stamp(operation.clear !== undefined), days, expiredBefore, ...operation }
   const batch = [...pending.values()]
   pending.clear()
   stageFrame()
   queued++
   const reserved = readFrames().catch(() => undefined)
   const result = tail.then(async () => {
-    for (const row of batch) {
-      failed.set(key(row), row)
-      if (failed.size > MAX_PHOTOS) failed.delete(failed.keys().next().value!)
-    }
+    for (const row of batch) collect(failed, row)
     const frames = await reserved
     if (!frames && query.clear !== undefined) throw new Error('无法清除暂存的浏览足迹')
     const keys = await updateFootprints([...failed.values()], query, frames?.groups ?? [])
@@ -100,16 +120,16 @@ function stageFrame() {
   frame.clear()
 }
 
-function record(subreddit: string, id: string) {
+function record(subreddit: string, id: string, gallery?: string) {
   if (!recording || !id || !subreddit) return
-  const row = { subreddit: subreddit.toLowerCase(), id, at: Date.now() }
+  const row: Footprint = { subreddit: subreddit.toLowerCase(), id, at: stamp() }
+  if (gallery) row.resume = { gallery, at: row.at }
   // Each delivery of visible images may be the last one before a reload.
   // Stage only that group, never replay an older batch after another tab
   // cleared it or expose additions to an earlier, still pending read.
   if (!frame.size) queueMicrotask(stageFrame)
-  frame.set(key(row), row)
-  pending.set(key(row), row)
-  if (pending.size > MAX_PHOTOS) pending.delete(pending.keys().next().value!)
+  collect(frame, row)
+  collect(pending, row)
   timer ??= setTimeout(flush, 150)
 }
 
@@ -142,7 +162,8 @@ document.addEventListener('visibilitychange', () => {
 export const footprints = {
   get configured() { return configured },
   get recording() { return recording },
-  get show() { return show },
+  get show() { return mode !== 'off' },
+  get mode() { return mode },
   get days() { return days },
   get error() {
     return preferenceError ? '浏览足迹设置暂未保存' : databaseError ? '暂时无法读写浏览足迹' : ''
@@ -155,9 +176,12 @@ export const footprints = {
     if (!value) flush()
   },
   setShow(value: boolean) {
-    show = value
+    footprints.setMode(value ? 'seen' : 'off')
+  },
+  setMode(value: FootprintMode) {
+    mode = value
     configured = true
-    write('show', value ? '1' : '0')
+    write('show', value === 'unseen' ? 'unseen' : value === 'seen' ? '1' : '0')
   },
   setDays(value: Days) {
     if (value === days) return
@@ -170,6 +194,12 @@ export const footprints = {
     if (configured) void submit().then(invalidate, () => {})
   },
   revision(_subreddit: string) { return revision },
+  async visit(subreddit: string): Promise<FootprintHistory> {
+    const resumes = new Map<string, string>()
+    if (!configured || !subreddit) return { ids: empty, resumes }
+    const keys = await submit({ read: subreddit.toLowerCase(), resumes })
+    return { ids: new Set(keys.map(([, id]) => id)), resumes }
+  },
   async snapshot(subreddit: string, strict = false): Promise<ReadonlySet<string>> {
     if (!configured || !subreddit) return empty
     try {

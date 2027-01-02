@@ -11,6 +11,7 @@
 | 普通操作、恢复和重试 | [控件样式](../src/styles/_controls.scss) 的 `.rm-pill` | 用原生按钮。需要渐变强调时叠加 `.rm-primary` |
 | 平面上的次要操作 | 同文件的 `.rm-plain` | 搜索历史、清除和单项重置。悬停与按下的明暗不同，滑出不触发也不选中文字 |
 | 玻璃容器内的操作 | 同文件的 `.rm-glass-action` | 菜单、测量简报、相关版块和错误恢复。共用底层模糊，悬停使用浅底，按下加深 |
+| 足迹 | `.rm-footprint-dot` | 8px 白点带深色轮廓，部分刷过用 `.partial` 空心点。单图放左上角，图集和视频沿用原角标，续看时省略圆点 |
 | 图标按压 | `.rm-press` 或顶栏的 `.bar-btn` | 只缩放按钮里的 SVG |
 | 等宽分段选择 | [SegmentedChoice](../src/components/SegmentedChoice.svelte) | 设置、测量模式和报告筛选复用同一滑块。排序和时间范围各自管理焦点、提交和请求 |
 | 开关 | [测量报告](../src/components/lightbox/MeasurementReport.svelte) | 位置和颜色同时表示状态，保留 switch 语义 |

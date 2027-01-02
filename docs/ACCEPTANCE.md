@@ -15,7 +15,7 @@
 | [A3 灯箱进出](UX.md#a3-打开与关闭灯箱) | D05、D06、D13、D14、D29、D30、D32、D33 | [会话](../src/components/lightbox/session.svelte.ts)、[开图等待](../src/components/lightbox/openingInput.ts)、[灯箱](../src/components/Lightbox.svelte)、[工具栏](../src/components/lightbox/ViewerToolbar.svelte)、[返回](../src/utils/feed/return.ts) |
 | [A4 图集与换帖](UX.md#a4-图集与换帖) | D05、D09、D12、D13、D14、D16、D26、D30、D32、D33 | [换帖](../src/utils/viewer/pager.svelte.ts)、[手势](../src/utils/viewer/touch.svelte.ts)、[帖子](../src/utils/viewer/posts.ts)、[交互控制器](../src/components/lightbox/controls.svelte.ts) |
 | [A5 原图与缩放](UX.md#a5-原图与缩放) | D01、D02、D12、D14、D24、D30、D32 | [缩放](../src/utils/viewer/photoZoom.svelte.ts)、[节点](../src/components/lightbox/photoStage.svelte.ts)、[绘制](../src/components/PhotoDetail.svelte)、[解码](../src/utils/photo/decode.ts) |
-| [A6 视频与输入焦点](UX.md#a6-视频与输入焦点) | D07、D12、D13、D21、D22、D24、D26、D27、D28、D30、D31、D32 | [来源](../src/components/lightbox/videoLookup.svelte.ts)、[交接](../src/components/lightbox/videoStage.svelte.ts)、[播放](../src/components/VideoPlayer.svelte)、[进度](../src/components/VideoTimeline.svelte)、[调度](../src/utils/viewer/mediaScheduler.ts)、[声音](../src/utils/viewer/soundtrack.ts) |
+| [A6 视频与输入焦点](UX.md#a6-视频与输入焦点) | D07、D12、D13、D21、D22、D24、D26、D27、D28、D30、D31、D32、D33 | [来源](../src/components/lightbox/videoLookup.svelte.ts)、[交接](../src/components/lightbox/videoStage.svelte.ts)、[播放](../src/components/VideoPlayer.svelte)、[进度](../src/components/VideoTimeline.svelte)、[调度](../src/utils/viewer/mediaScheduler.ts)、[声音](../src/utils/viewer/soundtrack.ts) |
 | [A7 翻页与弱网](UX.md#a7-翻页与弱网) | D03、D04、D15、D18、D33 | [请求](../src/store/listing.svelte.ts)、[翻页](../src/utils/feed/paging.ts)、[重试](../src/utils/feed/retry.ts) |
 | [A8 返回与恢复](UX.md#a8-前进后退与恢复) | D06、D08、D09、D10、D17、D19、D32、D33 | [历史](../src/utils/history.ts)、[访问](../src/store/visits.ts)、[存储](../src/store/persistence.ts) |
 
@@ -36,7 +36,7 @@
 
 ### 组合操作回归
 
-[浏览足迹规格](FOOTPRINTS.md)使用模拟图片。开启后先快滑和跳跃，再刷新。确认只出现实际刷过的标记。将图集切换为展开模式，检查各成员。在第二个标签页缩短保留时间或清除，确认当前页面没有提前出现新标记。
+[浏览足迹规格](FOOTPRINTS.md)使用模拟图片和视频。开启后先快滑和跳跃，再刷新。确认只标实际刷过的图片和出画面的视频。切换标记方式，检查首次访问、部分图集和双列大字。折叠时检查重进、跨页与续看，展开时检查各成员和实际打开目标。在第二个标签页缩短保留时间或清除，确认当前页面没有提前出现新标记。
 
 [阅读规格](READING.md)覆盖选图与原图的两阶段操作。手机上分别用折叠和展开模式切到双列，进入图集选图，回看另一帖再直接关闭，检查封面或实际图片的高亮。长图读到中段后旋转，再点导航两端并立即缩回，确认无旧定位、误换帖或透明区域闪色。
 核对实际命中、可见像素和操作结果。验证首个测量样本前先等「等待换帖」出现。单独延迟测量模块的测试要在模块到达前完成首次切换。控件存在于 DOM 中不能证明用户能看到或点到它。

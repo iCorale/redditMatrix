@@ -1,6 +1,6 @@
 import { clipLookup, clipSource } from './clipSource'
 import type { Post } from '../feed/model'
-import type { PostIndex } from './posts'
+import type { AlbumPositions, PostIndex } from './posts'
 import { swipeTiming } from './transition'
 
 type Direction = -1 | 1
@@ -30,7 +30,7 @@ export function advance(travel: Travel, from: number, to: number, postDelta: num
   }
 }
 
-export function mediaWindow(catalog: PostIndex, index: number, opened: ReadonlyMap<string, string>, travel: Travel) {
+export function mediaWindow(catalog: PostIndex, index: number, opened: AlbumPositions, travel: Travel) {
   const post = catalog.postOf[index]
   const previous = catalog.resume(post - 1, opened)
   const next = catalog.resume(post + 1, opened)

@@ -13,7 +13,7 @@
   import type { Post } from '@utils/feed/model'
   import { currentToast, showToast } from '@store/toast.svelte'
   import { createViewerSession, type Viewer } from './lightbox/session.svelte'
-  import { createFootprintVisit, seenLabel } from './footprintVisit.svelte'
+  import { createFootprintVisit, footprintMark } from './footprintVisit.svelte'
   import { focusCard, preserveCardFocus } from '@utils/feed/return'
   import { captureGrid, readingPoint, readingTop, restoredTop, type GridPosition, type ReadingPoint } from '@utils/feed/position'
   import { buildLayout, reflowLayout, mountedCards, isCompact, GAP, MIN_CARD_HEIGHT, type Dimensions, type Layout, type Placement } from '@utils/photo/window'
@@ -56,15 +56,25 @@
   // compensate for the missing rows under a continuously scrolling finger.
   let restoringVisit = !!pendingPosition
 
+  // Local choices take priority. Keep restored data separate so a late
+  // read, display toggle or clear never overwrites a user selection.
+  const positions = {
+    get(post: string) {
+      return opened.get(post) ?? (expanded ? undefined : footprints.resumes?.get(post))
+    }
+  }
+
   function openCard(card: number) {
-    const index = expanded ? card : catalog.resume(card, opened)
+    const index = expanded ? card : catalog.resume(card, positions)
     if (index != null) void viewer.open(index)
   }
 
   function resumeAt(card: number) {
-    if (!catalog.gallerySize(card) || !opened.has(posts[card].postName)) return
-    const index = catalog.resume(card, opened)
-    return index == null ? undefined : catalog.gallery(index)?.at
+    if (!catalog.gallerySize(card)) return
+    const saved = positions.get(posts[card].postName)
+    if (!saved) return
+    const index = catalog.resume(card, positions)
+    if (index !== null && media[index]?.id === saved) return catalog.gallery(index)?.at
   }
 
   let masonry: HTMLDivElement
@@ -610,7 +620,7 @@
         <Card
           mediaId={post.id}
           watch={footprints.watch}
-          seen={seenLabel(catalog, i, footprints.prior)}
+          mark={footprintMark(catalog, i, footprints.prior, footprints.inverse)}
           onmeasure={size => handleCardLoad(i, size)}
           onview={() => openCard(i)}
           gallerySize={catalog.gallerySize(i)}
@@ -644,9 +654,10 @@
     visit={viewer.visit}
     audio={viewer.audio}
     {catalog}
-    {opened}
+    opened={positions}
     recent={viewer.recent}
     seen={footprints.prior}
+    inverse={footprints.inverse}
     onshown={footprints.record}
     offset={postOffset}
     currentIndex={lightboxIndex}

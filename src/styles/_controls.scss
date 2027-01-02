@@ -148,3 +148,28 @@
     background: var(--accent-color);
   }
 }
+
+// Static, non-interactive mark shared by the grid, album picker and key.
+.rm-footprint-dot {
+  display: inline-block;
+  box-sizing: border-box;
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: white;
+  box-shadow: 0 0 0 1px rgb(0 0 0 / 58%), 0 1px 3px rgb(0 0 0 / 32%);
+  pointer-events: none;
+
+  &.partial {
+    border: 2px solid white;
+    background: rgb(0 0 0 / 64%);
+  }
+
+  @media (forced-colors: active) {
+    forced-color-adjust: none;
+    background: CanvasText;
+    outline: 1px solid Canvas;
+    &.partial { border-color: CanvasText; background: Canvas; }
+  }
+}

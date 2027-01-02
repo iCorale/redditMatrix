@@ -6,7 +6,7 @@ import { showToast } from '@store/toast.svelte'
 import { useNavigation } from '@utils/navigation.svelte'
 import { createAudioSession, SOUND_KEY } from '@utils/viewer/audioSession'
 import { readPreference } from '@utils/preferences'
-import type { PostIndex } from '@utils/viewer/posts'
+import { galleryName, type PostIndex } from '@utils/viewer/posts'
 import type { PagePhase } from '@utils/feed/paging'
 import type { Layout } from '@utils/photo/window'
 import { createReturnAnchor, focusCard, scrollToCard } from '@utils/feed/return'
@@ -93,7 +93,8 @@ export function createViewerSession(grid: ViewerGrid) {
 
   function remember(index: number) {
     const item = grid.catalog.media[index]
-    if (grid.catalog.gallery(index)) grid.opened.set(item.postName, item.id)
+    const name = galleryName(item)
+    if (name) grid.opened.set(name, item.id)
   }
 
   // Only an explicit viewer action should change the history entry.

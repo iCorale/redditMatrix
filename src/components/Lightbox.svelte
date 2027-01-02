@@ -24,7 +24,7 @@
   import { readPreference, writePreference } from '@utils/preferences'
   import VideoPlayer from './VideoPlayer.svelte'
   import { viewerEdge, type PagePhase, type RequestKind } from '@utils/feed/paging'
-  import type { PostIndex } from '@utils/viewer/posts'
+  import { galleryName, type AlbumPositions, type PostIndex } from '@utils/viewer/posts'
   import { createWheel } from '@utils/viewer/wheel'
   import { createViewerControls } from './lightbox/controls.svelte'
   import Toast from './Toast.svelte'
@@ -46,10 +46,11 @@
     visit?: DeepVisit
     tools?: typeof import('./lightbox/diagnosticTools')
     catalog: PostIndex
-    opened: ReadonlyMap<string, string>
+    opened: AlbumPositions
     recent: string[]
     seen?: ReadonlySet<string>
-    onshown: (id: string) => void
+    inverse: boolean
+    onshown?: (id: string, gallery?: string) => void
     offset: number
     currentIndex: number
     onindexchange: (index: number, local?: boolean) => boolean
@@ -60,7 +61,7 @@
   }
 
   let {
-    clipboard, audio, tools, visit: providedVisit, catalog, opened, recent, seen, onshown, offset, currentIndex, onindexchange,
+    clipboard, audio, tools, visit: providedVisit, catalog, opened, recent, seen, inverse, onshown, offset, currentIndex, onindexchange,
     phase, busy, onedge, onclose
   }: Props = $props()
 
@@ -393,7 +394,9 @@
     get index() { return currentIndex },
     get offset() { return offset },
     get recent() { return recent },
-    shown(id) { onshown(id) },
+    shown(id) {
+      if (current?.id === id) onshown?.(id, galleryName(current))
+    },
     get active() { return !ended && pageVisible && !embedUrl && !pager.dismissing },
     get ready() { return imgLoaded && canSignal },
     interrupt: touch.interrupt,
@@ -409,6 +412,24 @@
       return true
     }
   })
+  // A warmed clip may already have data and a playing event behind the
+  // poster. Only the settled, uncovered current player earns a footprint.
+  let notedVideo: string | undefined
+  $effect(() => {
+    const id = current?.id
+    if (notedVideo !== id) notedVideo = undefined
+    if (!onshown || !id || notedVideo || !nativeVideo || !canSignal || pager.dismissing ||
+      concealVideo || retainCover || !player?.status.playing) return
+    const node = player.surface()
+    const frame = requestAnimationFrame(() => {
+      if (id !== current?.id || node !== player?.surface() || !player.status.playing ||
+        node.paused || !node.isConnected || document.hidden || retainCover || !canSignal) return
+      notedVideo = id
+      onshown?.(id)
+    })
+    return () => cancelAnimationFrame(frame)
+  })
+
   // 1:1 describes scale, even while an ordinary photo is still decoding.
   // Delay the announcement itself so reduced motion doesn't bypass the wait.
   let refining = $state(false)
@@ -895,7 +916,7 @@
 </div>
 
 {#if picker.mode}
-  <Picker {catalog} {seen} {currentIndex} {offset} mode={picker.mode} {recent} onchoose={picker.choose} onclose={picker.dismiss} />
+  <Picker {catalog} {seen} {inverse} {currentIndex} {offset} mode={picker.mode} {recent} onchoose={picker.choose} onclose={picker.dismiss} />
 {/if}
 
 <style lang="scss">
