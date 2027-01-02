@@ -1438,31 +1438,6 @@ test('[A4] a late gallery member joins the original card across intervening post
   await page.waitForSelector('#card-0[data-returned]')
 })
 
-for (const expanded of [false, true]) {
-  test('[A3 A4] return highlights the ' + (expanded ? 'actual expanded image' : 'collapsed gallery cover') + ' after switching images', async t => {
-    const { page, open } = await albumFixture(t)
-    if (expanded) await page.addInitScript(() => localStorage.setItem('redditMatrix:gallery-mode', 'expanded'))
-    await open()
-    await page.locator('#card-0 .img').click()
-    await page.getByText('图集 1/2').waitFor()
-    await page.keyboard.press('ArrowRight')
-    await page.getByText('图集 2/2').waitFor()
-    await page.goBack()
-    const target = expanded ? '#card-1' : '#card-0'
-    await page.waitForSelector(target + '[data-returned] .img:focus')
-    assert.equal(await page.locator('[data-returned]').count(), 1)
-    assert.notEqual(await page.locator(target).evaluate(el => getComputedStyle(el, '::after').boxShadow), 'none')
-    await page.locator(target + ' .img').click()
-    await page.getByText('图集 2/2').waitFor()
-    assert.equal(await page.locator('[data-returned]').count(), 0)
-    await page.keyboard.press('ArrowDown')
-    await page.waitForSelector('[data-photo][alt="sky0"].visible')
-    await page.keyboard.press('Escape')
-    await page.waitForSelector((expanded ? '#card-2' : '#card-1') + '[data-returned]')
-    await page.waitForSelector('[data-returned]', { state: 'detached' })
-  })
-}
-
 test('return to the opening card flashes after the photo transition completes', async t => {
   const { page, open } = await fixture(t)
   await page.emulateMedia({ reducedMotion: 'no-preference' })
@@ -1718,34 +1693,6 @@ async function jpegGallery(t, sizesMiB) {
   }, sizes)
   return { page, open, reads }
 }
-
-test('[A5] the next warmed JPEG reaches 1:1 without a reread under gallery cache pressure', async t => {
-  // Two warmed 7 MiB originals and three speculative 4 MiB files exceed
-  // the idle 24 MiB budget.
-  const { page, open, reads } = await jpegGallery(t, { cover: 7, next: 7, second: 7, third: 4, fourth: 4, fifth: 4 })
-  await page.addInitScript(() => {
-    window.originals = []
-    window.Blob = new Proxy(Blob, {
-      construct(target, args) {
-        const blob = new target(...args)
-        if (blob.size >= 4 * 1024 * 1024) window.originals.push(blob.size / (1024 * 1024))
-        return blob
-      }
-    })
-  })
-  await open()
-  await page.waitForSelector('#card-0 .shown')
-  await page.locator('#card-0 .img').tap()
-  await page.waitForFunction(() => window.originals.length >= 6 && window.overviews.length >= 3)
-  assert.deepEqual(await page.evaluate(() => window.originals.slice().sort()), [4, 4, 4, 7, 7, 7])
-  assert.deepEqual(await page.evaluate(() => window.overviews), [7, 7, 7])
-  await afterPaint(page)
-  await dragViewer(page, [320, 400], [60, 400])
-  await page.getByText('图集 2/6').waitFor()
-  await page.getByRole('button', { name: '1:1 原始大小' }).tap()
-  await page.waitForSelector('canvas.detail:visible')
-  assert.equal(reads.next, 1)
-})
 
 test('[A4] a promoted gallery neighbour retains its original across consecutive swipes', async t => {
   // Three warmed originals no longer fit in 24 MiB. D starts second in
@@ -5423,3 +5370,153 @@ for (const cancelled of [false, true]) {
     assert.equal(calls.length, cancelled ? 1 : 2)
   })
 }
+
+// Run the short return highlight and the two large image checks in sequence.
+// In separate WebKit workers high-DPR resizing can overlap the timed highlight
+// or gallery decoding. Keep the same image sizes, timing limits and assertions.
+for (const expanded of [false, true]) {
+  test('[A3 A4] return highlights the ' + (expanded ? 'actual expanded image' : 'collapsed gallery cover') + ' after switching images', async t => {
+    const { page, open } = await albumFixture(t)
+    if (expanded) await page.addInitScript(() => localStorage.setItem('redditMatrix:gallery-mode', 'expanded'))
+    await open()
+    await page.locator('#card-0 .img').click()
+    await page.getByText('图集 1/2').waitFor()
+    await page.keyboard.press('ArrowRight')
+    await page.getByText('图集 2/2').waitFor()
+    await page.goBack()
+    const target = expanded ? '#card-1' : '#card-0'
+    await page.waitForSelector(target + '[data-returned] .img:focus')
+    assert.equal(await page.locator('[data-returned]').count(), 1)
+    assert.notEqual(await page.locator(target).evaluate(el => getComputedStyle(el, '::after').boxShadow), 'none')
+    await page.locator(target + ' .img').click()
+    await page.getByText('图集 2/2').waitFor()
+    assert.equal(await page.locator('[data-returned]').count(), 0)
+    await page.keyboard.press('ArrowDown')
+    await page.waitForSelector('[data-photo][alt="sky0"].visible')
+    await page.keyboard.press('Escape')
+    await page.waitForSelector((expanded ? '#card-2' : '#card-1') + '[data-returned]')
+    await page.waitForSelector('[data-returned]', { state: 'detached' })
+  })
+}
+
+test('[A5] the next warmed JPEG reaches 1:1 without a reread under gallery cache pressure', async t => {
+  // Two warmed 7 MiB originals and three speculative 4 MiB files exceed
+  // the idle 24 MiB budget.
+  const { page, open, reads } = await jpegGallery(t, { cover: 7, next: 7, second: 7, third: 4, fourth: 4, fifth: 4 })
+  await page.addInitScript(() => {
+    window.originals = []
+    window.Blob = new Proxy(Blob, {
+      construct(target, args) {
+        const blob = new target(...args)
+        if (blob.size >= 4 * 1024 * 1024) window.originals.push(blob.size / (1024 * 1024))
+        return blob
+      }
+    })
+  })
+  await open()
+  await page.waitForSelector('#card-0 .shown')
+  await page.locator('#card-0 .img').tap()
+  await page.waitForFunction(() => window.originals.length >= 6 && window.overviews.length >= 3)
+  assert.deepEqual(await page.evaluate(() => window.originals.slice().sort()), [4, 4, 4, 7, 7, 7])
+  assert.deepEqual(await page.evaluate(() => window.overviews), [7, 7, 7])
+  await afterPaint(page)
+  await dragViewer(page, [320, 400], [60, 400])
+  await page.getByText('图集 2/6').waitFor()
+  await page.getByRole('button', { name: '1:1 原始大小' }).tap()
+  await page.waitForSelector('canvas.detail:visible')
+  assert.equal(reads.next, 1)
+})
+
+test('[A1 A5] original pixels span a high-density viewport in bounded patches through a reverse pan', async t => {
+  const width = 8100, height = 4000, url = 'https://images.example/pixel-grid.png'
+  const list = [...rows(1), { data: { name: 't3_grid', title: 'stripes', width, height, url } }, ...rows(50, 'other')]
+  const { page } = await fixture(t, () => list, true, [], 2)
+  // Alternate both axes. Slightly different shades every 13 rows also
+  // catch a sharp but mispositioned patch after a pan or reversal.
+  // Encode the pattern as white with varying alpha. The detail layer
+  // must composite on black, without showing the blurry overview behind.
+  const stride = width * 2 + 1
+  const rowsOfPixels = Buffer.alloc(stride * height)
+  for (let y = 0; y < height; y++) {
+    const shade = Math.floor(y / 13) % 6
+    const first = y % 2 ? 255 - shade : shade
+    rowsOfPixels.fill(Buffer.from([255, first, 255, 255 - first]), y * stride + 1, (y + 1) * stride)
+  }
+  const body = png(width, height, 4, rowsOfPixels)
+  let requests = 0
+  await page.route(url, route => {
+    requests++
+    return route.fulfill({ contentType: 'image/png', body, headers: { 'Access-Control-Allow-Origin': '*' } })
+  })
+  await page.setViewportSize({ width: 1366, height: 1024 })
+  await page.goto(homeUrl() + 'r/space?debug=1')
+  await page.locator('#card-0 .img').tap()
+  await page.getByText('等待换帖', { exact: true }).tap()
+  await page.keyboard.press('ArrowDown')
+  await page.waitForSelector('img[data-region-photo].visible')
+  await page.locator('.original-size').tap()
+  await page.waitForSelector('canvas.detail:visible')
+  const check = async () => {
+    await page.waitForFunction(() => {
+      const bounds = [...document.querySelectorAll('canvas.detail')].map(el => el.getBoundingClientRect())
+      return bounds.length && bounds.every(r => r.left >= -0.1 && r.top >= -0.1 &&
+        r.right <= innerWidth + 0.1 && r.bottom <= innerHeight + 0.1) &&
+        Math.abs(bounds.reduce((a, b) => a + b.width * b.height, 0) - innerWidth * innerHeight) < 100
+    })
+    await afterPaint(page)
+    const areas = await page.locator('canvas.detail').evaluateAll(tiles => tiles.map(tile => tile.width * tile.height))
+    assert.ok(areas.every(area => area <= 4_194_304))
+    const size = page.viewportSize()
+    assert.equal(areas.reduce((a, b) => a + b, 0), size.width * size.height * 4)
+    // Sample the composited screen, including the boundary at its centre.
+    const clip = { x: Math.floor(size.width / 2) - 64, y: Math.floor(size.height / 2) - 24, width: 128, height: 48 }
+    const shot = await page.screenshot({ clip })
+    const missed = await page.evaluate(async ({ data, clip }) => {
+      const image = new Image()
+      image.src = 'data:image/png;base64,' + data
+      await image.decode()
+      const c = document.createElement('canvas')
+      c.width = image.width
+      c.height = image.height
+      const ctx = c.getContext('2d')
+      ctx.drawImage(image, 0, 0)
+      const pixels = ctx.getImageData(0, 0, c.width, c.height).data
+      const photo = document.querySelector('[data-photo]').getBoundingClientRect()
+      const left = Math.round((clip.x - photo.left) * devicePixelRatio)
+      const top = Math.round((clip.y - photo.top) * devicePixelRatio)
+      let horizontal = 0, vertical = 0, misplaced = 0
+      for (let y = 0; y < c.height; y++) {
+        const shade = Math.floor((y + top) / 13) % 6
+        for (let x = 0; x < c.width; x++) {
+          const i = 4 * (y * c.width + x)
+          if (x && Math.abs(pixels[i] - pixels[i - 4]) < 245) horizontal++
+          if (y && Math.abs(pixels[i] - pixels[i - 4 * c.width]) < 245) vertical++
+          if (pixels[i] !== ((x + left + y + top) % 2 ? 255 - shade : shade)) misplaced++
+        }
+      }
+      return { horizontal, vertical, misplaced }
+    }, { data: shot.toString('base64'), clip })
+    assert.deepEqual(missed, { horizontal: 0, vertical: 0, misplaced: 0 })
+  }
+  await check()
+  const track = page.locator('.img-wrap.zoomed')
+  for (const dir of [1, -1]) {
+    await track.evaluate((el, dir) => el.scrollBy(dir * 75, dir * 91), dir)
+    await check()
+  }
+  await page.setViewportSize({ width: 1365, height: 1023 })
+  await check()
+  await page.getByText('查看报告', { exact: true }).tap()
+  await page.locator('dialog summary').first().tap()
+  await page.locator('dialog details p').filter({ hasText: /分块 1:1 .*画布 2732×1024/ }).first().waitFor()
+  // Rounding the new centre differs by engine. At least one of the two
+  // smaller patches stays entirely inside its old canvas.
+  const samples = await page.locator('dialog details p').allTextContents()
+  assert.ok(samples.some(line => /分块 1:1 .*沿用 100% 画布 2730×1023/.test(line)))
+  await page.keyboard.press('Escape')
+  const tiles = await page.locator('canvas.detail').elementHandles()
+  await page.keyboard.press('Escape')
+  await page.waitForSelector('canvas.detail', { state: 'detached' })
+  for (const tile of tiles) assert.equal(await tile.evaluate(el => el.width * el.height), 0)
+  assert.equal(requests, 1)
+})
