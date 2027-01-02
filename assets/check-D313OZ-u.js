@@ -1,1 +1,0 @@
-import{Gt as e,Jt as t,ht as n,wt as r}from"./index-C_dFdaMK.js";var i=new Set([`$$slots`,`$$events`,`$$legacy`]),a=t(`<svg><path fill="currentColor" d="M21 7L9 19l-5.5-5.5l1.41-1.41L9 16.17L19.59 5.59z"></path></svg>`);function o(t,o){let s=n(o,i);var c=a();r(c,()=>({viewBox:`0 0 24 24`,width:`1.2em`,height:`1.2em`,...s})),e(t,c)}export{o as t};
